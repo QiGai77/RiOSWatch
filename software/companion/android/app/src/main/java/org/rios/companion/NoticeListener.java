@@ -1,0 +1,40 @@
+package org.rios.companion;
+import android.app.Notification;
+import android.os.Bundle;
+import android.os.Process;
+import android.service.notification.NotificationListenerService;
+import android.service.notification.StatusBarNotification;
+
+/** System bound only after owner grants Notification Access. No historical enumeration. */
+public final class NoticeListener extends NotificationListenerService {
+    static volatile NoticeListener current;
+    @Override public void onListenerConnected(){current=this;}
+    @Override public void onListenerDisconnected(){if(current==this)current=null;PhoneSession s=PhoneSyncService.session;if(s!=null&&s.needsListener())s.stop();}
+    @Override public void onDestroy(){if(current==this)current=null;super.onDestroy();}
+    @Override public void onNotificationPosted(StatusBarNotification sbn){
+        PhoneSession s=PhoneSyncService.session;if(s!=null&&allowed(sbn,s))s.postNotice(sbn.getKey(),sbn.getPackageName());
+    }
+    @Override public void onNotificationRemoved(StatusBarNotification sbn){
+        PhoneSession s=PhoneSyncService.session;if(s!=null&&sbn!=null)s.removeNotice(sbn.getKey());
+    }
+    static boolean allowed(StatusBarNotification n,PhoneSession s){
+        // Filter the explicit allowlist and profile before accessing notification fields.
+        if(n==null||!s.allowsPackage(n.getPackageName())||!Process.myUserHandle().equals(n.getUser()))return false;
+        Notification a=n.getNotification();
+        return a!=null&&a.visibility!=Notification.VISIBILITY_SECRET&&!Notification.CATEGORY_CALL.equals(a.category)&&!Notification.CATEGORY_SYSTEM.equals(a.category);
+    }
+    /** Read only the explicitly selected still-active notification after the owner opens preview. */
+    String[] preview(PhoneSession.NoticeRef ref,PhoneSession s){
+        if(!s.allowsPackage(ref.pkg))return null;
+        try{
+            StatusBarNotification[] arr=getActiveNotifications(new String[]{ref.key});
+            if(arr==null||arr.length!=1||!allowed(arr[0],s)||!ref.pkg.equals(arr[0].getPackageName())||!ref.key.equals(arr[0].getKey()))return null;
+            Bundle b=arr[0].getNotification().extras;if(b==null)return null;
+            CharSequence t=b.getCharSequence(Notification.EXTRA_TITLE),text=b.getCharSequence(Notification.EXTRA_TEXT);
+            String title=PhoneSession.clean(t,96),body=PhoneSession.clean(text,256);
+            if(title.isEmpty())title="Selected notification";
+            if(PhoneSession.sensitive(title+" "+body))return null;
+            return new String[]{title,body};
+        }catch(RuntimeException e){return null;}
+    }
+}

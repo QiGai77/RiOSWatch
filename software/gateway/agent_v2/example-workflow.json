@@ -1,0 +1,14 @@
+{
+  "title": "RiOS actual document",
+  "steps": [
+    {
+      "op": "text",
+      "text": "RiOS Agent v2\n\nThis is a real owner-approved Word document.\n文件生成与哈希验证已经接入。"
+    },
+    {
+      "op": "emit",
+      "input": 0,
+      "name": "rios-report.docx"
+    }
+  ]
+}

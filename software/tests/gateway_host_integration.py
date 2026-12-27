@@ -1,0 +1,177 @@
+"""End-to-end: actual localhost HTTP service + actual LVGL watch host.
+No real provider key, no shell/device control, only temporary workspace.
+"""
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+import urllib.error
+import shutil
+import wave
+from pathlib import Path
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+sys.path.insert(0,str(ROOT/"gateway"))
+from rio_gateway import serve, Provider, APIError
+from agent_planner import DeepSeekPlanProvider
+from gateway.connectors import ConnectorRegistry
+from gateway.connectors.tests.test_registry import FakeTransport, GITHUB, TOKEN
+
+host=Path(sys.argv[1]).resolve()
+class ModelPlanFixture:
+    endpoint="injected-protocol-test"
+    def choose(self,messages):
+        content=messages[-1]["content"]
+        if "hello chat" in content:return {"text":"Hello from the local fixture gateway. Your RiOS plan is ready."}
+        if "context check" in content:
+            assert any(m.get("role")=="user" and "hello chat" in m.get("content","") for m in messages[:-1]),messages
+            return {"text":"Context retained"}
+        if "long reply" in content:return {"text":"a"*254+"中文内容"}
+        if "cancel delayed" in content:
+            time.sleep(.7)
+            return {"tool":"gateway_generate","args":{"name":"cancelled-plan.txt","steps":2}}
+        if "approved.txt" in content:return {"tool":"gateway_generate","args":{"name":"approved.txt","steps":2}}
+        if "rejected.txt" in content:return {"tool":"gateway_generate","args":{"name":"rejected.txt","steps":2}}
+        raise APIError(503,"provider_offline")
+
+with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
+    root=Path(temp)
+    skill_root=root/"skills";(skill_root/"pcb").mkdir(parents=True)
+    (skill_root/"pcb"/"SKILL.md").write_text("Fixture skill guidance",encoding="utf-8")
+    os.environ["RIO_SKILLS_DIR"]=str(skill_root)
+    token=secrets.token_urlsafe(32)
+    server=serve(root/"work",token,port=0,step_delay=.35,provider=Provider(),planner_provider=ModelPlanFixture())
+    connector_fixture=FakeTransport([])
+    server.gateway.connector_registry=ConnectorRegistry({GITHUB:TOKEN},transport=connector_fixture)
+    server.gateway.personal.automations.put({"id":"fixture-schedule","kind":"schedule","title":"Future reminder","interval_s":3600,"first_due":int(time.time())+3600,"action":{"kind":"reminder"},"confirm":True})
+    server.gateway.personal.automations.put({"id":"fixture-hook","kind":"hook","title":"Fixture hook","event":"completed","match":"never_matched_fixture","confirm":True})
+    worker=threading.Thread(target=server.serve_forever,daemon=True)
+    worker.start()
+    endpoint=f"http://127.0.0.1:{server.server_address[1]}"
+    env=dict(os.environ,RIO_GATEWAY_TOKEN=token)
+    def req(path,data=None,epoch=None):
+        h={"Authorization":"Bearer "+token}
+        if data is not None:h["Content-Type"]="application/json"
+        if epoch is not None:h["X-RIO-Session"]=str(epoch)
+        with urllib.request.urlopen(urllib.request.Request(endpoint+path,headers=h,data=None if data is None else json.dumps(data).encode()),timeout=4) as r:
+            b=r.read()
+            return json.loads(b) if r.headers["Content-Type"].startswith("application/json") else b
+    def state(task):
+        return next(t for t in req("/v1/snapshot")["tasks"] if t["id"]==task)["state"]
+    def wait(task,target):
+        deadline=time.monotonic()+15
+        while time.monotonic()<deadline:
+            if state(task)==target:return
+            time.sleep(.05)
+        raise AssertionError((task,target,state(task)))
+    def run(lines,name,token_override=None):
+        script=root/f"{name}.txt";script.write_text("\n".join(lines)+"\nquit\n")
+        e=dict(env)
+        if token_override:e["RIO_GATEWAY_TOKEN"]=token_override
+        r=subprocess.run([str(host),"--gateway",endpoint,"--script",str(script)],env=e,cwd=root,text=True,capture_output=True,timeout=45)
+        if r.returncode:raise AssertionError(r.stdout+"\n"+r.stderr)
+        assert token not in r.stdout+r.stderr
+        return r.stdout
+    try:
+        epoch=req("/v1/snapshot")["session_epoch"]
+        run(["assert-online 1","assert-connector 0 unverified","assert-connector 1 not_configured","assert-connector 2 not_configured","assert-connector 3 not_configured","assert-connector 4 not_configured","hold 233 180 700","assert-page APPS","tap 302 421","tap 321 345","assert-page APP_DETAIL","assert-app CONNECTORS","snapshot native-connectors.png","tap 233 381","assert-page TYPE"],"connectors")
+        assert (root/"native-connectors.png").stat().st_size>1000
+        assert not connector_fixture.calls
+        run(["assert-online 1","assert-skill pcb","hold 233 180 700","assert-page APPS","tap 302 421","tap 302 421","tap 302 421","tap 321 345","assert-page APP_DETAIL","assert-app SKILLS","snapshot native-skills.png","tap 233 381","assert-page TYPE"],"skills")
+        assert (root/"native-skills.png").stat().st_size>1000
+        run(["assert-online 1","assert-automations 1 1","hold 233 180 700","assert-page APPS","tap 302 421","tap 302 421","tap 302 421","tap 302 421","tap 321 255","assert-page APP_DETAIL","assert-app AUTOMATIONS","snapshot native-automations.png"],"automations")
+        assert (root/"native-automations.png").stat().st_size>1000
+        a=req("/v1/tasks",{"name":"report.txt","kind":"generate","steps":20,"request_id":"task-a"})["task_id"]
+        b=req("/v1/tasks",{"name":"cancel.txt","kind":"generate","steps":20,"request_id":"task-b"})["task_id"]
+        req("/v1/actions",{"request_id":"pause-a","session_epoch":epoch,"task_id":a,"action":"pause"})
+        wait(a,"paused")
+        run(["assert-online 1","assert-tasks 2",f"assert-task-state {a} PAUSED","dispatch TASKS",f"dispatch SELECT_TASK {a}","plus","gateway-sync","gateway-sync",f"assert-task-state {a} RUNNING",f"dispatch SELECT_TASK {b}","minus","gateway-sync","gateway-sync",f"assert-task-state {b} CANCELLED","snapshot native-tasks.png"],"control")
+        wait(a,"completed")
+        assert state(b)=="cancelled"
+        snap=req("/v1/snapshot")
+        attachment=next(x for x in snap["attachments"] if x["task_id"]==a)
+        raw=req(f"/v1/tasks/{a}/attachments/{attachment['id']}",epoch=epoch)
+        assert hashlib.sha256(raw).hexdigest()==attachment["sha256"]
+        assert (root/"native-tasks.png").stat().st_size>1000
+        # Actual LVGL frame from the above run (not a captured private desktop).
+        png=root/"work"/"inbox"/"watch.png"
+        png.write_bytes((root/"native-tasks.png").read_bytes())
+        img=req("/v1/tasks",{"name":"watch.png","kind":"image","steps":1,"request_id":"image"})["task_id"]
+        wait(img,"completed")
+        shot=next(x for x in req("/v1/snapshot")["attachments"] if x["task_id"]==img)
+        preview=req(f"/v1/tasks/{img}/attachments/{shot['id']}/preview",epoch=epoch)
+        assert len(preview)==51200
+        lines=["assert-online 1",f"assert-task-state {img} DONE","dispatch TASKS",f"dispatch SELECT_TASK {img}",f"dispatch SHOTS {img}",f"dispatch OPEN_ATTACHMENT {shot['id']}","gateway-sync","gateway-sync","snapshot native-preview.png"]
+        run(lines,"preview")
+        assert (root/"native-preview.png").stat().st_size>1000
+        run(["assert-online 0","assert-tasks 0","assert-state OFFLINE"],"denied",secrets.token_urlsafe(32))
+        # Personal Agent task alerts from the two completed tasks are now real
+        # persistent notices. Verify them and acknowledge before the independent
+        # notification fixture; a cancelled task MUST NOT produce an alert.
+        task_notices=req("/v1/watch/notifications",epoch=epoch)["items"]
+        assert len(task_notices)==2 and all(n["source"]=="personal_task" and not n["read"] for n in task_notices),task_notices
+        for n in task_notices:req("/v1/watch/notifications/read",{"id":n["id"]},epoch=epoch)
+        # Explicitly submitted local test notification (not a phone notification).
+        req("/v1/watch/notifications/push",{"id":"test-note","app":"RiOS test","title":"Integration notification","body":"Local authenticated test"},epoch=epoch)
+        # Test-client measurement fixture, not actual battery sensor.
+        req("/v1/watch/device/report",{"device_id":"test-client","observed_at":int(time.time()),"values":{"battery_pct":73,"charging":False}},epoch=epoch)
+        # Explicitly registered silence WAV. No copyrighted music, no actual audio device needed.
+        with wave.open(str(root/"work"/"media"/"test.wav"),"wb") as w:
+            w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000);w.writeframes(bytes(32000))
+        req("/v1/watch/music/add",{"id":"test-track","name":"test.wav","title":"Test silence","artist":"Local fixture"},epoch=epoch)
+        run(["assert-online 1","assert-unread 1","assert-tracks 1","assert-watch-battery 73","dispatch DETAIL 10","snapshot native-notices.png","tap 233 218","gateway-sync","assert-unread 1","tap 317 307","gateway-sync","gateway-sync","assert-unread 0"],"services")
+        # The card body is read-only. The explicit Mark read tap must persist
+        # the exact notice's acknowledgement at the authenticated gateway.
+        notice=next(n for n in req("/v1/watch/notifications",epoch=epoch)["items"] if n["id"]=="test-note")
+        assert notice["read"],notice
+        # Model planner wire fixture is not a real model call; the proposal/approval
+        # and subsequent file generation use the actual HTTP and LVGL paths.
+        run(["assert-online 1",'gateway-chat "Generate approved.txt"',"gateway-chat-sync","gateway-sync","assert-approval 1","dispatch TASKS","dispatch APPROVAL_VIEW 1","assert-page APPROVAL_DETAIL","snapshot native-approval.png","dispatch APPROVE 1","gateway-sync","gateway-sync","assert-approval 0"],"approve")
+        approved=next(t for t in req("/v1/snapshot")["tasks"] if t["title"]=="Generate approved.txt")
+        wait(approved["id"],"completed")
+        run(["assert-online 1",'gateway-chat "Generate rejected.txt"',"gateway-chat-sync","gateway-sync","assert-approval 2","dispatch TASKS","dispatch APPROVAL_VIEW 2","dispatch REJECT 2","gateway-sync","gateway-sync","assert-approval 0"],"reject")
+        assert not any("rejected.txt" in t["title"] for t in req("/v1/snapshot")["tasks"])
+        # DOT-inspired type page: real Seed tap, user bubble, real /v1/plan text reply, keyboard, provider failure.
+        run(["assert-online 1","tap 233 180","assert-page TYPE","chat-type \"hello chat\"","chat-send","assert-chat 1 1","assert-chat-last 0 \"hello chat\"","snapshot type-thinking.png","gateway-chat-sync",
+             "assert-chat-last 1 \"Hello from the local fixture gateway. Your RiOS plan is ready.\"","snapshot native-type-chat.png",
+             'chat-type "Another question from Seed"','snapshot native-type-typing.png',"crown","snapshot native-type-keyboard.png",
+             'chat-send',"gateway-chat-sync","assert-chat-last 2 \"Model not configured\"","dispatch BACK","assert-page HOME"],"chat-page")
+        assert all((root/n).stat().st_size>1000 for n in ("type-thinking.png","native-type-chat.png","native-type-typing.png","native-type-keyboard.png"))
+        run(["assert-online 1",'gateway-chat "hello chat"',"gateway-chat-sync",'gateway-chat "context check"',"gateway-chat-sync",
+             'assert-chat-last 1 "Context retained"','gateway-chat "long reply"',"gateway-chat-sync",
+             'assert-chat-last 1 "'+"a"*252+'..."'],"context-and-utf8")
+        run(["assert-online 1",'gateway-chat "cancel delayed"',"dispatch STOP 0",
+             'assert-chat-last 2 "Stopped by user"']+["gateway-sync"]*5+["assert-approval 0"],"cancel-delayed-plan")
+        assert not any("cancelled-plan.txt" in t["title"] for t in req("/v1/snapshot")["tasks"])
+        # Sequential visible notifications from an authenticated fixture. Each
+        # poll introduces a new remote ID, so the old 128-entry host map would
+        # stop displaying notifications. Other watch services remain alive.
+        notices=server.gateway.watch.notifications
+        original_snapshot=notices.snapshot
+        serial=[0]
+        def rotating_notice():
+            serial[0]+=1
+            return {"status":"available","source":"authenticated_client_push","unread":1,
+                    "items":[{"id":f"rotation-{serial[0]}","app":"Test","title":"New notification","body":"Fixture","received_at":int(time.time()),"read":False}]}
+        notices.snapshot=rotating_notice
+        try:
+            run(["assert-online 1"]+["gateway-sync","assert-notifications 1","assert-unread 1"]*140,"notification-lifecycle")
+            assert serial[0]>=140
+        finally:notices.snapshot=original_snapshot
+        # Default DS intentionally unconfigured; no network call or fabricated transcript.
+        server.gateway.planner.provider=DeepSeekPlanProvider(server.gateway.provider)
+        run(["assert-online 1",'gateway-chat "hello"',"gateway-chat-sync","snapshot provider-offline.png"],"no-provider")
+        if os.getenv("RIO_EVIDENCE_DIR"):
+            evidence=Path(os.environ["RIO_EVIDENCE_DIR"]);evidence.mkdir(parents=True,exist_ok=True)
+            for name in ("native-tasks.png","native-preview.png","native-notices.png","native-approval.png","native-type-chat.png","native-type-typing.png","native-type-keyboard.png","provider-offline.png"):
+                shutil.copyfile(root/name,evidence/name)
+        print("PASS: actual HTTP + native LVGL, 2 parallel tasks, watch + resume / - cancel, output SHA, PNG preview, watch services, exact model-plan fixture approval and rejection, Seed type chat real reply and provider-offline notice, denied token, explicit DS offline.")
+    finally:
+        server.shutdown();server.server_close();worker.join()

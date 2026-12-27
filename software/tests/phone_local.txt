@@ -1,0 +1,16 @@
+dispatch APPS
+dispatch DETAIL 23
+assert-app PHONE
+wait 200
+snapshot phone-offline.png
+dispatch BACK
+dispatch DETAIL 24
+assert-page APP_DETAIL
+wait 250
+snapshot music-offline.png
+dispatch BACK
+dispatch DETAIL 14
+assert-app ABOUT
+wait 250
+snapshot about.png
+quit

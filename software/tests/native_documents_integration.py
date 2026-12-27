@@ -1,0 +1,90 @@
+"""Actual RiOS native LVGL host + real scoped localhost gateway + actual fixture documents."""
+import hashlib,json,os,secrets,subprocess,sys,tempfile,threading,time,urllib.request,urllib.error
+from pathlib import Path
+import fitz
+from PIL import Image
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from gateway.rio_gateway import serve,Provider
+from services.document_preview.gateway_routes import install
+host=Path(sys.argv[1]).resolve()
+out=Path(sys.argv[2]).resolve() if len(sys.argv)>2 else ROOT/"document-output";out.mkdir(parents=True,exist_ok=True)
+with tempfile.TemporaryDirectory(prefix="rios-doc-native-") as t:
+    tmp=Path(t);authorized=tmp/"owner-selected";authorized.mkdir();(authorized/"folder").mkdir()
+    (authorized/"folder"/"nested.txt").write_text("nested actual content",encoding="utf-8")
+    (authorized/"b-note.txt").write_text("real authorized text",encoding="utf-8")
+    pdf=fitz.open()
+    for i in range(2):
+        p=pdf.new_page(width=500,height=600);p.insert_text((45,90),f"Actual native PDF {i+1}",fontsize=25);p.draw_rect(fitz.Rect(80,120,420,350),fill=(0.2+0.5*i,0.4,0.8-0.5*i))
+    pdf.save(authorized/"a-report-very-long-filename-for-watch.pdf");pdf.close()
+    token=secrets.token_urlsafe(32);s=serve(tmp/"gateway-work",token,port=0,provider=Provider(),step_delay=.02)
+    routes=install(s,authorized);worker=threading.Thread(target=s.serve_forever,daemon=True);worker.start()
+    base=f"http://127.0.0.1:{s.server_address[1]}";ep=s.gateway.epoch
+    def req(path,data=None,auth=token,epoch=ep):
+        h={"Authorization":"Bearer "+auth,"X-RIO-Session":str(epoch)}
+        if data is not None:h["Content-Type"]="application/json"
+        r=urllib.request.Request(base+path,data=None if data is None else json.dumps(data).encode(),headers=h)
+        try:
+            with urllib.request.urlopen(r,timeout=5) as res:
+                raw=res.read();return res.status,json.loads(raw) if res.headers["Content-Type"].startswith("application/json") else raw,res.headers
+        except urllib.error.HTTPError as e:return e.code,json.loads(e.read()),e.headers
+    def run(lines,name):
+        script=tmp/(name+".txt");script.write_text("\n".join(lines)+"\nquit\n")
+        proc=subprocess.run([str(host),"--gateway",base,"--script",str(script)],env=dict(os.environ,RIO_GATEWAY_TOKEN=token),cwd=out,text=True,capture_output=True,timeout=70)
+        if proc.returncode:raise AssertionError(proc.stdout+"\n"+proc.stderr)
+        assert token not in proc.stdout+proc.stderr
+        print(proc.stdout)
+    def sync(n=3):return ["gateway-sync"]*n
+    try:
+        assert req("/v1/documents/root",auth="bad")[0]==401
+        assert req("/v1/documents/root",epoch=0)[0]==409
+        _,root,_=req("/v1/documents/root");_,listing,_=req("/v1/documents/directory/"+root["root_id"]+"?page=0&limit=4")
+        assert [e["name"] for e in listing["entries"]]==["folder","a-report-very-long-filename-for-watch.pdf","b-note.txt"]
+        _,m,_=req("/v1/documents/open",{"node_id":listing["entries"][1]["id"],"request_id":"full-screen-test"})
+        u=f"/v1/documents/resource/{m['task_id']}/{m['attachment_id']}/page?size=466&format=rgb565"
+        code,raw,h=req(u);assert code==200 and len(raw)==466*466*2 and h["X-SHA256"]==hashlib.sha256(raw).hexdigest()
+        assert req(u.replace("size=466","size=467"))[0]==400
+        summary_path=f"/v1/documents/resource/{m['task_id']}/{m['attachment_id']}/summary"
+        code,extract,_=req(summary_path);assert code==200 and extract["sha256"]==m["sha256"] and extract["handoff_recommended"] and extract["snippet"]
+        assert req(summary_path,auth="bad")[0]==401
+        run(["assert-online 1","dispatch APPS","dispatch DETAIL 19",*sync(),"assert-page DOCUMENTS","assert-doc directory 0","snapshot native-files.png",
+             "tap 232 135",*sync(2),"assert-doc directory 0","snapshot native-nested.png","tap 232 429",*sync(2),"assert-doc directory 0",
+             "tap 232 196",*sync(4),"assert-doc document 0","snapshot native-pdf-page1.png",
+             "tap 278 382",*sync(3),"assert-doc-summary 1","snapshot native-pdf-summary.png","tap 233 420","assert-doc-summary 0","assert-doc document 0",
+             "turn 1",*sync(2),"assert-doc document 1","snapshot native-pdf-page2.png",
+             "tap 175 382",*sync(2),"assert-doc document 1","snapshot native-pdf-zoom.png",
+             "tap 233 210",*sync(3),"assert-doc-full 1 2","snapshot native-pdf-full.png",
+             "turn -1",*sync(3),"assert-doc-full 1 1",
+             "swipe 90 232 350 232 320",*sync(3),"assert-doc document 0",
+             "swipe 350 232 90 232 320",*sync(3),"assert-doc document 1",
+             "tap 232 232","tap 233 48",*sync(3),"assert-doc-full 0 1",
+             "tap 290 426",*sync(3),"assert-doc-full 1 1",
+             "tap 232 232","tap 233 48",*sync(3),"assert-doc-full 0 1",
+             "tap 232 429","assert-doc directory 0","snapshot native-files-return.png"],"explorer")
+        for name in ("native-files.png","native-nested.png","native-pdf-page1.png","native-pdf-summary.png","native-pdf-page2.png","native-pdf-zoom.png","native-pdf-full.png","native-files-return.png"):
+            with Image.open(out/name) as im:assert im.size==(466,466)
+        assert hashlib.sha256((out/"native-pdf-page1.png").read_bytes()).digest()!=hashlib.sha256((out/"native-pdf-page2.png").read_bytes()).digest()
+        # Long title is single-line: native framebuffer has a clear black gap
+        # between ellipsized filename and page/zoom metadata.
+        with Image.open(out/"native-pdf-page1.png").convert("RGB") as frame:
+            gap=frame.crop((104,69,362,74))
+            assert gap.getbbox() is None,"long filename overlaps metadata"
+            assert frame.crop((104,98,362,101)).getbbox() is None,"page metadata overlaps preview"
+
+        # Resource browsing explicitly disabled; task attachment preview remains available.
+        with routes.lock:routes.explorer=None
+        assert req("/v1/documents/root")[0]==503
+        (tmp/"gateway-work"/"inbox"/"source.txt").write_text("real source for SHA report",encoding="utf-8")
+        code,task,_=req("/v1/tasks",{"kind":"hash","name":"source.txt","steps":1,"request_id":"attachment-test"});assert code==201
+        tid=task["task_id"];deadline=time.monotonic()+3
+        while time.monotonic()<deadline:
+            _,snap,_=req("/v1/snapshot")
+            files=[a for a in snap["attachments"] if a["task_id"]==tid]
+            if files:break
+            time.sleep(.05)
+        assert files;aid=files[0]["id"]
+        assert req(f"/v1/documents/task/{tid+100}/{aid}/manifest")[0]==404
+        run(["assert-online 1","dispatch TASKS",f"dispatch SELECT_TASK {tid}",f"dispatch FILES {tid}",f"dispatch OPEN_ATTACHMENT {aid}",*sync(4),"assert-page DOCUMENTS","assert-doc document 0","snapshot native-task-document.png","tap 278 382",*sync(3),"assert-doc-summary 1","snapshot native-task-summary.png","tap 233 420","assert-doc-summary 0","assert-doc document 0"],"attachment")
+        print("native Files root/nested/PDF pages/zoom and real task-text attachment PASS")
+    finally:
+        s.shutdown();s.server_close();worker.join()

@@ -1,0 +1,228 @@
+#include "rio_host.h"
+#include "rio_app.h"
+#include "rio_chat_text.h"
+#include "rio_approval_review.h"
+#include <iostream>
+#include <vector>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <algorithm>
+#define CHECK(x) do{if(!(x)){std::cerr<<"FAIL "<<#x<<" line "<<__LINE__<<'\n';return 1;}}while(0)
+struct Call {RioAction action;uint32_t id,request;};
+static std::vector<Call> calls;
+static void hook(RioAction action,uint32_t id,void*){calls.push_back({action,id,rio_app_pending_request_id(id)});}
+static void tick(uint32_t ms){rio_app_tick(ms);}
+static void action(RioAction a,uint32_t id=0,uint32_t ms=30){rio_app_dispatch(a,id,nullptr);rio_host::advance(ms,tick);}
+static RioTask make(uint32_t id,const char* title,RioTaskState state=RIO_TASK_RUNNING){
+ RioTask t{};t.id=id;t.kind=RIO_KIND_CODE;t.state=state;t.progress=state==RIO_TASK_RUNNING?42:0;t.can_stop=true;t.can_resume=state==RIO_TASK_PAUSED;t.shots=4;t.files=1;std::snprintf(t.title,sizeof t.title,"%s",title);return t;
+}
+static RioApproval proposal(uint32_t id,uint32_t task_id,uint32_t ttl=15000){
+ RioApproval a{};a.id=id;a.task_id=task_id;a.expires_in_ms=ttl;std::snprintf(a.action,sizeof a.action,"Read test report");std::snprintf(a.scope,sizeof a.scope,"Fixture /tmp/rio-scope/report.txt");return a;
+}
+static const RioTask* task(uint32_t id){auto*m=rio_app_model();for(unsigned i=0;i<m->task_count;++i)if(m->tasks[i].id==id)return &m->tasks[i];return nullptr;}
+static lv_obj_t* find_label(lv_obj_t* node,const char* text){
+ if(lv_obj_check_type(node,&lv_label_class)&&!std::strcmp(lv_label_get_text(node),text))return node;
+ for(unsigned i=0;i<lv_obj_get_child_count(node);++i)if(auto* x=find_label(lv_obj_get_child(node,i),text))return x;
+ return nullptr;
+}
+static lv_obj_t* find_keyboard(lv_obj_t* node){
+ if(lv_obj_check_type(node,&lv_keyboard_class))return node;
+ for(unsigned i=0;i<lv_obj_get_child_count(node);++i)if(auto* x=find_keyboard(lv_obj_get_child(node,i)))return x;
+ return nullptr;
+}
+static bool keyboard_key(lv_obj_t* kb,const char* key){
+ const char* const* map=lv_keyboard_get_map_array(kb);unsigned n=0;
+ for(;*map&&**map;++map){if(!std::strcmp(*map,"\n"))continue;
+  if(!std::strcmp(*map,key)){lv_buttonmatrix_set_selected_button(kb,n);return lv_obj_send_event(kb,LV_EVENT_VALUE_CHANGED,nullptr)==LV_RESULT_OK;}++n;}
+ return false;
+}
+int main(int argc,char**argv){
+ using namespace rio_host;auto dir=std::filesystem::path(argc>1?argv[1]:"service-smoke");std::filesystem::create_directories(dir);
+ // Pure review gate isolates render eligibility from session identity checks.
+ rio_review::Gate review;review.layout(false,true);
+ CHECK(review.decide(RIO_ACT_APPROVE,false)==rio_review::Decision::Ignore);
+ CHECK(review.open_scope()&&review.full_scope()&&!review.open_scope());
+ CHECK(review.decide(RIO_ACT_APPROVE,false)==rio_review::Decision::Ignore);
+ review.layout(true,false);CHECK(review.decide(RIO_ACT_APPROVE,true)==rio_review::Decision::RenderConfirmation);
+ CHECK(review.armed()&&review.decide(RIO_ACT_APPROVE_CONFIRM,true)==rio_review::Decision::Ignore);
+ review.layout(true,false);CHECK(review.decide(RIO_ACT_APPROVE_CONFIRM,true)==rio_review::Decision::Submit);
+ review.reset();CHECK(!review.full_scope()&&!review.armed()&&review.decide(RIO_ACT_REJECT,true)==rio_review::Decision::Submit);
+ CHECK(init());rio_app_init(false);CHECK(!rio_app_model()->online);
+ RioTask ts[]={make(10,"Fixture task A"),make(11,"Fixture task B",RIO_TASK_PAUSED)};
+ rio_app_set_service(hook,nullptr,true);CHECK(!rio_app_model()->online);
+ CHECK(!rio_app_replace_tasks(ts,2));CHECK(!rio_app_set_service_session(hook,nullptr,true,0));
+ CHECK(rio_app_set_service_session(hook,nullptr,true,1));CHECK(rio_app_model()->online&&rio_app_model()->service_epoch==1);
+ CHECK(!rio_app_replace_tasks_scoped(2,1,ts,2));CHECK(rio_app_replace_tasks_scoped(1,1,ts,2));CHECK(!rio_app_replace_tasks_scoped(1,1,ts,2));CHECK(!rio_app_replace_tasks(ts,2));
+ action(RIO_ACT_TASKS);action(RIO_ACT_SELECT_TASK,10);CHECK(rio_app_model()->selected_task==10);
+ // Queue crown selection, then physical minus captures old ID. New focus cannot be stopped.
+ rio_app_input_crown_turn(1);rio_app_input_minus();advance(50,tick);CHECK(calls.empty()&&rio_app_model()->selected_task==11);
+ action(RIO_ACT_STOP,0);CHECK(calls.empty()); // zero means speech ONLY
+ CHECK(rio_app_set_conversation_active(1,true));uint32_t turn=rio_app_conversation_id();CHECK(turn);
+ CHECK(rio_app_conversation_feedback(1,turn,RIO_THINKING,"Fixture thinking","",false));CHECK(!rio_app_model()->speech_active);
+ rio_app_input_minus();advance(40,tick);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_STOP&&calls.back().id==0&&!rio_app_model()->conversation_active);
+ CHECK(!rio_app_conversation_feedback(1,turn,RIO_SPEAKING,"Late", "Late",true));CHECK(!rio_app_end_conversation_scoped(1,turn));CHECK(!rio_app_feedback_scoped(1,RIO_SPEAKING,"Late","Late",true));calls.clear();
+ // Non-demo stop remains RUNNING until actual snapshot; duplicate/invalid receipt rejected.
+ action(RIO_ACT_SELECT_TASK,10);action(RIO_ACT_STOP,10);CHECK(calls.size()==1&&calls.back().id==10&&calls.back().request);uint32_t request=calls.back().request;
+ CHECK(task(10)->state==RIO_TASK_RUNNING&&task(10)->pending==2);snapshot((dir/"pending-stop.png").string());
+ action(RIO_ACT_STOP,10);CHECK(calls.size()==1);CHECK(!rio_app_task_action_result(2,10,request,true));CHECK(!rio_app_task_action_result(1,11,request,true));CHECK(!rio_app_task_action_result(1,10,request+1,true));
+ CHECK(rio_app_task_action_result(1,10,request,true));CHECK(!rio_app_task_action_result(1,10,request,true));CHECK(task(10)->state==RIO_TASK_RUNNING&&task(10)->pending==2);
+ CHECK(rio_app_replace_tasks_scoped(1,2,ts,2));CHECK(task(10)->pending==2);
+ ts[0].state=RIO_TASK_CANCELLED;ts[0].can_stop=false;CHECK(rio_app_replace_tasks_scoped(1,3,ts,2));CHECK(task(10)->pending==0&&task(10)->state==RIO_TASK_CANCELLED);calls.clear();
+ // Paused task stop cannot be considered complete just because it remains PAUSED.
+ action(RIO_ACT_SELECT_TASK,11);action(RIO_ACT_STOP,11);CHECK(task(11)->pending==2);request=calls.back().request;
+ CHECK(rio_app_task_action_result(1,11,request,false));CHECK(task(11)->state==RIO_TASK_PAUSED&&task(11)->pending==0);
+ action(RIO_ACT_CONTINUE,11);CHECK(task(11)->pending==1);request=calls.back().request;CHECK(rio_app_task_action_result(1,11,request,true));
+ CHECK(rio_app_replace_tasks_scoped(1,4,ts,2));CHECK(task(11)->pending==1);
+ ts[1].state=RIO_TASK_RUNNING;ts[1].can_resume=false;CHECK(rio_app_replace_tasks_scoped(1,5,ts,2));CHECK(task(11)->pending==0);calls.clear();
+ // Structured approval: no implicit approval, wrong id, expired, stale/replay.
+ auto p=proposal(1,11);CHECK(!rio_app_set_approval_scoped(2,&p));CHECK(rio_app_set_approval_scoped(1,&p));advance(30,tick);
+ CHECK(rio_app_model()->page==RIO_APPROVAL_DETAIL&&rio_app_model()->approval_valid);
+ CHECK(snapshot((dir/"approval-review.png").string()));rio_app_input_plus();rio_app_input_minus();advance(20,tick);CHECK(calls.empty());
+ // A queued task-header review carries the exact proposal ID. A stale review
+ // cannot retarget whatever approval happens to be current after Unlock.
+ action(RIO_ACT_BACK);CHECK(rio_app_model()->page==RIO_TASKS&&rio_app_model()->approval_valid);
+ action(RIO_ACT_APPROVAL_VIEW,2);CHECK(rio_app_model()->page==RIO_TASKS&&calls.empty());
+ action(RIO_ACT_APPROVAL_VIEW,1);CHECK(rio_app_model()->page==RIO_APPROVAL_DETAIL&&calls.empty());
+ action(RIO_ACT_APPROVE,2);CHECK(calls.empty());CHECK(!rio_app_approval_result(1,1,true));
+ tap(313,373,tick);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_APPROVE&&calls.back().id==1&&rio_app_model()->approval_decision_pending);
+ action(RIO_ACT_APPROVE,1);CHECK(calls.size()==1);CHECK(!rio_app_approval_result(2,1,true));CHECK(rio_app_approval_result(1,1,true));CHECK(!rio_app_model()->approval_valid);CHECK(!rio_app_set_approval_scoped(1,&p));calls.clear();
+ p=proposal(2,11,10);CHECK(rio_app_set_approval_scoped(1,&p));rio_app_dispatch(RIO_ACT_APPROVE,2,nullptr);advance(20,tick);CHECK(calls.empty()&&!rio_app_model()->approval_valid);
+ p=proposal(3,11);p.scope[0]='\n';CHECK(!rio_app_set_approval_scoped(1,&p));p=proposal(3,11);CHECK(rio_app_set_approval_scoped(1,&p));advance(30,tick);tap(153,373,tick);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_REJECT&&calls.back().id==3);CHECK(rio_app_approval_result(1,3,true));calls.clear();
+ p=proposal(4,11);std::snprintf(p.scope,sizeof p.scope,"%s","Fixture 😀");CHECK(rio_app_set_approval_scoped(1,&p));advance(30,tick);action(RIO_ACT_APPROVE,4);CHECK(calls.empty());action(RIO_ACT_REJECT,4);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_REJECT);CHECK(rio_app_approval_result(1,4,true));calls.clear();
+ // Two sequential hashes must emphasize the reviewed file, not just the operation.
+ p=proposal(5,11);p.agent_step=1;std::snprintf(p.action,sizeof p.action,"hash");std::snprintf(p.scope,sizeof p.scope,"Gateway inbox: first.txt; SHA-256");
+ CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,5);
+ CHECK(find_label(lv_screen_active(),"Verify first.txt")&&find_label(lv_screen_active(),p.scope));CHECK(snapshot((dir/"approval-first.png").string()));
+ action(RIO_ACT_APPROVE,5);CHECK(calls.size()==1&&calls.back().id==5);CHECK(rio_app_approval_result(1,5,true));calls.clear();
+ p=proposal(6,11);p.agent_step=2;std::snprintf(p.action,sizeof p.action,"hash");std::snprintf(p.scope,sizeof p.scope,"Gateway inbox: second.txt; SHA-256");
+ CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,6);
+ CHECK(find_label(lv_screen_active(),"Verify second.txt")&&find_label(lv_screen_active(),p.scope));CHECK(snapshot((dir/"approval-second.png").string()));
+ action(RIO_ACT_APPROVE,5);CHECK(calls.empty());action(RIO_ACT_APPROVE,6);CHECK(calls.size()==1&&calls.back().id==6);CHECK(rio_app_approval_result(1,6,true));calls.clear();
+ p=proposal(7,11);std::snprintf(p.scope,sizeof p.scope,"Workspace: /home/rioprojects/engineering/Alpha-alpha-v2/final_report/review/approved/final.txt");
+ CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,7);
+ CHECK(find_label(lv_screen_active(),"Full scope")&&!find_label(lv_screen_active(),p.scope));
+ action(RIO_ACT_APPROVE,7);CHECK(calls.empty());
+ action(RIO_ACT_APPROVAL_SCOPE,6);CHECK(!find_label(lv_screen_active(),p.scope));
+ rio_app_dispatch(RIO_ACT_APPROVAL_SCOPE,7,nullptr);rio_app_dispatch(RIO_ACT_APPROVE,7,nullptr);advance(30,tick);CHECK(calls.empty());
+ CHECK(find_label(lv_screen_active(),p.scope));CHECK(snapshot((dir/"approval-long-scope.png").string()));
+ // Leaving and re-opening resets the reviewed page, including a same-tick back/reopen.
+ rio_app_dispatch(RIO_ACT_BACK,0,nullptr);rio_app_dispatch(RIO_ACT_APPROVAL_VIEW,7,nullptr);
+ rio_app_dispatch(RIO_ACT_APPROVE,7,nullptr);advance(30,tick);CHECK(calls.empty()&&find_label(lv_screen_active(),"Full scope"));
+ tap(313,373,tick);CHECK(calls.empty()&&find_label(lv_screen_active(),p.scope));
+ action(RIO_ACT_APPROVE,7);CHECK(calls.size()==1&&calls.back().id==7);CHECK(rio_app_approval_result(1,7,true));calls.clear();
+ // Risky remote input requires a distinct confirmation action, not repeated approval.
+ p=proposal(8,11);std::snprintf(p.action,sizeof p.action,"windows.client_click");std::snprintf(p.scope,sizeof p.scope,"Configured visible foreground window; click x=200,y=150");
+ CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,8);action(RIO_ACT_APPROVE_CONFIRM,8);CHECK(calls.empty());
+ action(RIO_ACT_APPROVE,8);CHECK(calls.empty()&&!rio_app_model()->approval_decision_pending);CHECK(snapshot((dir/"approval-confirm.png").string()));
+ action(RIO_ACT_APPROVE,8);CHECK(calls.empty());action(RIO_ACT_BACK);action(RIO_ACT_APPROVAL_VIEW,8);action(RIO_ACT_APPROVE_CONFIRM,8);CHECK(calls.empty());
+ tap(313,373,tick);CHECK(calls.empty());tap(313,373,tick);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_APPROVE&&calls.back().id==8);CHECK(rio_app_approval_result(1,8,true));calls.clear();
+ // Build review retains exact terminal scope while making the profile prominent.
+ p=proposal(9,0);std::snprintf(p.action,sizeof p.action,"build.project");std::snprintf(p.scope,sizeof p.scope,"Build firmware ninja -C /workspace/rios/firmware/build");
+ CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,9);
+ CHECK(find_label(lv_screen_active(),"Build firmware")&&find_label(lv_screen_active(),"Action: build.project")&&find_label(lv_screen_active(),p.scope));CHECK(snapshot((dir/"approval-build.png").string()));
+ action(RIO_ACT_APPROVE,9);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_APPROVE&&calls.back().id==9);CHECK(rio_app_approval_result(1,9,true));calls.clear();
+ // A long remote-input proposal needs both the scope page and a separately rendered confirmation.
+ p=proposal(10,11);std::snprintf(p.action,sizeof p.action,"android.app_tap");
+ std::snprintf(p.scope,sizeof p.scope,"Authorized Android app; package com.example.documentviewer; tap x=200,y=150 foreground only");
+ CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,10);CHECK(find_label(lv_screen_active(),"Full scope"));
+ action(RIO_ACT_APPROVE_CONFIRM,10);CHECK(calls.empty());
+ tap(313,373,tick);CHECK(find_label(lv_screen_active(),p.scope)&&calls.empty());
+ rio_app_dispatch(RIO_ACT_APPROVE,10,nullptr);rio_app_dispatch(RIO_ACT_APPROVE_CONFIRM,10,nullptr);advance(30,tick);
+ CHECK(calls.empty()&&find_label(lv_screen_active(),"Confirm"));
+ tap(313,373,tick);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_APPROVE&&calls.back().id==10);
+ CHECK(rio_app_approval_result(1,10,true));calls.clear();
+ // Real metadata: 4 image entries and one file entry, explicit current task/id only.
+ RioAttachment entries[5]{};for(unsigned i=0;i<5;++i){entries[i].id=100+i;entries[i].task_id=11;entries[i].is_image=i<4;entries[i].size_bytes=12800;std::snprintf(entries[i].name,sizeof entries[i].name,"fixture-%u.%s",i,i<4?"png":"pdf");std::snprintf(entries[i].mime,sizeof entries[i].mime,"%s",i<4?"image/png":"application/pdf");}
+ CHECK(!rio_app_set_attachments_scoped(2,1,entries,5));CHECK(rio_app_set_attachments_scoped(1,1,entries,5));CHECK(!rio_app_set_attachments_scoped(1,1,entries,5));
+ action(RIO_ACT_TASKS);action(RIO_ACT_SELECT_TASK,11);action(RIO_ACT_SHOTS,11);CHECK(rio_app_model()->page==RIO_ATTACHMENTS&&calls.back().action==RIO_ACT_SHOTS&&calls.back().id==11);
+ CHECK(snapshot((dir/"attachment-list.png").string()));tap(327,318,tick);CHECK(snapshot((dir/"attachment-page2.png").string()));
+ tap(139,170,tick);CHECK(calls.back().action==RIO_ACT_OPEN_ATTACHMENT&&calls.back().id==103);
+ std::vector<uint16_t> rgb(80*80,0xF800);auto*bytes=reinterpret_cast<const uint8_t*>(rgb.data());uint32_t size=uint32_t(rgb.size()*2);
+ CHECK(!rio_app_set_preview_rgb565(2,11,103,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,10,103,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,100,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,103,161,1,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,103,80,80,bytes,size-1));
+ CHECK(rio_app_set_preview_rgb565(1,11,103,80,80,bytes,size));advance(80,tick);refresh();CHECK(framebuffer()[245*RIO_W+233]==0xF800);CHECK(snapshot((dir/"actual-rgb565-preview.png").string()));
+ // On removal clear preview/content/pending, reappearance allowed only same identity.
+ CHECK(rio_app_replace_tasks_scoped(1,6,ts,1));advance(30,tick);CHECK(!rio_app_set_preview_rgb565(1,11,103,80,80,bytes,size));
+ CHECK(rio_app_replace_tasks_scoped(1,7,ts,2));action(RIO_ACT_TASKS);action(RIO_ACT_SELECT_TASK,11);action(RIO_ACT_SHOTS,11);size_t n=calls.size();action(RIO_ACT_OPEN_ATTACHMENT,103);CHECK(calls.size()==n);
+ // Disconnect clears approvals, sensitive state and queued commands. Stale feedback cannot restore.
+ action(RIO_ACT_BACK);action(RIO_ACT_SELECT_TASK,11);rio_app_dispatch(RIO_ACT_STOP,11,nullptr);
+ CHECK(rio_app_set_service_session(nullptr,nullptr,false,1));CHECK(!rio_app_model()->online&&rio_app_model()->task_count==0&&!rio_app_model()->approval_valid);
+ CHECK(!rio_app_feedback_scoped(1,RIO_SPEAKING,"stale","stale",true));CHECK(!rio_app_model()->speech_active&&rio_app_model()->transcript[0]==0);
+ CHECK(!rio_app_set_service_session(hook,nullptr,true,1));CHECK(rio_app_set_service_session(hook,nullptr,true,2));CHECK(rio_app_replace_tasks_scoped(2,1,ts,2));advance(80,tick);CHECK(calls.size()==n);CHECK(!rio_app_set_attachments_scoped(1,2,entries,5));
+ CHECK(rio_app_set_service_session(nullptr,nullptr,false,2));advance(50,tick);CHECK(!rio_app_model()->online&&rio_app_model()->task_count==0);
+ // Authenticated chat privacy, exact UTF-8 outgoing text, explicit reply
+ // truncation, native Chinese Pinyin candidate selection, live task cards,
+ // and long-lived task identity cache.
+ CHECK(rio_app_set_service_session(hook,nullptr,true,3));
+ action(RIO_ACT_CHAT);CHECK(rio_app_model()->page==RIO_TYPE);
+ const std::string message=std::string(254,'x')+"中y";
+ rio_app_set_chat_draft(message.c_str());CHECK(rio_app_chat_send());
+ CHECK(rio_app_model()->chat_count==2&&message==rio_app_model()->chat_outgoing);
+ CHECK(std::string(rio_app_model()->chat[0].text)+rio_app_model()->chat[1].text==message);
+ uint32_t text_turn=0;CHECK(rio_app_chat_started_scoped(3,&text_turn));
+ auto reply=std::string(254,'a')+"中Answer";
+ CHECK(rio_app_chat_reply_scoped(3,text_turn,true,reply.c_str(),"DeepSeek"));
+ const auto* model=rio_app_model();CHECK(model->chat_count==3&&!model->chat_busy&&!model->chat_outgoing[0]);
+ CHECK(std::string(model->chat[2].text)==std::string(252,'a')+"...");
+ char invalid[]={char(0xe4),char(0xb8),0};rio_app_set_chat_draft(invalid);CHECK(!rio_app_chat_send());
+ rio_app_set_chat_draft((std::string(511,'a')+"中").c_str());CHECK(!rio_app_chat_send());
+ CHECK(std::strlen(rio_app_model()->chat_draft)==511);
+ rio_app_set_chat_draft("");advance(60,tick);
+ // Actual LVGL keyboard callbacks, candidate buttons and rendered glyphs.
+ rio_app_input_crown_click();advance(40,tick);
+ auto* toggle=find_label(lv_screen_active(),"EN");CHECK(toggle);
+ CHECK(lv_obj_send_event(lv_obj_get_parent(toggle),LV_EVENT_CLICKED,nullptr)==LV_RESULT_OK);
+ auto* kb=find_keyboard(lv_screen_active());CHECK(kb);
+ tap(270,396,tick);tap(309,323,tick); // real touch coordinates for N and I
+ auto* ni=find_label(lv_screen_active(),"你");CHECK(ni);
+ CHECK(lv_obj_send_event(lv_obj_get_parent(ni),LV_EVENT_CLICKED,nullptr)==LV_RESULT_OK);
+ CHECK(keyboard_key(kb,"h")&&keyboard_key(kb,"a")&&keyboard_key(kb,"o"));
+ refresh();CHECK(snapshot((dir/"pinyin-candidates.png").string()));
+ auto* hao=find_label(lv_screen_active(),"好");CHECK(hao);
+ CHECK(lv_obj_send_event(lv_obj_get_parent(hao),LV_EVENT_CLICKED,nullptr)==LV_RESULT_OK);
+ advance(60,tick);CHECK(std::string(rio_app_model()->chat_draft)=="你好");
+ CHECK(snapshot((dir/"pinyin-input.png").string()));
+ CHECK(keyboard_key(kb,"n")); // uncommitted composition must not cross epochs.
+ CHECK(rio_app_set_service_session(hook,nullptr,true,4));
+ advance(60,tick);model=rio_app_model();
+ CHECK(!model->chat_count&&!model->chat_draft[0]&&!model->chat_outgoing[0]&&!model->chat_busy);
+ CHECK(!rio_app_chat_reply_scoped(3,text_turn,true,"Old secret","Old"));
+ // Same task ID but changed contents must update the visible chat card.
+ RioTask t=make(1,"Task before");std::snprintf(t.subtitle,sizeof t.subtitle,"Reading");
+ CHECK(rio_app_replace_tasks_scoped(4,1,&t,1));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"Task before")&&find_label(lv_screen_active(),"Reading"));
+ std::snprintf(t.subtitle,sizeof t.subtitle,"Writing");t.state=RIO_TASK_DONE;
+ CHECK(rio_app_replace_tasks_scoped(4,2,&t,1));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"Writing")&&find_label(lv_screen_active(),"COMPLETE"));
+ // Bounded authenticated snapshots continue after the 128th task ID.
+ for(uint32_t id=2;id<=200;++id){t.id=id;CHECK(rio_app_replace_tasks_scoped(4,id+1,&t,1));}
+ CHECK(rio_app_model()->tasks[0].id==200);
+ CHECK(rio_app_set_service_session(nullptr,nullptr,false,4));
+ // Owner-opted-in generic cue survives a known transport loss, not a sign-out.
+ const int64_t due_base=1798280640;const char* cue_key="0123456789abcdef0123456789abcdef";
+ CHECK(rio_app_set_utc_time(due_base,0));CHECK(rio_app_set_service_session(hook,nullptr,true,5));
+ RioWatchServices ws{};ws.music_volume=255;ws.music_position_ms=-1;ws.notifications_status=RIO_DATA_AVAILABLE;
+ ws.notification_count=1;ws.unread=1;ws.notifications[0].id=7;strcpy(ws.notifications[0].title,"Private live title");
+ ws.offline_cues.available=true;ws.offline_cues.issued_at=due_base;ws.offline_cues.valid_until=due_base+600;ws.offline_cues.count=1;
+ strcpy(ws.offline_cues.items[0].key,cue_key);ws.offline_cues.items[0].due_at=due_base+2;
+ CHECK(rio_app_set_watch_services_scoped(5,1,&ws));
+ CHECK(rio_app_model()->offline_cue_count==1);
+ CHECK(rio_app_set_service_session_transport(nullptr,nullptr,false,5));action(RIO_ACT_HOME);
+ CHECK(!rio_app_model()->online&&!rio_app_model()->watch_services.notification_count&&rio_app_model()->offline_cue_count==1);
+ rio_app_tick(1000);CHECK(!rio_app_model()->offline_ringing);
+ rio_app_tick(1000);advance(30,tick);
+ CHECK(rio_app_model()->offline_ringing&&find_label(lv_screen_active(),"Offline reminder")&&!find_label(lv_screen_active(),"Private live title"));
+ CHECK(snapshot((dir/"offline-cue.png").string()));tap(233,315,tick);CHECK(!rio_app_model()->offline_ringing);
+ CHECK(rio_app_set_service_session_transport(hook,nullptr,true,6));
+ ws.offline_cues.count=0;ws.notification_count=0;ws.unread=0;
+ CHECK(rio_app_set_watch_services_scoped(6,1,&ws));advance(30,tick);
+ ws.notification_count=1;ws.unread=1;strcpy(ws.notifications[0].offline_key,cue_key);
+ CHECK(rio_app_set_watch_services_scoped(6,2,&ws));advance(30,tick);
+ CHECK(rio_app_model()->watch_services.unread==1&&!rio_app_model()->offline_ringing&&!find_label(lv_screen_active(),"New notification"));
+ // Explicit sign-out must remove the local plan, distinct from a transport loss.
+ ws.offline_cues.count=1;strcpy(ws.offline_cues.items[0].key,"abcdef0123456789abcdef0123456789");ws.offline_cues.items[0].due_at=due_base+5;
+ CHECK(rio_app_set_watch_services_scoped(6,3,&ws)&&rio_app_model()->offline_cue_count==1);
+ CHECK(rio_app_set_service_session(nullptr,nullptr,false,6));
+ rio_app_tick(4000);advance(30,tick);CHECK(!rio_app_model()->offline_ringing&&!rio_app_model()->offline_cue_count);
+ std::cout<<"PASS scoped service isolation, captured IDs, pending receipts, exact approval/reject/expiry/replay, attachment pagination, real RGB565 payload, disconnect and reappearance\n";shutdown();return 0;
+}

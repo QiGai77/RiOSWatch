@@ -1,0 +1,59 @@
+name: Android companion build
+
+on:
+  pull_request:
+    paths:
+      - 'software/companion/android/**'
+      - 'software/VERSION'
+      - '.github/workflows/android-companion.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'software/companion/android/**'
+      - 'software/VERSION'
+      - '.github/workflows/android-companion.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-companion-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-debug:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: software/companion/android
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify SDK and pinned Gradle distribution
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          sdk="$ANDROID_HOME"
+          test -f "$sdk/platforms/android-35/android.jar"
+          test -x "$sdk/build-tools/34.0.0/apksigner"
+          archive="$RUNNER_TEMP/gradle-8.9-bin.zip"
+          curl --fail --location --retry 3 --max-time 240 \
+            https://services.gradle.org/distributions/gradle-8.9-bin.zip -o "$archive"
+          printf '%s  %s\n' 'd725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab' "$archive" | sha256sum -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          printf '%s\n' "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          printf '%s\n' "$JAVA_HOME/bin" "$RUNNER_TEMP/gradle-8.9/bin" >> "$GITHUB_PATH"
+      - name: Compile lease tests and real debug APK
+        run: |
+          set -euo pipefail
+          bash test-lease.sh
+          gradle --no-daemon --console=plain assembleDebug
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$apk"
+          sha256sum "$apk"
+          echo 'Debug build only; no physical Android device, deployment, or release signing.'

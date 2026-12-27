@@ -1,0 +1,289 @@
+import hashlib
+import io
+import wave
+import subprocess
+import sys
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+import urllib.error
+from pathlib import Path
+from rio_gateway import serve, Provider, DeepSeekProvider, APIError, wav_from_pcm, safe_open
+
+TOKEN="test-only-local-token-xxxxxxxx"
+class GatewayTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.s=serve(self.tmp.name,TOKEN,port=0,step_delay=.08)
+        self.thread=threading.Thread(target=self.s.serve_forever,daemon=True)
+        self.thread.start()
+        self.base=f"http://127.0.0.1:{self.s.server_address[1]}"
+    def tearDown(self):
+        self.s.shutdown(); self.s.server_close(); self.thread.join()
+        self.tmp.cleanup()
+    def req(self,path,data=None,token=TOKEN,epoch=None):
+        headers={"Authorization":"Bearer "+token,"X-RIO-Session":str(self.s.gateway.epoch if epoch is None else epoch)}
+        if data is not None:
+            headers["Content-Type"]="application/json"
+        r=urllib.request.Request(self.base+path,headers=headers,data=None if data is None else json.dumps(data).encode())
+        try:
+            with urllib.request.urlopen(r,timeout=3) as resp:
+                b=resp.read(); return resp.status, (json.loads(b) if resp.headers["Content-Type"]=="application/json" else b), resp.headers
+        except urllib.error.HTTPError as e:
+            return e.code,json.loads(e.read()),e.headers
+    def submit(self,name,rid,steps=20,kind="generate"):
+        c,b,_=self.req("/v1/tasks",dict(name=name,kind=kind,steps=steps,request_id=rid))
+        self.assertEqual(c,201); return b["task_id"]
+    def action(self,task,action,rid):
+        return self.req("/v1/actions",dict(task_id=task,action=action,request_id=rid,session_epoch=self.s.gateway.epoch))
+    def snap(self):
+        c,b,_=self.req("/v1/snapshot"); self.assertEqual(c,200); return b
+    def task(self,task):
+        return next(t for t in self.snap()["tasks"] if t["id"]==task)
+    def wait_state(self,task,state):
+        end=time.monotonic()+4
+        while time.monotonic()<end:
+            if self.task(task)["state"]==state: return
+            time.sleep(.025)
+        self.fail("state not reached "+str(self.task(task)))
+    def test_auth_offline_and_scope(self):
+        self.assertEqual(self.req("/v1/snapshot",token="wrong")[0],401)
+        self.assertEqual(self.req("/v1/chat",dict(request_id="chat",message="hello"))[:2],(503,{"ok":False,"error":"provider_offline"}))
+        self.assertEqual(self.req("/v1/tasks",dict(request_id="bad",kind="generate",name="../bad",steps=2))[0],400)
+        self.assertEqual(self.req("/v1/tasks",dict(request_id="bad",kind="shell",name="abc",steps=2))[0],400)
+        self.assertEqual(self.req("/v1/tasks",dict(request_id="bad",kind="hash",name="missing",steps=2))[0],404)
+        # Symlink in inbox is not an approved source file.
+        with self.subTest("symlink scope"):
+            with tempfile.NamedTemporaryFile() as outside:
+                try:
+                    (Path(self.tmp.name)/"inbox"/"link").symlink_to(outside.name)
+                except OSError as exc:
+                    if os.name=="nt" and getattr(exc,"winerror",None)==1314:
+                        self.skipTest("symlink creation requires privilege on this host")
+                    raise
+                self.assertEqual(self.req("/v1/tasks",dict(request_id="bad",kind="hash",name="link",steps=2))[0],404)
+        self.assertEqual(self.req("/v1/actions",dict(request_id="bad",task_id=1,action="approve",session_epoch=self.s.gateway.epoch))[0],400)
+        epoch=self.snap()["session_epoch"]; self.assertGreater(epoch,0); self.assertEqual(epoch,self.snap()["session_epoch"])
+    def test_parallel_pause_resume_cancel_and_artifact(self):
+        a=self.submit("one.txt","a"); b=self.submit("two.txt","b")
+        self.wait_state(a,"running"); self.wait_state(b,"running")
+        before=self.snap()
+        self.assertEqual(before["active"],2)
+        self.assertEqual(self.action(a,"pause","p")[0],200)
+        p=self.task(a)["progress"]; time.sleep(.25)
+        self.assertEqual(self.task(a)["progress"],p)
+        self.assertGreater(self.task(b)["progress"],0)
+        self.assertEqual(self.action(b,"cancel","can")[0],200)
+        self.wait_state(b,"cancelled")
+        self.assertEqual(self.action(a,"resume","r")[0],200)
+        self.wait_state(a,"completed")
+        now=self.snap(); self.assertGreater(now["seq"],before["seq"]); self.assertEqual(now["active"],0)
+        att=now["attachments"][0]
+        self.assertEqual(att["task_id"],a)
+        path=f"/v1/tasks/{a}/attachments/{att['id']}"
+        c,raw,headers=self.req(path)
+        self.assertEqual(c,200); self.assertEqual(len(raw),att["size"])
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),att["sha256"]); self.assertEqual(headers["X-SHA256"],att["sha256"])
+        self.assertIn(b"RiOS task",raw)
+        self.assertEqual(self.req(f"/v1/tasks/{b}/attachments/{att['id']}")[0],404)
+        self.assertEqual(self.req(path,token="bad")[0],401)
+        self.assertEqual(self.req(path,epoch=0)[0],409)
+        self.assertEqual(self.req("/v1/actions",dict(task_id=a,action="cancel",request_id="stale",session_epoch=0))[0],409)
+        self.assertEqual(self.action(a,"resume","r")[0],200) # identical idempotent retry
+        self.assertEqual(self.action(a,"cancel","r")[0],409) # different intent
+        self.assertEqual(self.action(a,"pause","new")[0],409) # terminal immutable
+    def test_hash_and_idempotency(self):
+        raw=b"actual input bytes\x00\x01"*8192
+        (Path(self.tmp.name)/"inbox"/"sample.bin").write_bytes(raw)
+        a=self.submit("sample.bin","same",steps=4,kind="hash")
+        self.assertEqual(a,self.submit("sample.bin","same",steps=4,kind="hash"))
+        self.assertEqual(self.req("/v1/tasks",dict(name="other",kind="generate",steps=1,request_id="same"))[0],409)
+        self.wait_state(a,"completed"); att=self.snap()["attachments"][0]
+        c,body,_=self.req(f"/v1/tasks/{a}/attachments/{att['id']}")
+        self.assertEqual(c,200); self.assertEqual(body,(hashlib.sha256(raw).hexdigest()+"  sample.bin\n").encode())
+        # Detect modified bytes instead of returning unverified content.
+        (self.s.gateway.run/str(a)/att["name"]).write_bytes(b"tampered")
+        self.assertEqual(self.req(f"/v1/tasks/{a}/attachments/{att['id']}")[0],409)
+    def test_bounded_context_isolation_and_retry(self):
+        class FixtureProvider:
+            endpoint="fixture-only"
+            def __init__(self):
+                self.calls=[]
+            def chat(self,messages):
+                self.calls.append([dict(m) for m in messages])
+                return "Fixture response "+str(len(self.calls))
+        provider=FixtureProvider()
+        self.s.gateway.provider=provider
+        def chat(rid,cid,message):
+            return self.req("/v1/chat",dict(request_id=rid,conversation_id=cid,message=message))
+        self.assertEqual(chat("r1","a","First")[0],200)
+        self.assertEqual(chat("r2","b","Separate")[0],200)
+        self.assertEqual(chat("r3","a","Next")[0],200)
+        self.assertEqual([m["content"] for m in provider.calls[2]],["First","Fixture response 1","Next"])
+        self.assertEqual(len(provider.calls[1]),1)
+        old=chat("r3","a","Next")
+        self.assertEqual(old[0],200); self.assertEqual(len(provider.calls),3)
+        self.assertEqual(chat("r3","a","Changed")[0],409)
+        for i in range(12):
+            self.assertEqual(chat("more"+str(i),"a","Turn "+str(i))[0],200)
+        self.assertLessEqual(len(provider.calls[-1]),15)
+        self.assertNotIn("First",[m["content"] for m in provider.calls[-1]])
+        self.assertNotIn("Separate",[m["content"] for m in provider.calls[-1]])
+    def test_import_png_and_actual_preview(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("optional Pillow not installed")
+        source=Path(self.tmp.name)/"inbox"/"frame.png"
+        fixture=os.getenv("RIO_TEST_FRAME")
+        if fixture:
+            source.write_bytes(Path(fixture).read_bytes())
+        else:
+            Image.new("RGB",(466,466),(0,255,0)).save(source)
+        a=self.submit("frame.png","image",kind="image")
+        self.wait_state(a,"completed")
+        self.assertEqual(self.task(a)["shots"],1)
+        att=self.snap()["attachments"][0]; self.assertTrue(att["is_image"])
+        path=f"/v1/tasks/{a}/attachments/{att['id']}"
+        self.assertEqual(self.req(path)[1],source.read_bytes())
+        c,raw,h=self.req(path+"/preview")
+        self.assertEqual(c,200); self.assertEqual(len(raw),51200)
+        self.assertEqual(h["X-Width"],"160"); self.assertEqual(h["X-Height"],"160")
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),h["X-SHA256"])
+        if not fixture:
+            self.assertEqual(raw,b"\xe0\x07"*25600)
+        self.assertEqual(self.req(path+"/preview",epoch=0)[0],409)
+        self.assertEqual(self.req("/v1/tasks/99/attachments/"+str(att["id"])+"/preview")[0],404)
+    def test_ds_voice_full_http_cli_and_wire_fixture(self):
+        class Response(io.BytesIO):
+            def __init__(self,data,ctype):
+                super().__init__(data); self.status=200; self.headers={"Content-Type":ctype}
+        class Opener:
+            def __init__(self): self.calls=[]
+            def open(self,req,timeout):
+                self.calls.append(req)
+                self.assert_request(req,timeout)
+                if req.full_url.endswith("/v1/tools/asr"):
+                    assert b'name="file"' in req.data and b"RIFF" in req.data
+                    return Response(json.dumps({"request_id":"fixture","text":"本地协议测试","duration_ms":200}).encode(),"application/json")
+                if req.full_url.endswith("/chat/completions"):
+                    payload=json.loads(req.data)
+                    assert payload["model"]=="deepseek-flash" and payload["thinking"]=={"type":"disabled"}
+                    assert payload["messages"][-1]["content"]=="本地协议测试"
+                    return Response(json.dumps({"choices":[{"message":{"content":"测试回复"},"finish_reason":"stop"}]}).encode(),"application/json")
+                assert req.full_url.endswith("/v1/tools/tts")
+                assert json.loads(req.data)=={"text":"测试回复","voice_id":"stella","format":"pcm","filter_markdown":True}
+                return Response(b"\x00\x00"*4800,"audio/pcm")
+            def assert_request(self,req,timeout):
+                assert req.get_header("Authorization")=="Bearer fixture-secret" and timeout==20
+        # No network opener is used; only real client<->local gateway HTTP sockets.
+        opener=Opener()
+        self.s.gateway.provider=DeepSeekProvider("fixture-secret",opener=opener)
+        from local_voice import voice_from_environment
+        self.s.gateway.voice_provider=voice_from_environment({"RIO_ASR_PROVIDER":"deepseek","RIO_TTS_PROVIDER":"deepseek"})
+        source=Path(self.tmp.name)/"silence.wav"; target=Path(self.tmp.name)/"speech.wav"
+        source.write_bytes(wav_from_pcm(b"\x00\x00"*4800))
+        cmd=[sys.executable,str(Path(__file__).with_name("rio_cli.py")),"--port",str(self.s.server_address[1]),"--conversation","wire","voice","--input",str(source),"--output",str(target)]
+        result=subprocess.run(cmd,env=dict(os.environ,RIO_GATEWAY_TOKEN=TOKEN,PYTHONDONTWRITEBYTECODE="1"),capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(len(opener.calls),3)
+        with wave.open(str(target),"rb") as f:
+            self.assertEqual((f.getframerate(),f.getnchannels(),f.getsampwidth(),f.getnframes()),(24000,1,2,4800))
+        result=subprocess.run(cmd,env=dict(os.environ,RIO_GATEWAY_TOKEN=TOKEN,PYTHONDONTWRITEBYTECODE="1"),capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,1); self.assertEqual(len(opener.calls),3)
+        # TTS replay never repeats provider charges.
+        body={"request_id":"repeat","session_epoch":self.s.gateway.epoch,"text":"测试回复","voice_id":"stella","format":"pcm"}
+        a=self.req("/v1/tts",body); b=self.req("/v1/tts",body)
+        self.assertEqual(a[0],200); self.assertEqual(a[1],b[1]); self.assertEqual(len(opener.calls),4)
+        self.assertEqual(a[2]["X-SHA256"],hashlib.sha256(a[1]).hexdigest())
+        self.assertEqual(self.req("/v1/tts",dict(body,text="changed"))[0],409)
+        self.assertEqual(self.req("/v1/chat",dict(request_id="old",message="old"),epoch=0)[0],409)
+        self.assertEqual(self.req("/v1/tts",dict(body,session_epoch=0))[0],409)
+        self.assertEqual(len(opener.calls),4)
+
+    def test_voice_offline_malformed_and_limits(self):
+        def asr(raw,epoch=None):
+            headers={"Authorization":"Bearer "+TOKEN,"X-Request-ID":"voice1","X-RIO-Session":str(self.s.gateway.epoch if epoch is None else epoch),"Content-Type":"audio/wav"}
+            request=urllib.request.Request(self.base+"/v1/asr",headers=headers,data=raw)
+            try:
+                with urllib.request.urlopen(request,timeout=3) as r: return r.status,json.loads(r.read())
+            except urllib.error.HTTPError as e: return e.code,json.loads(e.read())
+        raw=wav_from_pcm(b"\x00\x00"*4800)
+        self.assertEqual(asr(raw),(503,{"ok":False,"error":"provider_offline"}))
+        self.assertEqual(asr(b"invalid"*10)[0],400)
+        data=dict(request_id="t",session_epoch=self.s.gateway.epoch,text="test",voice_id="stella",format="wav")
+        self.assertEqual(self.req("/v1/tts",data)[0],503)
+        self.assertEqual(self.req("/v1/tts",dict(data,text="a"*513))[0],400)
+        self.assertEqual(self.req("/v1/tts",data,token="wrong")[0],401)
+        with self.assertRaises(ValueError): DeepSeekProvider("key","not-a-model")
+        class BadOpener:
+            def open(self,*args,**kwargs): raise AssertionError("offline or exhausted provider must not call")
+        p=DeepSeekProvider("fixture",opener=BadOpener(),max_calls=0)
+        with self.assertRaises(APIError) as e: p.tts("x","stella","pcm")
+        self.assertEqual(e.exception.status,429)
+        p=DeepSeekProvider("",opener=BadOpener())
+        with self.assertRaises(APIError) as e: p.chat([])
+        self.assertEqual(e.exception.status,503)
+
+    def test_provider_config_validation_no_network(self):
+        with self.assertRaises(ValueError): Provider("http://example.com/v1/chat/completions","model","token")
+        with self.assertRaises(ValueError): Provider("https://example.com/a","model","token")
+        with self.assertRaises(ValueError): Provider("https://example.com/v1/chat/completions","model","")
+
+    def test_lone_surrogate_does_not_deadlock_chat_or_crash_tts(self):
+        class OkProvider:
+            endpoint = "https://example.invalid/v1/chat/completions"
+            def chat(self, messages): return "ok"
+        self.s.gateway.provider = OkProvider()
+        code, res, _ = self.req("/v1/chat", {"request_id": "c1", "message": "hello"})
+        self.assertEqual(code, 200, res)
+        raw = b'{"request_id":"c2","conversation_id":"default","message":"\\ud800"}'
+        headers = {"Authorization": "Bearer " + TOKEN, "X-RIO-Session": str(self.s.gateway.epoch), "Content-Type": "application/json"}
+        req = urllib.request.Request(self.base + "/v1/chat", data=raw, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=3) as r: code, body = r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e: code, body = e.code, json.loads(e.read())
+        self.assertEqual((code, body.get("error")), (400, "bad_message"))
+        code3, res3, _ = self.req("/v1/chat", {"request_id": "c3", "message": "still alive"})
+        self.assertEqual(code3, 200, res3)
+        tts_raw = json.dumps({"request_id": "t1", "session_epoch": self.s.gateway.epoch, "text": "x", "voice_id": "stella", "format": "pcm"}).replace('"x"', '"\\ud800"').encode("ascii")
+        req_tts = urllib.request.Request(self.base + "/v1/tts", data=tts_raw, headers=headers)
+        try:
+            with urllib.request.urlopen(req_tts, timeout=3) as r: tcode, tbody = r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e: tcode, tbody = e.code, json.loads(e.read())
+        self.assertEqual((tcode, tbody.get("error")), (400, "bad_voice"))
+
+    def test_voice_unexpected_exception_releases_voice_active(self):
+        calls = [0]
+        class FlakyVoice:
+            def callback(self, op, provider):
+                def fn(*args):
+                    calls[0] += 1
+                    if calls[0] == 1:
+                        raise RuntimeError("boom")
+                    return b"RIFF" + b"\x00" * 40
+                return fn
+        self.s.gateway.voice_provider = FlakyVoice()
+        c1, _, _ = self.req("/v1/tts", {"request_id": "v1", "session_epoch": self.s.gateway.epoch, "text": "hi", "voice_id": "stella", "format": "pcm"})
+        self.assertEqual(c1, 502)
+        c2, _, _ = self.req("/v1/tts", {"request_id": "v2", "session_epoch": self.s.gateway.epoch, "text": "hi", "voice_id": "stella", "format": "pcm"})
+        self.assertEqual(c2, 200)
+
+    def test_safe_open_rejects_symlink(self):
+        inbox = Path(self.tmp.name) / "inbox"
+        inbox.mkdir(exist_ok=True)
+        outside = Path(self.tmp.name) / "secret.txt"
+        outside.write_bytes(b"secret")
+        link = inbox / "link.txt"
+        try:
+            link.symlink_to(outside)
+        except OSError:
+            self.skipTest("symlink creation requires privilege on this host")
+        with self.assertRaises(APIError) as ctx:
+            safe_open(inbox, "link.txt")
+        self.assertEqual(ctx.exception.status, 404)
+if __name__=="__main__": unittest.main(verbosity=2)

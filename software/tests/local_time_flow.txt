@@ -1,0 +1,87 @@
+# Deliberately synthetic clock input through real host/controller; no remote services.
+assert-clock-valid 1
+dispatch DETAIL 3
+dispatch APP_ACTION 196609
+assert-alarm-enabled 1
+demo-utc 1798153198 480
+assert-clock "06:59"
+assert-date "Fri, Dec 25"
+dispatch HOME
+wait 2200
+assert-clock "07:00"
+assert-alarm-ringing 1
+tap 233 316
+assert-alarm-ringing 0
+assert-page HOME
+wait 2500
+assert-alarm-ringing 0
+demo-utc 1798214398 480
+assert-date "Fri, Dec 25"
+wait 2200
+assert-date "Sat, Dec 26"
+assert-clock "00:00"
+# The daily alarm must rearm for a new day, not after an old alert dismissal.
+demo-utc 1798239598 480
+wait 2200
+assert-alarm-ringing 1
+tap 233 316
+assert-alarm-ringing 0
+# Timer independently accumulates partial seconds and continues on HOME.
+dispatch DETAIL 4
+dispatch APP_ACTION 262146
+assert-timer 300
+dispatch APP_ACTION 262145
+wait 500
+dispatch APP_ACTION 262145
+assert-timer 300
+wait 3000
+assert-timer 300
+dispatch APP_ACTION 262145
+wait 500
+assert-timer 299
+dispatch APP_ACTION 262145
+dispatch APP_ACTION 262146
+assert-timer 300
+dispatch APP_ACTION 262148
+dispatch APP_ACTION 262148
+dispatch APP_ACTION 262148
+dispatch APP_ACTION 262148
+assert-timer 60
+dispatch APP_ACTION 262145
+dispatch HOME
+wait 61000
+assert-timer 0
+assert-timer-ringing 1
+# Two independent pending reminders are acknowledged separately.
+demo-utc 1798325998 480
+wait 2200
+assert-alarm-ringing 1
+assert-timer-ringing 1
+tap 233 316
+assert-alarm-ringing 0
+assert-timer-ringing 1
+tap 233 316
+assert-timer-ringing 0
+assert-page HOME
+# Stopwatch runs independently; pause/reset tested through app controller.
+dispatch DETAIL 5
+dispatch APP_ACTION 327682
+dispatch APP_ACTION 327681
+wait 500
+dispatch APP_ACTION 327681
+assert-stopwatch 0
+wait 3000
+assert-stopwatch 0
+dispatch APP_ACTION 327681
+wait 500
+assert-stopwatch 1
+dispatch HOME
+wait 3000
+assert-stopwatch 4
+dispatch DETAIL 5
+dispatch APP_ACTION 327681
+wait 2000
+assert-stopwatch 4
+dispatch APP_ACTION 327682
+assert-stopwatch 0
+quit

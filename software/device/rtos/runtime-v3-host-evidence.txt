@@ -1,0 +1,7 @@
+Actual g++/OpenSSL tests, recovered temporary workspace, no physical hardware:
+PASS host threaded fixture: scoped GPS start/stop + fitness record persistence/corruption + RTC/settings/alerts; segmented TTS/UTF8 + digest + subtitle; one UI owner; bounded queue overflow; PTT release; real voice core + mocked ASR/plan; UI continues during blocked network; sensor mailbox; cooperative stop; no physical device. UI polls=209 dropped=376 voice events=16
+PASS host threaded fixture: scoped GPS start/stop + fitness record persistence/corruption + RTC/settings/alerts; segmented TTS/UTF8 + digest + subtitle; one UI owner; bounded queue overflow; PTT release; real voice core + mocked ASR/plan; UI continues during blocked network; sensor mailbox; cooperative stop; no physical device. UI polls=139 dropped=376 voice events=16
+PASS real hardware-neutral input conditioning: boot/straps held, debounce, short/long/stop, quadrature, raise/shake cooldown
+PASS OTA policy: actual ephemeral P256 signature/verification, no trust-on-first-use; tampering, board/build/size/power/owner gates
+PASS AOD/Dim/Off policy + wraparound; actual calibrated measurement integration/gap; explicit safe sleep gates
+PASS sensor hub: fresh measurements only, explicit PPG consent, quality and source filtering

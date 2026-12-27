@@ -1,0 +1,64 @@
+#include "rio_app.h"
+#include "rio_host.h"
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <cmath>
+#include <filesystem>
+#include <vector>
+#include <utility>
+#define CHECK(x) do{if(!(x)){std::fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)
+static void tick(uint32_t ms){rio_app_tick(ms);}
+static uint32_t enc(RioApp a,unsigned op){return uint32_t(a)<<16|op;}
+static void act(RioAction a,uint32_t v=0){rio_app_dispatch(a,v,nullptr);rio_host::advance(60,tick);}
+static void op(RioApp a,unsigned v){act(RIO_ACT_APP_ACTION,enc(a,v));}
+static void app(RioApp a){act(RIO_ACT_DETAIL,a);}
+static std::vector<std::pair<RioAction,uint32_t>> calls;
+static void hook(RioAction a,uint32_t v,void*){calls.emplace_back(a,v);}
+int main(int argc,char** argv){
+ using namespace rio_host;
+ auto out=std::filesystem::path(argc>1?argv[1]:"daily-preview");std::filesystem::create_directories(out);
+ RioDailySettings saved{69,1,1,85,1,420,20001},got{};uint8_t record[RIO_DAILY_RECORD_BYTES];
+ CHECK(rio_daily::prefs_encode(saved,record,sizeof record));CHECK(rio_daily::prefs_decode(record,sizeof record,got));CHECK(rio_daily::prefs_equal(saved,got));
+ for(unsigned n=0;n<12;++n){
+  saved.appearance=uint8_t(n);
+  CHECK(rio_daily::prefs_encode(saved,record,sizeof record));
+  CHECK(rio_daily::prefs_decode(record,sizeof record,got)&&got.appearance==n);
+ }
+ record[3]='2';record[11]=0;rio_daily::put32(record+16,rio_daily::crc32(record,16));
+ CHECK(rio_daily::prefs_decode(record,sizeof record,got)&&got.appearance==0);
+ record[4]^=1;CHECK(!rio_daily::prefs_decode(record,sizeof record,got));CHECK(!rio_daily::prefs_encode(saved,record,sizeof record-1));
+ RioCalc c{};rio_daily::calc_reset(c);rio_daily::calc_press(c,6);rio_daily::calc_press(c,RIO_CALC_MUL);rio_daily::calc_press(c,7);rio_daily::calc_press(c,RIO_CALC_EQ);CHECK(!std::strcmp(c.display,"42"));
+ rio_daily::calc_press(c,RIO_CALC_DIV);rio_daily::calc_press(c,0);rio_daily::calc_press(c,RIO_CALC_EQ);CHECK(c.failed&&!std::strcmp(c.display,"Error"));
+ rio_daily::calc_press(c,3);CHECK(!std::strcmp(c.display,"3"));
+ CHECK(init());rio_app_init(false);CHECK(rio_app_set_utc_time(1798280640LL,480));
+ app(RIO_APP_CALCULATOR);
+ tap(110,186,tick); // 7
+ tap(350,244,tick); // multiply
+ tap(190,302,tick); // 2
+ tap(270,360,tick); // equals
+ CHECK(!std::strcmp(rio_app_model()->calc.display,"14"));CHECK(snapshot((out/"calculator.png").string()));
+ app(RIO_APP_FLASHLIGHT);tap(233,382,tick);CHECK(rio_app_model()->flashlight);CHECK(snapshot((out/"flashlight.png").string()));act(RIO_ACT_HOME);CHECK(!rio_app_model()->flashlight);
+ app(RIO_APP_CONTROLS);auto brightness=rio_app_model()->brightness;tap(350,193,tick);CHECK(rio_app_model()->brightness==brightness);
+ rio_app_set_daily_capabilities(true,true,true,false);advance(100,tick);tap(350,193,tick);CHECK(rio_app_model()->brightness==brightness+10);
+ tap(313,267,tick);CHECK(rio_app_model()->dnd);tap(150,265,tick);CHECK(rio_app_model()->muted);CHECK(snapshot((out/"quick-controls.png").string()));
+ RioLocalSensors sample{};sample.valid=RIO_SENSOR_BATTERY|RIO_SENSOR_CHARGING|RIO_SENSOR_ACCEL|RIO_SENSOR_NOISE|RIO_SENSOR_HEART|RIO_SENSOR_SPO2|RIO_SENSOR_STEPS;
+ sample.battery_pct=78;sample.charging=true;sample.accel_z_g=1;sample.noise_dbfs=-24;sample.heart_bpm=72;sample.spo2_pct=98;sample.steps_today=1234;
+ // Synthetic fixture deliberately injected only to test local sensor pathway.
+ rio_app_set_local_sensors(&sample);CHECK(rio_app_model()->local_sensors.valid==sample.valid);
+ app(RIO_APP_HEALTH);CHECK(snapshot((out/"health-injected-fixture.png").string()));
+ sample.heart_bpm=NAN;sample.spo2_pct=101;rio_app_set_local_sensors(&sample);CHECK(!(rio_app_model()->local_sensors.valid&(RIO_SENSOR_HEART|RIO_SENSOR_SPO2)));
+ rio_app_tick(5000);CHECK(!rio_app_model()->local_sensors.valid);CHECK(snapshot((out/"health-unavailable.png").string()));
+ CHECK(rio_app_set_service_session(hook,nullptr,true,1));
+ RioWatchServices svc{};svc.music_volume=255;svc.music_position_ms=-1;svc.calendar_status=RIO_DATA_AVAILABLE;svc.calendar_count=1;svc.calendar[0]={ "Fixture meeting",1798280700LL,1798281000LL };
+ CHECK(rio_app_set_watch_services_scoped(1,1,&svc));
+ app(RIO_APP_CALENDAR);tap(233,407,tick);CHECK(rio_app_model()->calendar_agenda);CHECK(snapshot((out/"agenda-fixture.png").string()));
+ tap(233,397,tick);CHECK(!rio_app_model()->calendar_agenda);
+ app(RIO_APP_WEATHER);tap(233,389,tick);CHECK(!calls.empty()&&calls.back()==std::make_pair(RIO_ACT_APP_ACTION,enc(RIO_APP_WEATHER,1)));
+ // Restored alarm day prevents repeated alarm within that minute after reboot.
+ auto prefs=rio_app_get_daily_settings();prefs.alarm_enabled=1;prefs.alarm_minutes=7*60;prefs.last_alarm_day=20000;
+ CHECK(rio_app_set_daily_settings(prefs));CHECK(rio_app_set_utc_time(20000LL*86400+7*3600+15,0));rio_app_tick(1000);CHECK(!rio_app_model()->alarm_ringing);
+ CHECK(rio_app_set_utc_time(20001LL*86400+7*3600-1,0));rio_app_tick(1000);CHECK(rio_app_model()->alarm_ringing);CHECK(rio_app_get_daily_settings().last_alarm_day==20001);op(RIO_APP_ALARM,5);CHECK(!rio_app_model()->alarm_ringing);
+ CHECK(flush_count()>0);shutdown();
+ std::puts("PASS native daily apps touch, calc, flashlight exit, controls, sensor fixture+expiry, agenda, weather dispatch, prefs CRC/alarm replay guard");return 0;
+}

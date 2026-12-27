@@ -1,0 +1,55 @@
+# Explicit simulated sample data. Real pointer events navigate and select.
+assert-page HOME
+assert-tasks 3
+snapshot demo-home.png
+tap 233 430
+assert-page TASKS
+assert-task 0
+snapshot demo-task-list.png
+tap 233 180
+assert-task 101
+snapshot demo-task-detail.png
+tap 123 314
+assert-page ATTACHMENTS
+assert-task 101
+snapshot demo-task-shots.png
+tap 233 369
+assert-page TASKS
+assert-task 101
+dispatch STOP 102
+assert-task-state 101 RUNNING
+assert-task-state 102 RUNNING
+dispatch STOP 101
+assert-task-state 101 CANCELLED
+assert-task-state 102 RUNNING
+snapshot demo-task-cancelled.png
+dispatch HOME
+hold 233 180 700
+assert-page APPS
+snapshot demo-apps.png
+dispatch DETAIL 4
+assert-page APP_DETAIL
+assert-app TIMER
+assert-timer 300
+dispatch APP_ACTION 262145
+wait 1100
+assert-timer 299
+snapshot demo-timer.png
+dispatch DETAIL 3
+assert-app ALARM
+snapshot demo-alarm.png
+dispatch DETAIL 2
+assert-app CALENDAR
+snapshot demo-calendar.png
+dispatch DETAIL 7
+assert-app SETTINGS
+snapshot demo-settings.png
+crown
+assert-page HOME
+talk down
+assert-state LISTENING
+assert-speech 1
+snapshot demo-listening.png
+talk up
+assert-speech 0
+state

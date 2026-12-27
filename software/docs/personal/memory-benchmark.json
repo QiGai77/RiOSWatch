@@ -1,0 +1,7 @@
+{
+  "capacity": 64,
+  "samples": 100,
+  "p50_ms": 0.153,
+  "max_ms": 2.819,
+  "fixture": "synthetic local owner memory search"
+}

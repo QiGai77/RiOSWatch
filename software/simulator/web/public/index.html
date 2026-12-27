@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#edeef0">
+<link rel="preload" as="image" href="seed.png">
+<title>RiOS Watch 0.1.0 · Web Simulator</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="weather.js"></script>
+<script defer src="local-tasks.js"></script>
+<script defer src="office-local.js"></script>
+<script defer src="explorer.js"></script>
+<script defer src="host-daily.js"></script>
+<script defer src="media-local.js"></script>
+<script defer src="applications.js"></script>
+<script defer src="tasks.js"></script>
+<script defer src="engine.js"></script>
+<script defer src="app.js"></script>
+</head>
+<body>
+<header class="topbar">
+ <a class="brand" href="#home" aria-label="RiOS Watch 首页"><span class="brand-mark">r<span>.</span></span><span>RiOS <span class="brand-sub">Watch</span></span></a>
+ <span class="top-label">Web simulator</span><a class="mobile-link" href="?mobile=1" aria-label="查看手机版">Mobile</a>
+ <button class="api-button" type="button" data-go="settings"><span id="api-icon"></span><span>API settings</span></button>
+</header>
+<main class="layout">
+ <section class="device-stage" aria-label="RiOS 圆形手表模拟器">
+  <div class="stage-caption"><span class="stage-dot"></span><span id="stage-mode">SIMULATION</span><span class="stage-divider"></span><span>466 × 466</span></div>
+  <div class="stage-center">
+   <div id="watch-size" class="watch-size">
+    <div id="watch-scale" class="watch-scale">
+     <div class="case-shadow"></div>
+     <div class="crown-body"><button type="button" class="hardware crown" id="crown" aria-label="BOOT 滚轮，短按导航，长按说话"><span></span></button></div>
+     <button type="button" class="hardware hw-plus" data-action="plus" aria-label="继续或增加">+</button>
+     <button type="button" class="hardware hw-minus" data-action="minus" aria-label="停止或减少">−</button>
+     <div class="watch-bezel">
+      <div class="watch-window" id="watch-window">
+       <div id="edge-glow" class="edge-glow" aria-hidden="true"></div>
+       <div id="watch-content" role="region" aria-label="RiOS 手表屏幕"></div>
+      </div>
+     </div>
+    </div>
+   </div>
+  </div>
+  <div class="stage-bottom"><span class="gesture-hint"><span class="gesture-circle"></span> 下滑控制中心 · 左右滑快捷卡片 · 长按应用</span><span class="stage-divider"></span><span>三键可用</span></div>
+ </section>
+ <section id="mobile-panel" class="mobile-panel" aria-label="移动端界面"></section>
+ <aside class="control-panel" aria-label="模拟控制面板">
+  <div class="control-intro"><div class="eyebrow">466 × 466 / DISPLAY</div><h1>RiOS Simulator</h1><p>直接点击表盘操作。长按进入 Applications，点击 Talk 说话，再点击结束；长按表冠也可说话。</p></div>
+  <div class="nav-group" aria-label="页面快捷入口">
+   <button data-go="home" class="nav-card"><span data-icon="home"></span><span><b>AI 首页</b><small>Seed & voice</small></span><span data-icon="chevron"></span></button>
+   <button data-go="tasks" class="nav-card"><span data-icon="layers"></span><span><b>任务中心</b><small>Tasks & files</small></span><span class="nav-count" id="task-count" hidden>0</span><span data-icon="chevron"></span></button>
+   <button data-go="applications" class="nav-card"><span data-icon="grid"></span><span><b>手表应用</b><small>Applications</small></span><span data-icon="chevron"></span></button>
+   <button data-go="chat" class="nav-card"><span data-icon="message"></span><span><b>AI 对话</b><small>Chat</small></span><span data-icon="chevron"></span></button>
+  </div>
+  <div class="connect-entry"><button class="nav-card connect-launch" data-action="app-pair"><span data-icon="phone"></span><span><b>设备工作区</b><small>RiOS Connect · PC / Android</small></span><span data-icon="chevron"></span></button></div><div class="connect-entry"><button class="nav-card connect-launch" data-action="local-open"><span data-icon="file"></span><span><b>真实本机任务</b><small>只读 · 仅本机授权</small></span><span data-icon="chevron"></span></button></div><div class="demo-launch"><button data-action="task-demo" class="preview-demo"><span data-icon="layers"></span> 运行并行任务示例</button></div><div class="mic-panel" aria-label="语音输入"><div class="mic-head"><b>语音输入</b><select id="rio-mic-device" aria-label="麦克风设备"><option value="">系统默认麦克风</option></select></div><div class="mic-meter"><i data-mic-meter></i></div><div class="mic-meta" data-mic-label>选择麦克风后，点击开始说话。</div><div class="mic-actions"><button id="rio-voice-toggle" type="button" data-action="engine.voice-toggle">开始说话</button><button id="rio-mic-test" type="button" data-action="engine.mic-test">测试麦克风</button><button id="rio-mic-preview" type="button" data-action="engine.mic-preview" disabled>试听录音</button><button id="rio-mic-import" type="button" data-action="engine.mic-import">导入录音</button><button id="rio-mic-recognize" type="button" data-action="engine.mic-recognize" disabled>识别试听录音</button><input id="rio-mic-file" type="file" accept="audio/*,.wav,.m4a,.mp3,.ogg,.webm" hidden></div></div><details class="state-section" open><summary class="eyebrow state-heading">AI 状态演示 <span>DEMO</span></summary><div id="mode-buttons" class="mode-buttons"></div></details>
+  <div class="control-foot"><div class="mode-note"><span id="live-indicator" class="mode-indicator"></span><span id="api-state">模拟状态不会执行真实任务</span></div><button class="text-button" data-go="settings">连接模型 <span data-icon="arrow-up-right"></span></button></div>
+ </aside>
+</main>
+<footer class="site-footer"><span>RiOS Web Simulator</span><span>Browser simulation · No device connected</span></footer>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<dialog id="rio-dialog" aria-labelledby="modal-title"><form id="modal-form"><div class="modal-head"><h2 id="modal-title"></h2><button type="button" class="modal-close" data-action="modal-close" aria-label="关闭">×</button></div><div id="modal-body"></div></form></dialog>
+<noscript><div class="noscript">此模拟器需要启用 JavaScript。</div></noscript>
+</body>
+</html>

@@ -1,0 +1,103 @@
+name: Host regression
+
+on:
+  pull_request:
+    paths-ignore:
+      - 'hardware/**'
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'hardware/**'
+  workflow_dispatch:
+    inputs:
+      target_compile:
+        description: "Also compile ESP32-S3 firmware (compile-only, not flashable)"
+        type: boolean
+        default: false
+
+defaults:
+  run:
+    working-directory: software
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    # The pinned document integration dependencies can take >25 min on a slow Ubuntu mirror.
+    # Keep the real LibreOffice tests, rather than silently skipping them.
+    timeout-minutes: 55
+    env:
+      RIO_PI_ENABLE_LIVE: '0'
+      RIO_JOBS: '2'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.24.0'
+      - name: Host build dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends cmake g++ pkg-config libssl-dev libcurl4-openssl-dev libreoffice-writer libreoffice-impress fonts-dejavu-core fonts-liberation fonts-noto-cjk
+          python -m pip install -r requirements-v3.txt -r requirements-mcp.txt
+      - name: Native, gateway, Pi SDK, connector and web fixture checks
+        run: bash scripts/verify-ci.sh
+
+  target-changes:
+    # Inspect the checked-out PR merge against its base parent. Docs-only PRs
+    # avoid downloading the ESP32 toolchain; a failed detector never skips it.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.diff.outputs.needed }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        name: Detect target source changes
+        run: |
+          if ! changed="$(git diff --name-only HEAD^1 HEAD)"; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          elif printf '%s\n' "$changed" | grep -Eq '^software/(device/|src/|include/|assets/|scripts/(bootstrap_lvgl\.sh|build_esp32s3\.ps1))|^\.github/workflows/host-regression\.yml$'; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          fi
+  esp32s3-compile-only:
+    # A successful linker fixture does not certify or permit flashing the watch.
+    needs: target-changes
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.target_compile) || (github.event_name == 'pull_request' && (needs.target-changes.result != 'success' || needs.target-changes.outputs.needed == 'true'))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RIO_JOBS: '2'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: arduino/setup-arduino-cli@81d310742121c928ea9c8bbd407b4217b432ae02 # v2.0.0
+        with:
+          version: '1.6.1'
+      - name: Install pinned ESP32 core
+        run: |
+          url=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index --additional-urls "$url"
+          arduino-cli core install esp32:esp32@3.3.11 --additional-urls "$url"
+      - name: Compile current source without flashing
+        run: |
+          export RIO_LVGL_DIR="$(bash scripts/bootstrap_lvgl.sh)"
+          bash device/rtos/build-rtos.sh . build-rtos-ci
+          find build-rtos-ci -name target-build-evidence.json -type f -print -exec cat {} \;

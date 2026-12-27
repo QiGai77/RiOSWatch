@@ -1,0 +1,2 @@
+# Optional, owner-configured local MCP integration (Python 3.12).
+mcp==2.4.1

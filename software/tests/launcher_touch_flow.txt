@@ -1,0 +1,175 @@
+# Real LVGL pointer/crown navigation for every installed app; no simulated data.
+assert-page HOME
+hold 233 180 700
+assert-page APPS
+snapshot launcher-daily.png
+tap 145 165
+assert-page APP_DETAIL
+assert-app CLOCK
+tap 89 91
+assert-page APPS
+tap 321 165
+assert-page APP_DETAIL
+assert-app CALENDAR
+tap 89 91
+assert-page APPS
+tap 145 255
+assert-page APP_DETAIL
+assert-app ALARM
+tap 89 91
+assert-page APPS
+tap 321 255
+assert-page APP_DETAIL
+assert-app TIMER
+tap 89 91
+assert-page APPS
+tap 145 345
+assert-page APP_DETAIL
+assert-app STOPWATCH
+tap 89 91
+assert-page APPS
+tap 321 345
+assert-page APP_DETAIL
+assert-app WORLD_CLOCK
+tap 89 91
+assert-page APPS
+tap 302 421
+snapshot launcher-2.png
+tap 145 165
+assert-page APP_DETAIL
+assert-app NOTIFICATIONS
+tap 89 91
+assert-page APPS
+tap 321 165
+assert-page APP_DETAIL
+assert-app PHONE
+tap 89 91
+assert-page APPS
+tap 145 255
+assert-page MUSIC
+assert-app MUSIC
+tap 89 91
+assert-page APPS
+tap 321 255
+assert-page APP_DETAIL
+assert-app LOCAL_MUSIC
+tap 89 91
+assert-page APPS
+tap 145 345
+assert-page DOCUMENTS
+assert-app FILES
+tap 233 426
+assert-page APPS
+tap 321 345
+assert-page APP_DETAIL
+assert-app CONNECTORS
+snapshot native-connectors-offline.png
+tap 89 91
+assert-page APPS
+tap 302 421
+snapshot launcher-3.png
+tap 145 165
+assert-page APP_DETAIL
+assert-app HEALTH
+tap 89 91
+assert-page APPS
+tap 321 165
+assert-page APP_DETAIL
+assert-app WORKOUT
+tap 89 91
+assert-page APPS
+tap 145 255
+assert-page APP_DETAIL
+assert-app HEALTH_HISTORY
+tap 89 91
+assert-page APPS
+tap 321 255
+assert-page APP_DETAIL
+assert-app LEVEL
+tap 89 91
+assert-page APPS
+tap 232 345
+assert-page APP_DETAIL
+assert-app NOISE
+tap 89 91
+assert-page APPS
+tap 302 421
+snapshot launcher-4.png
+tap 145 165
+assert-page APP_DETAIL
+assert-app WEATHER
+tap 89 91
+assert-page APPS
+tap 321 165
+assert-page APP_DETAIL
+assert-app CALCULATOR
+tap 89 91
+assert-page APPS
+tap 145 255
+assert-page APP_DETAIL
+assert-app FLASHLIGHT
+tap 89 91
+assert-page APPS
+tap 321 255
+assert-page APP_DETAIL
+assert-app CAMERA
+tap 89 91
+assert-page APPS
+tap 145 345
+assert-page MINI_APPS
+assert-app MINI_APPS
+tap 233 426
+assert-page APPS
+tap 321 345
+assert-page APP_DETAIL
+assert-app SKILLS
+tap 89 91
+assert-page APPS
+tap 302 421
+snapshot launcher-5.png
+tap 145 165
+assert-page APP_DETAIL
+assert-app SETTINGS
+tap 89 91
+assert-page APPS
+tap 321 165
+assert-page APP_DETAIL
+assert-app CONTROLS
+tap 89 91
+assert-page APPS
+tap 145 255
+assert-page APP_DETAIL
+assert-app BATTERY
+tap 89 91
+assert-page APPS
+tap 321 255
+assert-page APP_DETAIL
+assert-app AUTOMATIONS
+tap 89 91
+assert-page APPS
+tap 232 345
+assert-page APP_DETAIL
+assert-app ABOUT
+tap 89 91
+assert-page APPS
+turn 1
+crown
+assert-app CLOCK
+assert-page APP_DETAIL
+tap 89 91
+turn -1
+crown
+assert-app ABOUT
+tap 89 91
+turn -7
+crown
+assert-app CAMERA
+tap 89 91
+swipe 120 207 335 207 220
+assert-page APPS
+crown
+assert-app HEALTH
+tap 89 91
+tap 89 91
+assert-page HOME
+quit

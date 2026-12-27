@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="304" viewBox="0 0 1200 304" role="img" aria-labelledby="title desc">
+<title id="title">From request to result</title><desc id="desc">Four stages of the RiOS task workflow: speak or type, review approval, execute on the trusted host, receive results on the watch.</desc>
+<rect width="1200" height="304" rx="28" fill="#f7f7f8"/>
+<g fill="#151517" font-family="Arial, Helvetica, sans-serif" font-size="28" font-weight="600" text-anchor="middle">
+<text x="151" y="215">Ask</text><text x="451" y="215">Review</text><text x="751" y="215">Execute</text><text x="1051" y="215">Receive</text>
+</g>
+<g fill="#63636a" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle">
+<text x="151" y="246">Voice or text</text><text x="451" y="246">Explicit approval</text><text x="751" y="246">Trusted workspace</text><text x="1051" y="246">Progress and files</text>
+</g>
+<g fill="none" stroke="#c4c5cb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<path d="M247 125H348m-10-9 10 9-10 9"/><path d="M547 125H648m-10-9 10 9-10 9"/><path d="M847 125H948m-10-9 10 9-10 9"/>
+</g>
+<g fill="#fff" stroke="#e2e2e7"><circle cx="151" cy="124" r="64"/><circle cx="451" cy="124" r="64"/><circle cx="751" cy="124" r="64"/><circle cx="1051" cy="124" r="64"/></g>
+<g fill="none" stroke="#24252c" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+<!-- microphone --><rect x="139" y="91" width="24" height="48" rx="12"/><path d="M128 123v6a23 23 0 0 0 46 0v-6M151 152v12m-11 0h22"/>
+<!-- shield --><path d="M451 87l34 13v24c0 22-14 37-34 46-20-9-34-24-34-46v-24l34-13z"/><path d="m436 126 10 10 20-21" stroke="#4269a4"/>
+<!-- monitor --><rect x="712" y="94" width="78" height="55" rx="7"/><path d="M751 149v14m-17 0h34m-34-52 11 10-11 10m19 0h14"/>
+<!-- file result --><path d="M1027 88h30l19 19v47a8 8 0 0 1-8 8h-41a8 8 0 0 1-8-8V96a8 8 0 0 1 8-8zM1057 89v19h18"/><path d="M1034 127h27m-27 12h18"/><circle cx="1075" cy="151" r="16" fill="#f7f7f8" stroke="#4269a4"/><path d="m1068 151 5 5 9-10" stroke="#4269a4"/>
+</g>
+</svg>

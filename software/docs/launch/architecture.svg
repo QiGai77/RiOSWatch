@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="460" viewBox="0 0 1200 460" role="img" aria-labelledby="title desc">
+<title id="title">RiOS system architecture</title><desc id="desc">The ESP32 watch sends authenticated requests to a private gateway. Pi Durable, memory, reminders and local voice run on that host. Models, authorized device workspace and read-only connectors are separate.</desc>
+<rect width="1200" height="460" rx="28" fill="#f7f7f8"/>
+<g font-family="Arial, Helvetica, sans-serif">
+<text x="36" y="47" fill="#52525b" font-size="15" font-weight="700" letter-spacing="2">ON YOUR WRIST</text>
+<text x="364" y="47" fill="#52525b" font-size="15" font-weight="700" letter-spacing="2">TRUSTED HOST</text>
+<text x="908" y="47" fill="#52525b" font-size="15" font-weight="700" letter-spacing="2">CONNECTED TOOLS</text>
+<!-- Watch -->
+<rect x="36" y="72" width="240" height="350" rx="24" fill="#fff" stroke="#e0e0e6"/>
+<circle cx="156" cy="194" r="69" fill="#fafafa" stroke="#84848c" stroke-width="3"/>
+<circle cx="156" cy="194" r="63" fill="#16171b"/>
+<rect x="223" y="182" width="8" height="23" rx="3" fill="#8c8b92"/>
+<path d="M141 153c-8 4-18 17-20 33-5 28 12 44 34 44 24 0 42-8 43-27 0-16-17-38-37-43-8-2-14-4-13-8-2 0-5 0-7 1z" fill="#dce2fa"/>
+<ellipse cx="150" cy="196" rx="3.5" ry="6.5" fill="#171921"/><ellipse cx="174" cy="197" rx="3.5" ry="6.5" fill="#171921"/>
+<text x="156" y="296" font-size="26" font-weight="700" fill="#202026" text-anchor="middle">RiOS Watch</text>
+<text x="156" y="322" font-size="17" fill="#5f6068" text-anchor="middle">ESP32-S3 · LVGL</text>
+<text x="156" y="346" font-size="17" fill="#5f6068" text-anchor="middle">FreeRTOS</text>
+<text x="156" y="388" font-size="15" fill="#73737b" text-anchor="middle">Touch · Voice · Crown</text>
+<!-- bidirectional connector -->
+<path d="M284 227h73m-9-8 9 8-9 8m-55-8 8-8m-8 8 8 8" fill="none" stroke="#777983" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="320" y="206" font-size="13" fill="#65656e" text-anchor="middle">HTTPS</text>
+<!-- gateway panel -->
+<rect x="364" y="72" width="452" height="350" rx="24" fill="#fff" stroke="#dce0e8"/>
+<text x="389" y="114" font-size="27" font-weight="700" fill="#202026">Private Gateway</text>
+<text x="389" y="140" font-size="17" fill="#5f6068">Auth · sessions · approvals</text>
+<rect x="389" y="167" width="402" height="76" rx="14" fill="#e9eef8"/>
+<text x="410" y="195" font-size="23" font-weight="700" fill="#252e41">Pi Durable</text>
+<text x="410" y="219" font-size="16" fill="#545e73">Agent runtime · tool proposals</text>
+<rect x="389" y="259" width="193" height="136" rx="14" fill="#f4f4f6"/>
+<rect x="598" y="259" width="193" height="136" rx="14" fill="#f4f4f6"/>
+<g fill="none" stroke="#484b55" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+<path d="M410 278h24v26h-24zm6 7h12m-12 6h8"/>
+<rect x="623" y="278" width="10" height="23" rx="5"/><path d="M618 290v5a10 10 0 0 0 20 0v-5m-10 15v5"/>
+</g>
+<text x="410" y="334" font-size="21" font-weight="700" fill="#27272c">Memory</text><text x="410" y="358" font-size="15" fill="#65656e">Local reminders</text><text x="410" y="378" font-size="15" fill="#65656e">Owner-controlled</text>
+<text x="619" y="334" font-size="21" font-weight="700" fill="#27272c">Local voice</text><text x="619" y="358" font-size="15" fill="#65656e">Whisper / Piper</text><text x="619" y="378" font-size="15" fill="#65656e">Optional workers</text>
+<!-- external connections -->
+<g fill="none" stroke="#c1c4cc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<path d="M816 247h47V124h36m-8-7 8 7-8 7"/><path d="M863 247h36m-8-7 8 7-8 7"/><path d="M863 247v122h36m-8-7 8 7-8 7"/></g>
+<g fill="#fff" stroke="#e0e0e6"><rect x="908" y="72" width="256" height="105" rx="20"/><rect x="908" y="194" width="256" height="105" rx="20"/><rect x="908" y="316" width="256" height="106" rx="20"/></g>
+<g fill="#27272c" font-weight="700" font-size="21"><text x="931" y="107">Models</text><text x="931" y="229">Device workspace</text><text x="931" y="351" font-size="19">Read-only connectors</text></g>
+<g fill="#65656e" font-size="16"><text x="931" y="132">DeepSeek · Codex</text><text x="931" y="150">Owner authorized</text><text x="931" y="254">PC terminal · Android</text><text x="931" y="272">Scoped controls</text><text x="931" y="376">GitHub · Gmail</text><text x="931" y="395">Calendar · Drive</text></g>
+</g>
+</svg>

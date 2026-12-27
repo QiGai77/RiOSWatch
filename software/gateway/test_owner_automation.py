@@ -1,0 +1,99 @@
+"""Real scheduler, SQLite notification outbox, local hash and hook HTTP fixtures."""
+import hashlib,json,secrets,tempfile,threading,time,unittest,subprocess,sys,os,datetime as dt
+from pathlib import Path
+from http.client import HTTPConnection
+from gateway.rio_gateway import serve
+from gateway.personal_context import Reminders
+from gateway.owner_automation import Automations
+
+class AutomationHTTP(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);self.owner=secrets.token_urlsafe(32)
+        self.start()
+    def start(self):
+        self.server=serve(self.root,self.owner,port=0,step_delay=.01);self.g=self.server.gateway
+        self.t=threading.Thread(target=self.server.serve_forever,daemon=True);self.t.start()
+    def close(self):self.server.shutdown();self.server.server_close();self.t.join(2)
+    def tearDown(self):self.close();self.tmp.cleanup()
+    def req(self,path,body=None,token=None,origin=None):
+        h={"Authorization":"Bearer "+(token or self.owner),"X-RIO-Session":str(self.g.epoch),"Content-Type":"application/json"}
+        if origin:h["Origin"]=origin
+        c=HTTPConnection("127.0.0.1",self.server.server_port,timeout=5)
+        try:
+            c.request("GET" if body is None else "POST",path,None if body is None else json.dumps(body),h)
+            r=c.getresponse();return r.status,json.loads(r.read())
+        finally:c.close()
+    def rules(self):return self.req("/v1/personal/automations")[1]
+    def put(self,rule,status=200):
+        code,r=self.req("/v1/personal/automations/put",rule);self.assertEqual(code,status,r)
+    def schedule(self,rid,action,due=None):return {"id":rid,"kind":"schedule","title":"Rule "+rid,"interval_s":60,"first_due":int(time.time())-125 if due is None else due,"action":action,"confirm":True}
+    def wait(self,fn,timeout=6):
+        end=time.monotonic()+timeout
+        while time.monotonic()<end:
+            value=fn()
+            if value:return value
+            time.sleep(.05)
+        self.fail("automation timeout")
+    def occurrence(self,rid,state):return next((o for o in self.rules()["recent"] if o["rule_id"]==rid and o["state"]==state),None)
+    def test_durable_recurring_reminder_without_watch_poll(self):
+        rule=self.schedule("study",{"kind":"reminder"})
+        self.put({**rule,"confirm":False},403);self.put({**rule,"action":{"kind":"shell"}},403)
+        self.assertEqual(self.req("/v1/personal/automations",token="bad")[0],401);self.assertEqual(self.req("/v1/personal/automations",origin="https://invalid.example")[0],403)
+        self.put(rule);event=self.wait(lambda:self.occurrence("study","completed"));self.assertEqual(event["missed"],2)
+        summary=self.req("/v1/watch/snapshot")[1]["automations"];self.assertEqual(summary["schedules"],1);self.assertEqual(summary["hooks"],0);self.assertEqual(summary["status"],"available")
+        # No watch request was needed to claim or complete the recurring rule.
+        self.wait(lambda:not self.g.personal.automations.list()["recent"] or bool(self.g.personal.reminders.notices()))
+        notices=self.req("/v1/watch/snapshot")[1]["notifications"]["items"]
+        notice=next(n for n in notices if n["source"]=="personal_automation");self.assertIn("2 earlier intervals",notice["body"])
+        self.assertEqual(self.req("/v1/watch/notifications/read",{"id":notice["id"]})[0],200)
+        next_due=self.rules()["rules"][0]["next_due"]
+        self.put(rule);self.assertEqual(self.rules()["rules"][0]["next_due"],next_due)
+        self.close();self.start()
+        self.assertEqual(self.rules()["rules"][0]["next_due"],next_due)
+        rows=self.req("/v1/watch/snapshot")[1]["notifications"]["items"]
+        self.assertEqual(len([n for n in rows if n["id"]==notice["id"]]),1)
+        self.assertTrue(next(n for n in rows if n["id"]==notice["id"])["read"])
+    def test_fixed_local_hash_and_terminal_hook(self):
+        self.assertEqual(self.req("/v1/personal/task-alerts",{"enabled":False,"confirm":True})[0],200)
+        (self.g.inbox/"note.txt").write_bytes(b"actual local file")
+        self.put({"id":"done","kind":"hook","title":"Hash completed","event":"completed","match":"note.txt","confirm":True})
+        self.put(self.schedule("hash",{"kind":"hash","name":"note.txt"}))
+        event=self.wait(lambda:self.occurrence("hash","completed"));tid=event["task_id"]
+        meta,raw=self.g.attachment(tid,tid);self.assertEqual(meta["sha256"],hashlib.sha256(raw).hexdigest());self.assertIn(hashlib.sha256(b"actual local file").hexdigest(),raw.decode())
+        self.wait(lambda:self.occurrence("done","completed"))
+        rows=self.wait(lambda:[x for x in self.req("/v1/watch/snapshot")[1]["notifications"]["items"] if x["source"]=="personal_automation"] if len([x for x in self.g.personal.reminders.notices() if x["source"]=="personal_automation"])>=2 else None)
+        self.assertEqual({x["title"] for x in rows},{"Hash completed","Rule hash"})
+    def test_real_owner_cli_schedule_and_delete(self):
+        env=dict(os.environ,RIO_GATEWAY_TOKEN=self.owner)
+        when=dt.datetime.fromtimestamp(time.time()+3600,dt.timezone.utc).isoformat()
+        base=[sys.executable,"-m","gateway.personal_cli","--url",f"http://127.0.0.1:{self.server.server_port}"]
+        result=subprocess.run(base+["schedule","cli","CLI reminder",when,"--interval-seconds","3600","--confirm"],env=env,capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(self.rules()["rules"][0]["id"],"cli")
+        result=subprocess.run(base+["automation-delete","cli","--confirm"],env=env,capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(self.rules()["rules"],[])
+
+    def test_delete_prevents_future_dispatch(self):
+        rule=self.schedule("later",{"kind":"hash","name":"absent.txt"},int(time.time())+100)
+        self.put(rule);revision=self.rules()["rules"][0]["revision"]
+        self.put({**rule,"title":"Changed","expected_revision":"0"*24},409)
+        self.assertEqual(self.req("/v1/personal/automations/delete",{"id":"later","confirm":True,"expected_revision":"0"*24})[0],409)
+        self.assertEqual(self.req("/v1/personal/automations/delete",{"id":"later","confirm":True,"expected_revision":revision})[0],200)
+        self.g.personal.automations.clock=lambda:time.time()+200;self.g.personal.automations.tick()
+        self.assertEqual(self.rules()["rules"],[]);self.assertFalse(self.g.tasks)
+
+class CrashTest(unittest.TestCase):
+    def test_claim_crash_not_replayed_and_notice_atomic(self):
+        class Fake:
+            def __init__(self):self.calls=0;self.run=Path("fixture-run")
+            def submit(self,_):self.calls+=1;raise AssertionError("a claimed occurrence must not replay")
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);now=[1760000000];clock=lambda:now[0];rem=Reminders(root,clock=clock);g=Fake()
+            a=Automations(root,g,rem,clock=clock,start_worker=False)
+            a.put({"id":"claimed","kind":"schedule","title":"Local check","interval_s":60,"first_due":now[0]-3600,"action":{"kind":"hash","name":"notes.txt"},"confirm":True})
+            a._schedule();self.assertIsNotNone(a._claim());a.close()
+            a=Automations(root,g,rem,clock=clock,start_worker=False);a.tick();a.tick()
+            self.assertEqual(g.calls,0);self.assertEqual(a.list()["recent"][0]["state"],"unconfirmed")
+            notices=rem.notices();self.assertEqual(len(notices),1);self.assertIn("unconfirmed",notices[0]["body"])
+            rem.acknowledge(notices[0]["id"]);a.tick();self.assertTrue(rem.notices()[0]["read"])
+
+if __name__=="__main__":unittest.main()

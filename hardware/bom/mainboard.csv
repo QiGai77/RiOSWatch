@@ -1,0 +1,46 @@
+料号,型号,当前实装位号,当前DNP位号,当前实装数量,DNP数量,封装,公开库存快照（非实时）,快照时间/来源,产品链接,库存证据,备注
+C107701,RC0603FR-0722RL,R3 R4,,2,0,R_0603_1608Metric,339300,3 months ago,https://item.szlcsc.com/108920.html,https://www.lcsc.com/product-detail/C107701.html,候选，参数与批次待签核
+C109322,TPS63070RNMR,U3,,1,0,TPS63070_RNM0015A,15611,last week,https://www.lcsc.com/product-detail/C109322.html,https://www.lcsc.com/product-image/C109322.html,核 EN 离散与峰值
+C127481,SKRTLBE010,SW4 SW5,,2,0,SKRTLBE010_SidePush,1515,3 months ago,https://www.lcsc.com/product-detail/C127481.html,https://www.lcsc.com/product-image/C127481.html,复核侧推高度及行程
+C129319,BQ24072TRGTR,U2,,1,0,VQFN-16-1EP_3x3mm_P0.5mm_EP1.6x1.6mm,263,indexed,https://www.lcsc.com/product-detail/C129319.html,https://www.lcsc.com/product-image/C129319.html,电压型TS，TD接地，待实测
+C132176,CC0805KKX5R7BB475,C4 C16,,2,0,C_0805_2012Metric,8620,2 months ago,https://item.szlcsc.com/143475.html,https://www.lcsc.com/product-detail/C132176.html,候选，参数与批次待签核
+C14663,CC0603KRX7R9BB104,C2 C9 C13 C15 C17 C18 C19 C20 C24 C25 C28 C29 C30 C31 C32,,15,0,C_0603_1608Metric,8961750,3 months ago,https://item.szlcsc.com/15331.html,https://www.lcsc.com/brand/1142-396.html,与第45组合计增加C32
+C15741,SN74LVC2T45DCUR,U11,,1,0,VSSOP-8_2.3x2mm_P0.5mm,29995,3 months ago,https://www.lcsc.com/product-detail/C15741.html,https://www.lcsc.com/category/983.html,A 到 B 时钟降压
+C160402,SM02B-SRSS-TB(LF)(SN),J7 J8,,2,0,JST_SH_SM02B-SRSS-TB_1x02-MechTabs_P1.00mm_Horizontal,82375,3 months ago,https://www.lcsc.com/product-detail/IDC-Connectors_JST-Sales-America-SM02B-SRSS-TB-LF-SN_C160402.html,https://www.lcsc.com/product-image/C160402.html,BTL 与马达严防错插
+C160404,SM04B-SRSS-TB(LF)(SN),J5 J6 J9,,3,0,JST_SH_SM04B-SRSS-TB_1x04-MechTabs_P1.00mm_Horizontal,40030,3 months ago,https://www.lcsc.com/zh-CN/product-detail/C160404.html,https://www.lcsc.com/product-image/C160404.html,J5、J6、J9 共用四针；J9 R33 1=E/按压、2=B、3=A、4=C/GND，禁止沿用旧线序
+C165948,TYPE-C-31-M-12,J1,,1,0,HRO_TYPE-C-31-M-12_Round,198030,2 weeks ago,https://item.szlcsc.com/177331.html,https://www.lcsc.com/product-image/C165948.html,候选，参数与批次待签核
+C1713,CL21A106KOQNNNE,C5 C7 C8,,3,0,C_0805_2012Metric,1226900,3 months ago,https://item.szlcsc.com/2065.html,https://www.lcsc.com/product-detail/C1713.html,候选，参数与批次待签核
+C20344623,TDK MMICT5848-00-012,U6,,1,0,TDK_T5848_8_3.5x2.65mm,14421–15496 (DigiKey CN indexed; LCSC conflicting),"DigiKey CN public exact same MPN, last month–3 months",https://item.szlcsc.com/21670147.html,https://www.digikey.cn/en/products/detail/tdk-invensense/MMICT5848-00-012/18634578,"底部声孔，1.8 V; LCSC snapshot 9/87 and Not available now conflict; use same exact MPN via DigiKey, not bare different microphone"
+C20917,AO3400A,Q1,,1,0,SOT-23,561640,today,https://www.lcsc.com/product-detail/C20917.html,https://www.lcsc.com/product-image/C20917.html,GNSS低电平睡眠控制
+C221841,PCM12SMTR,SW3,,1,0,SW_SPDT_PCM12,14410,3 months ago,https://item.szlcsc.com/222271.html,https://fat.lcsc.com/product-image/C221841.html,候选，参数与批次待签核
+C22994,0603WAF3241T5E,R8,,1,0,R_0603_1608Metric,236700,2 months ago,https://item.szlcsc.com/23721.html,https://www.lcsc.com/product-detail/C22994.html,候选，参数与批次待签核
+C23137,0603WAF3303T5E,R13,,1,0,R_0603_1608Metric,497900,2 months ago,https://item.szlcsc.com/23864.html,https://www.lcsc.com/product-detail/Chip-Resistor-Surface-Mount_UNI-ROYAL-Uniroyal-Elec_C23137.html,候选，参数与批次待签核
+C23166,0603WAF4122T5E,R52 R53,,2,0,R_0603_1608Metric,12030,3 months ago,https://www.lcsc.com/product-detail/C23166.html,https://www.lcsc.com/pt/product-detail/C23166.html,TS分压上/下臂，1%
+C23186,0603WAF5101T5E,R1 R2,,2,0,R_0603_1608Metric,9188900,2 weeks ago,https://item.szlcsc.com/23913.html,https://www.lcsc.com/category/1199.html,候选，参数与批次待签核
+C25803,0603WAF1003T5E,R43 R44 R54,,3,0,R_0603_1608Metric,3347900,last month,https://www.lcsc.com/product-detail/C25803.html,https://www.lcsc.com/category/1199.html,时钟下拉及TS保护串联
+C25804,0603WAF1002T5E,R5 R6 R11 R12 R18 R23 R24 R28 R34 R35 R36 R37 R38 R40 R55 R56,R32,16,1,R_0603_1608Metric,7254000,官网公开库存快照（上周抓取）,https://item.szlcsc.com/26547.html,https://item.szlcsc.com/product/jpg_26547.html,其中 R32 禁装；R56=TPS63070 PS/SYNC上拉10k；当前仅审核
+C2682616,MAX17048G+T10,U4,,1,0,DFN-8-1EP_2x2mm_P0.5mm_EP0.9x1.5mm,48162,2 weeks ago,https://item.szlcsc.com/2777647.html,https://www.lcsc.com/category/1005.html,核 1S 模型与温补
+C1870357,TNPW060376K8BEEA,R17,,1,0,R_0603_1608Metric,4705–4840 LCSC indexed; 8848 DigiKey CN indexed,"2026-12-27 lookup; public distributor snapshot, not live reservation",https://www.lcsc.com/product-detail/C1870357.html,https://item.szlcsc.com/742315.html ; https://www.digikey.cn/en/products/detail/vishay-dale/TNPW060376K8BEEA/1606982,"76.8k ±0.1%, ±25ppm/K; native LCSC field updated; original C2692786 retained only as qualified equivalent if stock confirmed. See hardware README."
+C269699,RMC0603100K1%N,R9 R14 R22 R31 R33 R39,,6,0,R_0603_1608Metric,7100,last month,https://item.szlcsc.com/259139.html,https://www.lcsc.com/product-image/C269699.html,R14 分压，核 1%
+C2877863,TLV75518PDBVR,U10,,1,0,SOT-23-5,9680,"LCSC positive indexed snapshot, 2 months",https://item.szlcsc.com/3086475.html,https://www.lcsc.com/es/product-detail/C2877863.html,exact 1.8V LDO
+C29936,CL10B105KA8NNNC,C1 C14 C22 C23 C26 C27,,6,0,C_0603_1608Metric,4466150,5 days ago,https://item.szlcsc.com/30690.html,https://www.lcsc.com/category/1142.html,候选，参数与批次待签核
+C3013946,ESP32-S3-WROOM-1U-N16R8,U1,,1,0,ESP32-S3-WROOM-1U,6056,3 months ago,https://item.szlcsc.com/3522416.html,https://www.lcsc.com/product-image/C3013946.html,确认 N16R8 与外置天线座
+C3033018,XFL4020-152MEC,L1,,1,0,L_Coilcraft_XAL4020-XXX,2479,3 months ago,https://www.lcsc.com/product-detail/C3033018.html,https://www.lcsc.com/product-image/C3033018.html,焊盘尺寸与 XFL 推荐图相符
+C3194597,TCA9537DGSR,U13,,1,0,MSOP-10_3x3mm_P0.5mm,2200,last month,https://www.lcsc.com/product-detail/C3194597.html,https://www.lcsc.com/product-image/C3194597.html?whichImg=pcb,低功耗控制；实际总线与模式验证
+C5118705,BM03B-ACHSS-GAN-ETF,J2,,1,0,JST_ACH_BM03B-ACHSS-GAN-ETF_1x03-1MP_P1.20mm_Vertical,1365–3050,"LCSC positive indexed snapshots, 2 months",https://www.lcsc.com/product-detail/C5118705.html,https://www.lcsc.com/product-image/C5118705.html?whichImg=0,exact J2 ACH 3-pin; supersedes old PH
+C527464,DRV2605LDGSR,U8,,1,0,MSOP-10_3x3mm_P0.5mm,2099,3 months ago,https://www.lcsc.com/zh-CN/product-detail/C527464.html,https://www.lcsc.com/product-image/C527464.html,核实 ERM 与闭环参数
+C5382622,PTFR0603B240KP9,R16,,1,0,R_0603_1608Metric,14300,2 months ago,https://www.lcsc.com/product-detail/C5382622.html,https://www.lcsc.com/product-detail/C5382622.html,反馈精度 0.1%
+C713480,EVQP2B02B,SW1 SW2,,2,0,SW_SPST_EVQP2_MiddlePushTravel_H2.5mm,3810,3 months ago,https://item.szlcsc.com/753688.html,https://www.lcsc.com/brand/651-121.html,内部按键
+C7519,ST USBLC6-2SC6,D1,,1,0,SOT-23-6,43860,today,https://item.szlcsc.com/7996.html,https://www.lcsc.com/product-image/C7519.html,候选，参数与批次待签核
+C77091,GRM31CR61E226KE15L,C6 C10 C11 C12 C21,,5,0,C_1206_3216Metric,76315,2 months ago,https://item.szlcsc.com/78218.html,https://www.lcsc.com/product-image/C77091.html,检查直流偏压降容
+C882718,SN74AXC8T245PWR,U9,,1,0,TSSOP-24_4.4x7.8mm_P0.65mm,8653,2 months ago,https://item.szlcsc.com/947122.html,https://www.lcsc.com/product-detail/C882718.html,B 侧断电，单向写
+C910544,MAX98357AETE+T,U7,,1,0,TQFN-16-1EP_3x3mm_P0.5mm_EP1.23x1.23mm,17951,3 months ago,https://item.szlcsc.com/978950.html,https://www.lcsc.com/product-image/C910544.html,R32 隔离启动输出
+C9382,SN74LVC1T45DCKR,U12,,1,0,SOT-363_SC-70-6,51085,last month,https://www.lcsc.com/product-detail/C9382.html,https://www.lcsc.com/product-image/C9382.html,A 到 B 数据升压
+C967633,LSM6DS3TR-C,U5,,1,0,LGA-14_3x2.5mm_P0.5mm_LayoutBorder3x4y,11825,last week,https://item.szlcsc.com/1054343.html,https://www.lcsc.com/product-image/C967633.html,模式 1，SA0 接地
+C98190,CL21A226MOQNNNE,C3,,1,0,C_0805_2012Metric,1269720,today,https://item.szlcsc.com/99399.html,https://www.lcsc.com/category/1142.html,候选，参数与批次待签核
+C99782,RC0603FR-074K7L,R26 R27,,2,0,R_0603_1608Metric,7781300,4 days ago,https://item.szlcsc.com/100996.html,https://www.lcsc.com/category/1199.html,候选，参数与批次待签核
+C21189,0603WAF0000T5E,,R10 R19 R20 R25 R29 R30 R41 R42 R45 R46 R47 R48 R49 R50 R51,0,15,R_0603_1608Metric,16829600,3 months ago,https://item.szlcsc.com/21903.html,https://www.lcsc.com/product-detail/C21189.html,条件跳线全部 DNP
+C22909,0603WAF2941T5E,,R7,0,1,R_0603_1608Metric,13700,3 months ago,https://www.lcsc.com/product-detail/C22909.html,https://www.lcsc.com/product-detail/Chip-Resistor-Surface-Mount_UNI-ROYAL-Uniroyal-Elec_C22909.html,默认DNP禁止充电
+C23140,0603WAF330JT5E,,R21,0,1,R_0603_1608Metric,4180100,3 months ago,https://www.lcsc.com/product-detail/C23140.html,https://www.lcsc.com/product-detail/C23140.html,SWIRE 隔离，DNP
+—,PCB,,J4,0,1,Panel_TestPads_2x1,未核,未核,—,,
+待核,OCN OK-23GF024-04（母座，配 OK-23GM024-04 公座）,,J3,0,1,OCN_OK-23GF024-04_CONDITIONAL,未核,未核,https://jlcpcb.com/partdetail/JLCPCBAssembly-OK_23GF02404/C9900269004,,

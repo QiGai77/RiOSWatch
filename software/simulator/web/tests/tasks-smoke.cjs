@@ -1,0 +1,22 @@
+const fs=require("fs"),vm=require("vm"),assert=require("node:assert/strict");
+let now=1000,interval;const events=[];
+const ctx={Blob,URL,Date:{now:()=>now},Math,Number,Object,Error,CustomEvent:class{constructor(type,options){this.type=type;this.detail=options.detail;}},window:{dispatchEvent(e){events.push(e);}},setInterval(fn){interval=fn;return 1;}};
+vm.createContext(ctx);vm.runInContext(fs.readFileSync("public/tasks.js","utf8"),ctx);
+const R=ctx.window.RioTasks;
+(async()=>{
+ const a=R.create({kind:"pcb",title:"模拟 PCB",durationMs:2000});const b=R.create({kind:"pdf",title:"模拟报告",durationMs:3000});
+ assert.equal(R.active(),2);now+=1000;interval();assert.equal(R.get(a).progress,50);assert.equal(R.get(b).progress,33);
+ assert.equal(R.pause(a),true);now+=1000;interval();assert.equal(R.get(a).progress,50);assert.equal(R.get(b).progress,66);
+ assert.equal(R.resume(a),true);now+=1000;interval();assert.equal(R.get(a).state,"done");assert.equal(R.get(b).state,"done");
+ const pdf=R.get(b).artifacts.find(x=>x.type==="files");const bytes=Buffer.from(await (await fetch(pdf.url)).arrayBuffer());assert.match(bytes.toString(),/^%PDF-1\.4/);assert.match(bytes.toString(),/xref/);
+ const design=R.get(a).artifacts.find(x=>x.type==="files");assert.equal(design.name.endsWith(".svg"),true);assert.match(await(await fetch(design.url)).text(),/SIMULATION/);
+ assert.equal(R.get(a).artifacts.find(x=>x.type==="shots").url,"sample-pcb.png");
+ const c=R.create({kind:"computer",title:"模拟电脑操作",durationMs:3000});const p=R.get(c).approval.id;
+ assert.equal(R.get(c).state,"waiting");assert.equal(R.approve(c,"wrong"),false);assert.equal(R.approve(c,p),true);assert.equal(R.approve(c,p),false);
+ assert.equal(R.cancel(c),true);now+=3000;interval();assert.equal(R.get(c).state,"cancelled");assert.equal(R.get(c).artifacts.length,0);
+ const d=R.create({kind:"phone",title:"模拟手机操作"});assert.equal(R.reject(d,R.get(d).approval.id),true);assert.equal(R.get(d).state,"cancelled");
+ const e=R.create({kind:"phone",title:"过期模拟请求"});now+=61000;interval();assert.equal(R.get(e).state,"cancelled");assert.equal(R.approve(e,R.get(e).approval.id),false);
+ assert.throws(()=>R.create({kind:"computer",scope:"x".repeat(129)}));assert.ok(events.length>=10);
+ const confirmed={action:"模拟电脑操作",scope:"仅本地示例",params:'{"request":"pc"}',simulated:true};const f=R.addSimulated(confirmed);assert.equal(R.get(f).state,"running");assert.equal(R.get(f).kind,"computer");assert.throws(()=>R.addSimulated(confirmed));assert.throws(()=>R.addSimulated({action:"real",scope:"real",simulated:false}));
+ console.log("PASS: parallel progress, pause/resume/cancel, actual downloadable PDF/SVG bytes, LVGL example image, exact simulated approval/reject/expiry/replay");
+})().catch(e=>{console.error(e);process.exitCode=1;});

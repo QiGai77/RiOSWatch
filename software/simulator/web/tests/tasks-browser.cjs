@@ -1,0 +1,20 @@
+const {chromium}=require('playwright'),http=require('http'),fs=require('fs'),path=require('path'),assert=require('node:assert/strict');
+const root=path.resolve("public");
+const harness='<!doctype html><html><head><base href="/"><style>body{margin:0;background:#101218;display:grid;place-items:center;min-height:100vh}#watch-content{position:relative;width:466px;height:466px;background:#000;border-radius:50%;overflow:hidden}</style><script src="/tasks.js"></script></head><body><div id="watch-content"></div><script>window.Rio={view:document.getElementById("watch-content"),state:{page:"tasks",params:{}},render(){RioTasks.render(this.state.page,this.state.params,this)},go(page,params={}){this.state={page,params};this.render()},toast(){}};document.addEventListener("click",e=>{const b=e.target.closest("[data-action]");if(b)RioTasks.action(b.dataset.action,b.dataset,Rio);});window.addEventListener("rio:tasks-changed",()=>Rio.render());RioTasks.init(Rio);Rio.render();</script></body></html>';
+const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Content-Type","text/html");res.end(harness);return;}const n=req.url.slice(1);if(!["tasks.js","sample-pcb.png","sample-preview.png","sample-approval.png"].includes(n)){res.writeHead(404);return res.end();}res.setHeader("Content-Type",n.endsWith(".png")?"image/png":"application/javascript");fs.createReadStream(path.join(root,n)).pipe(res);});
+(async()=>{let browser;await new Promise(r=>server.listen(0,"127.0.0.1",r));try{
+ browser=await chromium.launch({executablePath:"/usr/bin/chromium",headless:true,args:["--no-sandbox","--disable-dev-shm-usage"]});
+ const page=await browser.newPage({viewport:{width:500,height:500}});const errors=[];page.on("pageerror",e=>errors.push(e.message));
+ await page.goto("http://127.0.0.1:"+server.address().port);await page.locator('.rt [data-action="task-demo"]').last().click();
+ await page.waitForTimeout(200);assert.equal(await page.locator(".rt .card").count(),2);fs.mkdirSync("tests/tasks-browser", {recursive:true});
+ await page.locator("#watch-content").screenshot({path:"tests/tasks-browser/list.png"});
+ await page.locator(".rt .card").first().click();await page.locator('[data-action="task-pause"]').click();assert.equal(await page.locator(".rt .state").innerText(),"已暂停");
+ await page.locator('[data-action="task-resume"]').click();await page.locator("#watch-content").screenshot({path:"tests/tasks-browser/detail.png"});
+ await page.evaluate(()=>{const id=RioTasks.create({kind:"computer",title:"模拟电脑点击",action:"模拟点击指定应用",scope:"仅浏览器演示，不控制真实设备",durationMs:1600});Rio.go("task",{id});});
+ await page.locator('[data-action="task-review"]').click();await page.locator("#watch-content").screenshot({path:"tests/tasks-browser/approval.png"});
+ await page.locator('[data-action="task-approve"]').click();await page.waitForTimeout(1900);assert.equal(await page.locator(".rt .state").innerText(),"已完成");
+ await page.locator('[data-action="task-shots"]').click();await page.locator('[data-action="task-artifact"]').click();await page.locator(".rt .attach-hero img").waitFor();
+ assert.equal(await page.locator(".rt .attach-hero img").evaluate(i=>i.complete&&i.naturalWidth>0),true);
+ await page.locator("#watch-content").screenshot({path:"tests/tasks-browser/preview.png"});
+ assert.deepEqual(errors,[]);console.log("PASS actual Chromium task interactions, approval, completion, real sample PNG preview; 4 UI screenshots");
+ }finally{await browser?.close();server.close();}})().catch(e=>{console.error(e);process.exitCode=1;});

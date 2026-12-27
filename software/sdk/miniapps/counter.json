@@ -1,0 +1,1 @@
+{"id":"studio.counter","title":"Pocket Counter","kind":"counter","permissions":["local_state"],"body":"Count repetitions or everyday totals.","initial":0}

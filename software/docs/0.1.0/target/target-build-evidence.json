@@ -1,0 +1,15 @@
+{
+  "arduino_cli": "arduino-cli  Version: 1.6.1 Commit: 36efbd95c Date: 2026-12-17T17:11:23Z",
+  "artifacts": {
+    "esp32_rtos_compile_only.ino.bin": "3fb66126b15f5f84fb54116a1520711d75c34590f411743256f2ae6668fb9470",
+    "esp32_rtos_compile_only.ino.elf": "7f58b40fb2659c48e9481786b4c29ffb80a1b3d0621022354de01a93cb934a04"
+  },
+  "esp32_core": "3.3.11",
+  "fqbn": "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,FlashMode=qio,PartitionScheme=custom,USBMode=hwcdc,CDCOnBoot=cdc",
+  "image_bytes": 2854256,
+  "lvgl_commit": "c016f72d4c125098287be5e83c0f1abed4706ee5",
+  "ota_slot_bytes": 4194304,
+  "scope": "compile-only; NOT flashed or hardware tested",
+  "source_manifest_sha256": "7a12cbb4e50c67239a11cba8b19d24202b9e44970ac5faf6bd85d49d9cbf8ae8",
+  "staged_manifest_sha256": "011e10210c03a7939b4803ba77ad3227b27a9eb0776a751c37902a9fa4171109"
+}

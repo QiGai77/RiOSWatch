@@ -1,0 +1,264 @@
+"""Actual localhost HTTP, independent approvals, real authorized task artifacts.
+No real PC desktop/phone, secrets or user files. ADB is a named executable fixture.
+"""
+import hashlib, http.client, io, json, os, pathlib, secrets, shutil, ssl, subprocess, sys, tempfile, threading, time, unittest
+from unittest.mock import patch
+from PIL import Image
+from gateway.connect_v2 import serve_connect, install
+from gateway.rio_gateway import serve
+from companion.connect.bridge import Bridge,server
+from companion.connect.gateway_client import ConnectClient, ConnectRef, CompanionClientError, endpoint
+
+class ConnectTests(unittest.TestCase):
+    def setUp(self):
+        # Resolve the installed interpreter, not the Windows Store python3 alias.
+        # Keep argv short enough for the watch approval scope; the bridge pins its real path.
+        self.python_command="python3"
+        if os.name=="nt":
+            exe=pathlib.Path(sys.executable).resolve()
+            self.python_command=exe.name
+            env=patch.dict(os.environ,{"PATH":str(exe.parent)+os.pathsep+os.environ.get("PATH","")})
+            env.start();self.addCleanup(env.stop)
+        self.tmp=tempfile.TemporaryDirectory();self.root=pathlib.Path(self.tmp.name)
+        self.project=self.root/"project";self.project.mkdir();self.bridge=Bridge(self.project)
+        self.peer=server(self.bridge,port=0);self.bt=threading.Thread(target=self.peer.serve_forever,daemon=True);self.bt.start()
+        self.url="http://127.0.0.1:"+str(self.peer.server_port)
+        self.client=ConnectClient.pair(self.url,self.bridge.pair_code(),"Watch fixture")
+        self.token=secrets.token_urlsafe(32)
+        self.g=serve_connect(self.root/"gateway",self.token,self.client,port=0,step_delay=.001)
+        self.gt=threading.Thread(target=self.g.serve_forever,daemon=True);self.gt.start()
+        self.epoch=self.req("/v1/snapshot")[1]["session_epoch"]
+        self.serial=0
+    def tearDown(self):
+        self.g.shutdown();self.g.server_close();self.bridge.close();self.peer.shutdown();self.peer.server_close()
+        self.gt.join();self.bt.join();self.tmp.cleanup()
+    def req(self,path,data=None,headers=None,raw=False):
+        hdr={"Authorization":"Bearer "+self.token}
+        if hasattr(self,"epoch"):hdr["X-RIO-Session"]=str(self.epoch)
+        if data is not None:hdr["Content-Type"]="application/json"
+        hdr.update(headers or {})
+        with_conn=http.client.HTTPConnection("127.0.0.1",self.g.server_port,timeout=8)
+        try:
+            with_conn.request("GET" if data is None else "POST",path,None if data is None else json.dumps(data,ensure_ascii=False).encode(),hdr)
+            r=with_conn.getresponse();b=r.read();return r.status,b if raw else json.loads(b)
+        finally:with_conn.close()
+    def plan(self,kind,params,via_voice=False):
+        self.serial+=1
+        a={"request_id":f"plan-{self.serial}","session_epoch":self.epoch}
+        if via_voice:
+            path="/v1/plan";a["message"]="connect "+json.dumps({"kind":kind,"params":params},ensure_ascii=False)
+        else:
+            path="/v1/connect/proposals";a.update(kind=kind,params=params)
+        status,obj=self.req(path,a);self.assertEqual(status,200,obj);self.assertTrue(obj["ok"])
+        p=obj["proposal"];self.assertEqual(p["state"],"pending");self.assertEqual(len(p["digest"]),64);return p
+    def approve(self,p,decision="approve"):
+        body={"request_id":f"approve-{p['id']}","session_epoch":self.epoch,"digest":p["digest"],"decision":decision}
+        status,res=self.req(f"/v1/proposals/{p['id']}/decision",body)
+        self.assertEqual(status,200,res);return res["proposal"],body
+    def local(self,approved,yes=True):
+        ref=approved["companion_ref"]
+        self.bridge.decide(ref["id"],ref["digest"],yes)
+    def task(self,task_id):
+        status,s=self.req("/v1/snapshot")
+        self.assertEqual(status,200)
+        return next(t for t in s["tasks"] if t["id"]==task_id)
+    def wait_task(self,task_id,state=None,seconds=10):
+        end=time.monotonic()+seconds
+        while time.monotonic()<end:
+            t=self.task(task_id)
+            if t["state"] in ("completed","failed","cancelled"):
+                if state:self.assertEqual(t["state"],state,t)
+                return t
+            time.sleep(.08)
+        self.fail("task timeout")
+    def raw(self,task_id,preview=False):
+        status,s=self.req("/v1/snapshot");self.assertEqual(status,200)
+        a=next(a for a in s["attachments"] if a["task_id"]==task_id)
+        code,raw=self.req(f"/v1/tasks/{task_id}/attachments/{a['id']}"+("/preview" if preview else ""),raw=True)
+        self.assertEqual(code,200)
+        if not preview:self.assertEqual(hashlib.sha256(raw).hexdigest(),a["sha256"])
+        return a,raw
+    def test_real_terminal_double_approval_stdout_failure_replay(self):
+        p=self.plan("terminal.run",{"argv":[self.python_command,"-c","print('actual Rio')"],"cwd":".","timeout":8},via_voice=True)
+        self.assertFalse(self.bridge.jobs)
+        self.assertEqual(self.req(f"/v1/proposals/{p['id']}/decision",{"request_id":"bad","session_epoch":self.epoch,"digest":"0"*64,"decision":"approve"})[0],409)
+        z,body=self.approve(p);tid=z["task_id"]
+        self.assertEqual(z["state"],"awaiting_operator");self.assertEqual(len(self.bridge.jobs),1)
+        time.sleep(.4);self.assertEqual(self.task(tid)["state"],"queued")
+        self.assertFalse(next(iter(self.bridge.jobs.values())).stdout)
+        self.local(z);self.wait_task(tid,"completed")
+        a,raw=self.raw(tid);result=json.loads(raw)
+        self.assertEqual(result["result"]["exit_code"],0);self.assertEqual(result["stdout"],"actual Rio"+os.linesep);self.assertEqual(result["stderr"],"")
+        # A late worker status/error cannot reopen a verified terminal task or detach its artifact.
+        self.assertFalse(self.g.gateway._publish_companion_task(tid,"running","Late status"))
+        self.assertFalse(self.g.gateway._publish_companion_task(tid,"failed","Late failure"))
+        self.assertEqual(self.task(tid)["state"],"completed");self.assertEqual(self.raw(tid)[0]["sha256"],a["sha256"])
+        status,again=self.req(f"/v1/proposals/{p['id']}/decision",body)
+        self.assertEqual(status,200);self.assertEqual(again["proposal"]["task_id"],tid);self.assertEqual(len(self.bridge.jobs),1)
+        p=self.plan("terminal.run",{"argv":[self.python_command,"-c","import sys;print('err',file=sys.stderr);sys.exit(7)"],"cwd":".","timeout":5})
+        z,_=self.approve(p);self.local(z);self.wait_task(z["task_id"],"failed");a,raw=self.raw(z["task_id"])
+        result=json.loads(raw);self.assertEqual(result["result"]["exit_code"],7);self.assertEqual(result["stderr"],"err"+os.linesep)
+        self.assertEqual(self.task(z["task_id"])["subtitle"],"Exit 7; output ready")
+    def test_compact_live_terminal_status_and_cancel_output(self):
+        p=self.plan("terminal.run",{"argv":[self.python_command,"-c","import time;print('a',flush=True);time.sleep(5)"],"cwd":".","timeout":8})
+        z,_=self.approve(p);tid=z["task_id"]
+        ref=ConnectRef(z["companion_ref"]["id"],z["companion_ref"]["digest"],self.client._session)
+        self.assertNotIn("stdout",self.client.status(ref,summary=True))
+        self.local(z)
+        end=time.monotonic()+4
+        while time.monotonic()<end:
+            t=self.task(tid)
+            if t["state"]=="running" and t["subtitle"].startswith("Output "):break
+            time.sleep(.08)
+        else:self.fail("Live output metadata not published")
+        compact=self.client.status(ref,summary=True)
+        self.assertNotIn("stdout",compact);self.assertNotIn("stderr",compact)
+        self.assertGreater(compact["output_bytes"],0);self.assertGreaterEqual(compact["last_output_age_ms"],0)
+        self.assertEqual(self.client.status(ref)["stdout"],"a"+os.linesep)
+        self.assertEqual(self.req("/v1/actions",{"request_id":"stop-stream","session_epoch":self.epoch,"action":"cancel","task_id":tid})[0],200)
+        t=self.wait_task(tid,"cancelled");self.assertEqual(t["subtitle"],"Cancelled; output ready")
+        _,raw=self.raw(tid);result=json.loads(raw)
+        self.assertEqual(result["state"],"cancelled");self.assertEqual(result["stdout"],"a"+os.linesep)
+        # Existing bridge compatibility: no compact capability means original authenticated status.
+        self.client._job_summary=False
+        self.assertIn("stdout",self.client.status(ref,summary=True))
+    def test_actual_selected_binary_export_read_hash_write_and_path(self):
+        image=Image.new("RGB",(80,64),(25,77,121));image.save(self.project/"approved.pdf","PDF")
+        raw=(self.project/"approved.pdf").read_bytes()
+        p=self.plan("workspace.export",{"path":"approved.pdf"});z,_=self.approve(p)
+        self.assertEqual(self.task(z["task_id"])["state"],"queued");self.assertFalse(next(iter(self.bridge.jobs.values())).file)
+        self.local(z);self.wait_task(z["task_id"],"completed")
+        meta,output=self.raw(z["task_id"]);self.assertEqual(output,raw);self.assertEqual(meta["name"],"approved.pdf")
+        (self.project/"note.txt").write_text("exact text")
+        z,_=self.approve(self.plan("workspace.read",{"path":"note.txt"}));self.local(z);self.wait_task(z["task_id"],"completed")
+        self.assertEqual(self.raw(z["task_id"])[1],b"exact text")
+        z,_=self.approve(self.plan("workspace.write",{"path":"new.txt","text":"ok","expected_sha256":None}));self.local(z);self.wait_task(z["task_id"],"completed")
+        self.assertEqual((self.project/"new.txt").read_text(),"ok")
+        self.assertEqual(self.req("/v1/connect/proposals",{"request_id":"badpath","session_epoch":self.epoch,"kind":"workspace.export","params":{"path":"../private.pdf"}})[0],400)
+        # File changed between proposal and approval: fail rather than export a new target.
+        z,_=self.approve(self.plan("workspace.export",{"path":"approved.pdf"}))
+        (self.project/"approved.pdf").write_bytes(b"changed")
+        self.local(z);self.wait_task(z["task_id"],"failed")
+    def test_fixture_android_frame_preview_tap_approval_and_stale(self):
+        # Fixed, explicitly enabled ADB fixture; no real Android device accessed.
+        if os.name=="nt":self.skipTest("POSIX executable fixture")
+        buf=io.BytesIO();Image.new("RGB",(1080,2400),(30,80,100)).save(buf,"PNG");source=buf.getvalue()
+        png=self.root/"frame.png";png.write_bytes(source);log=self.root/"tap.log"
+        adb=self.root/"adb-fixture"
+        adb.write_text("#!"+sys.executable+"\nimport sys,pathlib\na=sys.argv[1:]\nassert a[:2]==['-s','OWNER-FIXTURE']\nif a[2:]==['get-state']:print('device')\nelif a[2:]==['exec-out','screencap','-p']:sys.stdout.buffer.write(pathlib.Path("+repr(str(png))+").read_bytes())\nelif a[2:]==['shell','input','tap','4','5']:pathlib.Path("+repr(str(log))+").write_text('approved tap')\nelse:sys.exit(99)\n")
+        adb.chmod(0o700);self.bridge.adb=str(adb);self.bridge.serial="OWNER-FIXTURE"
+        ts=self.req("/v1/plan",{"request_id":"screenshot-phrase","session_epoch":self.epoch,"message":"手机截图。"})
+        self.assertEqual(ts[0],200,ts);p=ts[1]["proposal"]
+        z,_=self.approve(p);self.local(z);self.wait_task(z["task_id"],"completed")
+        a,preview=self.raw(z["task_id"]);self.assertTrue(a["is_image"]);self.assertTrue(a["scaled"]);self.assertEqual(a["source_sha256"],hashlib.sha256(source).hexdigest())
+        self.assertEqual(len(self.raw(z["task_id"],preview=True)[1]),160*160*2)
+        sid=z["companion_ref"]["id"]
+        p=self.plan("android.tap",{"screenshot_id":sid,"x":4,"y":5});z,_=self.approve(p)
+        time.sleep(.4);self.assertFalse(log.exists())
+        self.local(z);self.wait_task(z["task_id"],"completed");self.assertEqual(log.read_text(),"approved tap")
+        # Same frame ID may not be used after input.
+        p=self.plan("android.tap",{"screenshot_id":sid,"x":4,"y":5})
+        status,res=self.req(f"/v1/proposals/{p['id']}/decision",{"request_id":"bad-stale","session_epoch":self.epoch,"digest":p["digest"],"decision":"approve"})
+        self.assertEqual(status,502)
+    def test_opted_in_camera_shutter_exact_foreground_and_new_frame(self):
+        if os.name=="nt":self.skipTest("POSIX executable fixture")
+        # User explicitly selected this fixture's package in the companion setup;
+        # no package autodetection, app launch or broad keyevent.
+        package="org.owner.camera"
+        png=self.root/"camera-frame.png";Image.new("RGB",(100,140),(40,80,130)).save(png)
+        current=self.root/"foreground-package";current.write_text(package)
+        taps=self.root/"shutter-count";adb=self.root/"camera-adb"
+        adb.write_text("#!"+sys.executable+"\nimport sys,pathlib\na=sys.argv[1:]\nassert a[:2]==['-s','CAMERA-FIXTURE']\nif a[2:]==['get-state']:print('device')\nelif a[2:]==['shell','dumpsys','activity','activities']: print('topResumedActivity=ActivityRecord{fixture u0 '+pathlib.Path("+repr(str(current))+").read_text()+'/.MainActivity t1}')\nelif a[2:]==['exec-out','screencap','-p']:sys.stdout.buffer.write(pathlib.Path("+repr(str(png))+").read_bytes())\nelif a[2:]==['shell','input','tap','20','100']:\n p=pathlib.Path("+repr(str(taps))+");p.write_text(str(int(p.read_text())+1) if p.exists() else '1')\nelse:sys.exit(99)\n")
+        adb.chmod(0o700);self.bridge.adb=str(adb);self.bridge.serial="CAMERA-FIXTURE"
+        # Without explicit configured camera package the action isn't offered.
+        self.assertEqual(self.req("/v1/plan",{"request_id":"unconfigured","session_epoch":self.epoch,"message":"手机相机截图"})[0],503)
+        self.bridge.camera_package=package
+        res=self.req("/v1/plan",{"request_id":"camera-preview","session_epoch":self.epoch,"message":"手机相机截图"})
+        self.assertEqual(res[0],200,res);p=res[1]["proposal"];self.assertIn(package,p["scope"])
+        z,_=self.approve(p);self.local(z);self.wait_task(z["task_id"],"completed")
+        self.assertTrue(self.raw(z["task_id"])[0]["is_image"])
+        frame=z["companion_ref"]["id"]
+        shot=self.plan("android.camera_shutter",{"screenshot_id":frame,"x":20,"y":100})
+        self.assertIn(package,shot["scope"])
+        z,_=self.approve(shot);time.sleep(.3);self.assertFalse(taps.exists())
+        # The camera app changed after the owner reviewed its screenshot: no tap.
+        current.write_text("org.owner.other");self.local(z);self.wait_task(z["task_id"],"failed");self.assertFalse(taps.exists())
+        # Owner brings the explicitly selected app back and approves a new frame.
+        current.write_text(package);z,_=self.approve(self.plan("android.camera_screenshot",{}));self.local(z);self.wait_task(z["task_id"],"completed")
+        z,_=self.approve(self.plan("android.camera_shutter",{"screenshot_id":z["companion_ref"]["id"],"x":20,"y":100}))
+        changed=Image.new("RGB",(100,140),(40,80,130));changed.paste((255,0,0),(0,0,100,50));changed.save(png)
+        self.local(z);self.wait_task(z["task_id"],"completed");self.assertEqual(taps.read_text(),"1")
+        a,raw=self.raw(z["task_id"])
+        self.assertIn("not verified",json.loads(raw)["note"])
+        # A new camera frame captured, then the shutter patch itself changes:
+        # reject the stale control even though the same camera app is foreground.
+        z,_=self.approve(self.plan("android.camera_screenshot",{}));self.local(z);self.wait_task(z["task_id"],"completed")
+        z,_=self.approve(self.plan("android.camera_shutter",{"screenshot_id":z["companion_ref"]["id"],"x":20,"y":100}))
+        changed.paste((0,255,0),(0,80,40,120));changed.save(png)
+        self.local(z);self.wait_task(z["task_id"],"failed");self.assertEqual(taps.read_text(),"1")
+    def test_cancel_targeted_and_revocation(self):
+        z,_=self.approve(self.plan("terminal.run",{"argv":[self.python_command,"-c","import time;time.sleep(20)"],"cwd":".","timeout":25}))
+        self.local(z)
+        end=time.monotonic()+5
+        while self.task(z["task_id"])["state"]!="running" and time.monotonic()<end:time.sleep(.08)
+        self.assertEqual(self.req("/v1/actions",{"request_id":"stop","session_epoch":self.epoch,"action":"cancel","task_id":z["task_id"]})[0],200)
+        self.wait_task(z["task_id"],"cancelled")
+        other=ConnectClient.pair(self.url,self.bridge.pair_code(),"Other owner")
+        with self.assertRaises(CompanionClientError):other._call("/v1/jobs/"+z["companion_ref"]["id"])
+        self.assertTrue(self.req("/v1/connect/status")[1]["connected"])
+        self.assertEqual(self.req("/v1/connect/disconnect",{})[0],200)
+        self.assertFalse(self.req("/v1/connect/status")[1]["connected"])
+        self.assertEqual(self.req("/v1/connect/proposals",{"request_id":"after-revoke","session_epoch":self.epoch,"kind":"workspace.list","params":{"path":"."}})[0],503)
+        other.disconnect()
+    def test_external_developer_confirmation_not_gateway_local_approval(self):
+        z,_=self.approve(self.plan("workspace.list",{"path":"."}));ref=z["companion_ref"]
+        self.bridge.dev_lease(ref["session"],2)
+        session=self.bridge.sessions[ref["session"]]
+        # A development confirmation from the separate local companion client is
+        # not accepted as the independent local approval on this gateway path.
+        self.bridge.confirm_remote(session,ref["id"],ref["digest"])
+        self.wait_task(z["task_id"],"failed")
+        self.assertEqual(self.bridge.jobs[ref["id"]].state,"approved")
+    def test_auth_scope_cross_origin_unsupported_and_limits(self):
+        self.assertEqual(self.req("/v1/connect/status",headers={"Authorization":"Bearer bad"})[0],401)
+        self.assertEqual(self.req("/v1/connect/status",headers={"Origin":"https://site.invalid"})[0],403)
+        self.assertEqual(self.req("/v1/connect/status",headers={"X-RIO-Session":"0"})[0],409)
+        self.assertEqual(self.req("/v1/connect/proposals",{"request_id":"badkind","session_epoch":self.epoch,"kind":"windows.screenshot","params":{}})[0],503)
+        self.assertFalse(self.bridge.jobs)
+        p={"request_id":"large","session_epoch":self.epoch,"kind":"terminal.run","params":{"argv":[self.python_command,"-c","x"*95],"cwd":".","timeout":8}}
+        self.assertEqual(self.req("/v1/connect/proposals",p)[0],409)
+        # Unverified model content cannot create explicit Connect requests.
+        self.assertEqual(self.req("/v1/plan",{"request_id":"bad-direct","session_epoch":self.epoch,"message":"connect {\"kind\":\"terminal.run\",\"kind\":\"workspace.list\",\"params\":{}}"} )[0],400)
+        self.assertFalse(self.bridge.jobs)
+    def test_local_tls_trust_endpoint_validation_and_pairing(self):
+        if not shutil.which("openssl"):self.skipTest("openssl unavailable")
+        cert=self.root/"cert.pem";key=self.root/"key.pem"
+        subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-sha256","-days","1","-subj","/CN=127.0.0.1","-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        https=server(self.bridge,port=0,cert=str(cert),key=str(key));t=threading.Thread(target=https.serve_forever,daemon=True);t.start()
+        try:
+            url="https://127.0.0.1:"+str(https.server_port)
+            code=self.bridge.pair_code()
+            with self.assertRaises(CompanionClientError):ConnectClient.pair(url,code,"TLS denied")
+            tlsclient=ConnectClient.pair(url,code,"TLS owner",str(cert))
+            self.assertTrue(tlsclient.status_info()["connected"])
+            with self.assertRaises(CompanionClientError):ConnectClient.pair(url,code,"Replay",str(cert))
+            tlsclient.disconnect()
+            for invalid in ("http://192.168.1.1:8767","https://8.8.8.8:8767","http://localhost:8767","http://127.0.0.1:8767/path"):
+                with self.assertRaises(CompanionClientError):endpoint(invalid)
+        finally:https.shutdown();https.server_close();t.join()
+    def test_independent_install_layer(self):
+        paired=ConnectClient.pair(self.url,self.bridge.pair_code(),"Layer fixture")
+        s=serve(self.root/"layer",self.token,port=0);install(s,paired)
+        th=threading.Thread(target=s.serve_forever,daemon=True);th.start()
+        try:
+            conn=http.client.HTTPConnection("127.0.0.1",s.server_port,timeout=5)
+            conn.request("GET","/v1/connect/status",headers={"Authorization":"Bearer "+self.token,"X-RIO-Session":str(s.gateway.epoch)})
+            r=conn.getresponse();self.assertEqual(r.status,200);self.assertTrue(json.loads(r.read())["connected"]);conn.close()
+            z=s.gateway.planner.request_connect({"request_id":"x","session_epoch":s.gateway.epoch,"kind":"workspace.list","params":{"path":"."}})["proposal"]
+            q=s.gateway.planner.decide(z["id"],{"request_id":"d","session_epoch":s.gateway.epoch,"digest":z["digest"],"decision":"approve"})["proposal"]
+            self.bridge.decide(q["companion_ref"]["id"],q["companion_ref"]["digest"],True)
+            end=time.monotonic()+5
+            while s.gateway.tasks[q["task_id"]]["state"] not in ("completed","failed") and time.monotonic()<end:time.sleep(.08)
+            self.assertEqual(s.gateway.tasks[q["task_id"]]["state"],"completed")
+        finally:s.shutdown();s.server_close();th.join()
+if __name__=="__main__":unittest.main()

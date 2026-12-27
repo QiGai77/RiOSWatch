@@ -1,0 +1,9 @@
+﻿Reference,MPN/value,Maker,Package,LCSC,Quantity,"Stock evidence, not live",Store,URL
+U1,MAXM86161AEFD+T,ADI,OLGA14,,1,869-2680 (indexed),DigiKey CN,https://www.digikey.cn/zh/products/detail/analog-devices-inc-maxim-integrated/MAXM86161AEFD-T/28812559
+U2,TPS61099DRVR,TI,WSON6,C2842395,1,412-12650 (indexed snapshots),LCSC,https://www.lcsc.com/product-detail/C2842395.html
+L1,XFL4020-222MEC,Coilcraft,XFL4020,C122469,1,555-4703 (indexed),LCSC,https://www.lcsc.com/product-detail/C122469.html
+C1 C2 C3 C6,CC0805MKX7R7BB106,Yageo,0805,C1952587,4,55-1415 (indexed),LCSC,https://www.lcsc.com/product-detail/C1952587.html
+C4 C5 C7,GCM188R71C105KA64D,Murata,0603,C161212,3,23520-40680 (indexed),LCSC,https://www.lcsc.com/product-detail/C161212.html
+R1,RC0603FR-07332KL,Yageo,0603,C309562,1,4800 (indexed),LCSC,https://www.lcsc.com/product-detail/C309562.html
+R2,0603WAF1003T5E,UniRoyal,0603,C25803,1,9135400 (indexed),LCSC,https://www.lcsc.com/product-detail/C25803.html
+J1,4 solder pads,,1.5mm solder pad,,1,no discrete component,,

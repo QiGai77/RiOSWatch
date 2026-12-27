@@ -1,0 +1,71 @@
+#pragma once
+#include "rio_ui.h"
+#include "rio_fitness.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct { uint32_t id,task_id; bool is_image; char name[72]; uint32_t size_bytes; char mime[32]; } RioAttachment;
+typedef void (*RioServiceHook)(RioAction,uint32_t,void*);
+void rio_app_init(bool demo);
+const RioModel* rio_app_model(void);
+void rio_app_dispatch(RioAction action,uint32_t value,void* ctx);
+void rio_app_tick(uint32_t elapsed_ms);
+void rio_app_set_clock(const char *hhmm,const char *date);
+/* UTC seconds and offset are one coherent snapshot. Platform supplies civil time;
+ * subsequent progression uses actual monotonic elapsed, not a fake hardware RTC. */
+bool rio_app_set_utc_time(int64_t utc_seconds,int16_t utc_offset_minutes);
+typedef struct { uint8_t volume,muted,alarm_enabled; uint16_t alarm_minutes; } RioLocalSettings;
+RioLocalSettings rio_app_get_local_settings(void);
+bool rio_app_set_local_settings(RioLocalSettings settings);
+/* These routines are UI-task-only, including local sensor submissions.
+ * Pass no callback-produced readings unless actually measured. */
+RioDailySettings rio_app_get_daily_settings(void);
+bool rio_app_set_daily_settings(RioDailySettings settings);
+void rio_app_set_daily_capabilities(bool display_control,bool alert_output,bool storage,bool storage_error);
+void rio_app_set_local_sensors(const RioLocalSensors* sample);
+void rio_app_set_service(RioServiceHook hook,void* ctx,bool connected);
+bool rio_app_replace_tasks(const RioTask* tasks,uint8_t count);
+bool rio_app_set_attachments(const RioAttachment* entries,uint8_t count);
+/* Scoped online service. Local adapter must map authenticated remote session to a
+ * monotonic nonzero epoch per UI boot; reconnect MUST use a fresh epoch.
+ * Task/attachment sequences are independently monotonic, nonzero. Service hook
+ * executes on the UI thread: enqueue work; never block or execute inline.
+ * ID space is nonzero uint32; new IDs in each epoch must never be reused. */
+bool rio_app_set_service_session(RioServiceHook hook,void* ctx,bool connected,uint32_t epoch);
+bool rio_app_set_service_session_transport(RioServiceHook hook,void* ctx,bool connected,uint32_t epoch);
+void rio_app_clear_offline_cues(void);
+bool rio_app_replace_tasks_scoped(uint32_t epoch,uint32_t seq,const RioTask* tasks,uint8_t count);
+bool rio_app_set_attachments_scoped(uint32_t epoch,uint32_t seq,const RioAttachment* entries,uint8_t count);
+bool rio_app_set_watch_services_scoped(uint32_t epoch,uint32_t seq,const RioWatchServices* services);
+bool rio_app_set_approval_scoped(uint32_t epoch,const RioApproval* p);
+bool rio_app_approval_result(uint32_t epoch,uint32_t id,bool accepted);
+bool rio_app_revoke_approval_scoped(uint32_t epoch,uint32_t id);
+uint32_t rio_app_pending_request_id(uint32_t task_id);
+bool rio_app_task_action_result(uint32_t epoch,uint32_t task_id,uint32_t request_id,bool accepted);
+/* RGB565 native endian, exact size width*height*2, max 160x160. Copied only
+ * into the currently requested, authorized task+image ID; no arbitrary path. */
+bool rio_app_set_preview_rgb565(uint32_t epoch,uint32_t task_id,uint32_t attachment_id,uint16_t width,uint16_t height,const uint8_t* bytes,uint32_t size_bytes);
+bool rio_app_set_conversation_active(uint32_t epoch,bool active);
+uint32_t rio_app_conversation_id(void);
+bool rio_app_end_conversation_scoped(uint32_t epoch,uint32_t conversation_id);
+bool rio_app_conversation_feedback(uint32_t epoch,uint32_t conversation_id,RioState state,const char* status,const char* transcript,bool speaking);
+bool rio_app_feedback_scoped(uint32_t epoch,RioState state,const char* status,const char* transcript,bool speaking);
+void rio_app_feedback(RioState state,const char* status,const char* transcript,bool speaking);
+void rio_app_set_battery(uint8_t value);
+void rio_app_set_gps_sources(uint8_t);
+RioGpsSource rio_app_fitness_requested_gps(void);
+uint32_t rio_app_fitness_requested_generation(void);
+bool rio_app_submit_gps_fix_scoped(RioGpsSource,uint32_t,const RioGpsFix*);
+uint32_t rio_app_fitness_revision(void);
+bool rio_app_fitness_encode(uint8_t*,size_t,uint32_t*);
+bool rio_app_fitness_restore(const uint8_t*,size_t);
+void rio_app_fitness_storage_status(bool,bool);
+void rio_app_set_music(const char* track,const char* artist,bool playing);
+void rio_app_input_crown_click(void);
+void rio_app_input_crown_turn(int delta);
+void rio_app_input_plus(void);
+void rio_app_input_minus(void);
+void rio_app_input_talk(bool pressed);
+#ifdef __cplusplus
+}
+#endif

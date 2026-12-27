@@ -1,0 +1,14 @@
+# Offline chat is reachable with a tap on Seed and never fabricates a model answer.
+assert-page HOME
+tap 233 180
+assert-page TYPE
+assert-state OFFLINE
+chat-type "Hello RIO"
+chat-send
+assert-chat 1 0
+assert-chat-last 2 "Connect RIO gateway to chat"
+snapshot type-offline-notice.png
+dispatch BACK
+assert-page HOME
+hold 233 180 700
+assert-page APPS

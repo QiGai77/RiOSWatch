@@ -1,0 +1,22 @@
+# Safe normal startup. No fake backend tasks or network.
+assert-page HOME
+assert-state OFFLINE
+assert-tasks 0
+snapshot offline-home.png
+talk down
+assert-state OFFLINE
+assert-speech 0
+talk up
+dispatch TASKS
+assert-page TASKS
+assert-tasks 0
+snapshot offline-tasks.png
+dispatch STOP 101
+assert-tasks 0
+dispatch HOME
+hold 233 180 700
+assert-page APPS
+snapshot offline-apps.png
+crown
+assert-page HOME
+state

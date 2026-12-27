@@ -1,0 +1,77 @@
+{
+  "fixture": "Synthetic Mandarin, mono PCM16, 16 kHz, about 2.59 seconds",
+  "engine": "faster-whisper 1.2.1 Small CPU int8; Piper 1.9.2",
+  "scope": "localhost authenticated HTTP, no real account or watch",
+  "runs": [
+    {
+      "resident": false,
+      "prewarm_ms": 0,
+      "asr": {
+        "samples_ms": [
+          7821.2,
+          5599.0,
+          5549.1,
+          7454.0,
+          5797.0
+        ],
+        "p50_ms": 5797.0,
+        "max_ms": 7821.2
+      },
+      "tts": {
+        "samples_ms": [
+          1450.3,
+          1490.8,
+          1217.9,
+          1494.3,
+          1341.1
+        ],
+        "p50_ms": 1450.3,
+        "max_ms": 1494.3
+      },
+      "cache_replay_ms": 2.2,
+      "transcripts": [
+        "你好,这是一条本地语音测试",
+        "你好,这是一条本地语音测试",
+        "你好,这是一条本地语音测试",
+        "你好,这是一条本地语音测试",
+        "你好,这是一条本地语音测试"
+      ],
+      "cloud_calls": 0
+    },
+    {
+      "resident": true,
+      "prewarm_ms": 3020.4,
+      "asr": {
+        "samples_ms": [
+          3704.9,
+          2743.2,
+          3036.4,
+          2450.9,
+          2517.1
+        ],
+        "p50_ms": 2743.2,
+        "max_ms": 3704.9
+      },
+      "tts": {
+        "samples_ms": [
+          523.1,
+          460.4,
+          420.4,
+          439.6,
+          415.1
+        ],
+        "p50_ms": 439.6,
+        "max_ms": 523.1
+      },
+      "cache_replay_ms": 2.1,
+      "transcripts": [
+        "你好,这是一条本地语音测试",
+        "你好,这是一条本地语音测试",
+        "你好,这是一条本地语音测试",
+        "你好,这是一条本地语音测试",
+        "你好,这是一条本地语音测试"
+      ],
+      "cloud_calls": 0
+    }
+  ]
+}

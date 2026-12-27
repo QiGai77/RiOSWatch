@@ -1,0 +1,179 @@
+import hashlib, io, json, tempfile, threading, time, unittest, urllib.request, urllib.error, zipfile
+from pathlib import Path
+from unittest.mock import Mock
+from ..rio_gateway import serve, APIError
+from .engine import Engine, BraveSearch, Model
+from .api import install
+from .client import Client
+
+TOKEN="RiosAgentTestToken0123456789abcdef"
+class FakeModel:
+    available=True
+    def __init__(self):
+        self.calls=[];self.fail=False;self.gate=None;self.entered=threading.Event()
+    def plan(self,request,mem,search_allowed):
+        self.calls.append(("plan",request,mem,search_allowed))
+        return {"title":"Planned report","steps":[{"op":"compose","prompt":request,"inputs":[]},{"op":"emit","input":0,"name":"report.md"}]}
+    def compose(self,prompt,inputs):
+        self.calls.append(("compose",prompt,inputs));self.entered.set()
+        if self.gate: self.gate.wait(3)
+        if self.fail:raise APIError(502,"fixture_model_failure")
+        return "# Actual generated text\n"+prompt+"\n"+json.dumps(inputs,ensure_ascii=False)
+
+class FakeBraveResponse(io.BytesIO):
+    status=200
+    headers={"Content-Type":"application/json"}
+class FakeOpener:
+    def __init__(self):self.calls=[]
+    def open(self,req,timeout):
+        self.calls.append(req)
+        return FakeBraveResponse(json.dumps({"web":{"results":[{"title":"<b>Source</b>","url":"https://example.org/resource","description":"Data <b>snippet</b>"}]}}).encode())
+
+class TestRealHTTP(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.model=FakeModel();self.opener=FakeOpener()
+        self.server=serve(self.tmp.name,TOKEN,port=0)
+        self.engine=Engine(self.server.gateway,self.model,BraveSearch("fixture-search-key",self.opener))
+        install(self.server,engine=self.engine)
+        self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
+        self.url="http://127.0.0.1:"+str(self.server.server_address[1]);self.c=Client(self.url,TOKEN)
+    def tearDown(self):
+        if self.model.gate:self.model.gate.set()
+        self.server.shutdown();self.server.server_close();self.thread.join(2)
+        self.tmp.cleanup()
+    def wait(self,tid,wanted=("completed","failed","cancelled"),timeout=4):
+        end=time.monotonic()+timeout
+        while time.monotonic()<end:
+            job=self.c.job(tid)
+            if job["task"]["state"] in wanted:return job
+            time.sleep(.02)
+        self.fail("task not settled")
+    def propose(self,steps,title="Workflow"):
+        return self.c.direct({"title":title,"steps":steps})["proposal"]
+    def approve(self,proposal):
+        return self.c.decide(proposal["proposal_id"],proposal["digest"],"approve")["job_id"]
+    def test_actual_docx_and_v1_attachment(self):
+        p=self.propose([{"op":"text","text":"RiOS 实际文档\nSecond paragraph"},{"op":"emit","input":0,"name":"report.docx"}])
+        self.assertEqual(self.c.request("/v1/snapshot")["tasks"],[])
+        with self.assertRaisesRegex(ValueError,"digest_mismatch"):
+            self.c.decide(p["proposal_id"],"0"*64,"approve")
+        tid=self.approve(p)
+        j=self.wait(tid);self.assertEqual(j["task"]["state"],"completed")
+        self.assertEqual(self.c.request("/v1/snapshot")["tasks"][0]["files"],1)
+        raw,h=self.c.request(f"/v1/tasks/{tid}/attachments/{tid}",raw=True)
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),h["X-SHA256"])
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            self.assertIn("RiOS 实际文档",z.read("word/document.xml").decode())
+        with self.assertRaisesRegex(ValueError,"proposal_not_pending"):self.approve(p)
+    def test_search_model_requires_exact_approval_and_returns_source(self):
+        p=self.propose([{"op":"search","query":"public docs","count":2},{"op":"compose","prompt":"Summarize cited docs","inputs":[0]},{"op":"emit","input":1,"name":"sources.md"}])
+        self.assertEqual(len(self.opener.calls),0);self.assertEqual(self.model.calls,[])
+        self.assertIn("Brave Search",str(p["data_flows"]));self.assertIn("DeepSeek",str(p["data_flows"]))
+        tid=self.approve(p);j=self.wait(tid)
+        self.assertEqual(j["task"]["state"],"completed")
+        self.assertEqual(len(self.opener.calls),1);self.assertIn("q=public+docs",self.opener.calls[0].full_url)
+        self.assertEqual(self.model.calls[0][0],"compose")
+        self.assertIn("https://example.org/resource",str(j["results"]))
+    def test_explicit_memory_model_planning_only_selected(self):
+        for name,value in (("one","Selected note"),("two","Not shared")):
+            self.c.request("/v2/agent/memory",{"session_epoch":self.c.epoch,"id":name,"text":value,"confirm":True,"expected_revision":None})
+        with self.assertRaisesRegex(ValueError,"model_approval_required"):
+            self.c.post("/v2/agent/propose",request="Draft",allow_model_planning=False,memory_ids=["one"])
+        self.assertEqual(self.model.calls,[])
+        result=self.c.model_plan("Draft",["one"])
+        self.assertEqual(self.model.calls[0][2][0]["text"],"Selected note")
+        self.assertNotIn("Not shared",str(self.model.calls))
+        self.assertEqual(len(self.c.request("/v2/agent/memory")["notes"]),2)
+        # New Engine instance over same persisted workspace (no second port).
+        reloaded=Engine(self.server.gateway,self.model,self.engine.search)
+        self.assertEqual(reloaded.memory.select(["two"])[0]["text"],"Not shared")
+        self.c.decide(result["proposal"]["proposal_id"],result["proposal"]["digest"],"reject")
+        self.assertFalse(self.c.request("/v1/snapshot")["tasks"])
+    def test_fail_retry_uses_completed_prefix_no_research(self):
+        p=self.propose([{"op":"search","query":"public","count":1},{"op":"compose","prompt":"Draft","inputs":[0]},{"op":"emit","input":1,"name":"draft.md"}])
+        self.model.fail=True
+        tid=self.approve(p);j=self.wait(tid);self.assertEqual(j["task"]["state"],"failed");self.assertEqual(j["completed_step_count"],1)
+        self.model.fail=False
+        r=self.c.post("/v2/agent/retry",job_id=tid)["proposal"]
+        self.assertEqual(r["start_index"],1)
+        self.assertEqual(len(self.opener.calls),1)
+        tid2=self.approve(r);self.assertEqual(self.wait(tid2)["task"]["state"],"completed")
+        self.assertEqual(len(self.opener.calls),1)
+    def test_pause_cancel_and_parallel_using_v1_actions(self):
+        self.model.gate=threading.Event()
+        steps=[{"op":"compose","prompt":"Draft","inputs":[]},{"op":"emit","input":0,"name":"draft.md"}]
+        t1=self.approve(self.propose(steps,"Task A"));self.assertTrue(self.model.entered.wait(2))
+        t2=self.approve(self.propose(steps,"Task B"))
+        self.assertGreaterEqual(self.c.request("/v1/snapshot")["active"],2)
+        self.c.pause(t1,"pause");self.c.pause(t2,"cancel")
+        self.model.gate.set()
+        self.assertEqual(self.c.job(t1)["task"]["state"],"paused")
+        self.assertEqual(self.wait(t2)["task"]["state"],"cancelled")
+        self.c.pause(t1,"resume")
+        self.assertEqual(self.wait(t1)["task"]["state"],"completed")
+        self.assertIsNone(self.c.job(t2)["attachment"])
+    def test_read_exact_staged_file_hash(self):
+        raw=b"Owner-staged text";name="source.txt"
+        (self.server.gateway.inbox/name).write_bytes(raw)
+        p=self.propose([{"op":"read","name":name,"sha256":hashlib.sha256(raw).hexdigest()},{"op":"emit","input":0,"name":"result.txt"}])
+        (self.server.gateway.inbox/name).write_bytes(b"changed")
+        tid=self.approve(p);self.assertEqual(self.wait(tid)["error"],"inbox_changed")
+    def test_unavailable_and_unsupported_tools(self):
+        self.engine.search=BraveSearch()
+        with self.assertRaisesRegex(ValueError,"search_not_configured"):self.propose([{"op":"search","query":"public","count":1},{"op":"emit","input":0,"name":"search.json"}])
+        with self.assertRaisesRegex(ValueError,"unknown_operation"):self.propose([{"op":"terminal","argv":["x"]},{"op":"emit","input":0,"name":"x.txt"}])
+        with self.assertRaisesRegex(ValueError,"unsupported_format"):self.propose([{"op":"text","text":"not cad"},{"op":"emit","input":0,"name":"board.kicad_pcb"}])
+        self.assertFalse(self.c.request("/v1/snapshot")["tasks"])
+    def test_native_short_voice_plan_exact_approval_and_actual_docx(self):
+        message="生成 report.docx：电气竞赛学习计划"
+        response=self.c.post("/v1/plan",message=message)
+        p=response["proposal"]
+        self.assertEqual(p["action"],"DeepSeek draft file")
+        self.assertEqual(p["scope"],"File: report.docx | Prompt: 电气竞赛学习计划")
+        self.assertEqual(p["params"]["name"],"report.docx")
+        self.assertEqual(p["params"]["prompt"],"电气竞赛学习计划")
+        self.assertEqual(self.model.calls,[])
+        native=self.c.request("/v1/snapshot")["proposal"]
+        self.assertEqual(native["id"],p["id"]);self.assertEqual(native["digest"],p["digest"])
+        path=f"/v1/proposals/{p['id']}/decision"
+        with self.assertRaisesRegex(ValueError,"digest_mismatch"):
+            self.c.post(path,digest="0"*64,decision="approve")
+        self.assertEqual(self.model.calls,[])
+        body={"request_id":"native-approve-once","session_epoch":self.c.epoch,"digest":p["digest"],"decision":"approve"}
+        approved=self.c.request(path,body)["proposal"]
+        self.assertEqual(approved["state"],"submitted")
+        job=self.wait(approved["task_id"])
+        self.assertEqual(job["task"]["state"],"completed")
+        self.assertEqual(self.model.calls,[("compose","电气竞赛学习计划",[])])
+        self.assertEqual(self.c.request(path,body)["proposal"]["task_id"],approved["task_id"])
+        raw,h=self.c.request(f"/v1/tasks/{approved['task_id']}/attachments/{approved['task_id']}",raw=True)
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            self.assertIn("电气竞赛学习计划",z.read("word/document.xml").decode())
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),h["X-SHA256"])
+    def test_native_voice_fail_closed_oversized_scope_unconfigured(self):
+        with self.assertRaisesRegex(ValueError,"native_draft_display_limit"):
+            self.c.post("/v1/plan",message="生成 doc.docx："+"长"*40)
+        with self.assertRaisesRegex(ValueError,"native_draft_text_not_displayable"):
+            self.c.post("/v1/plan",message="生成 doc.docx：测试\u202e文字")
+        self.model.available=False
+        with self.assertRaisesRegex(ValueError,"model_not_configured"):
+            self.c.post("/v1/plan",message="生成一份 report.docx 报告")
+        self.assertEqual(self.model.calls,[])
+        self.assertFalse(self.c.request("/v1/snapshot")["tasks"])
+    def test_auth_scope_and_request_replay(self):
+        req=urllib.request.Request(self.url+"/v2/agent/memory")
+        with self.assertRaises(urllib.error.HTTPError) as x:urllib.request.urlopen(req,timeout=2)
+        self.assertEqual(x.exception.code,401)
+        stale=Client(self.url,TOKEN);stale.epoch+=1
+        with self.assertRaisesRegex(ValueError,"session_mismatch"):stale.request("/v2/agent/memory")
+        p=self.propose([{"op":"text","text":"Content"},{"op":"emit","input":0,"name":"x.txt"}])
+        d={"request_id":"same","session_epoch":self.c.epoch,"proposal_id":p["proposal_id"],"digest":p["digest"],"decision":"approve"}
+        a=self.c.request("/v2/agent/approve",d)
+        b=self.c.request("/v2/agent/approve",d)
+        self.assertEqual(a,b)
+        self.assertEqual(self.wait(a["job_id"])["task"]["state"],"completed")
+        self.assertEqual(len(self.server.gateway.tasks),1)
+        with self.assertRaisesRegex(ValueError,"request_conflict"):self.c.request("/v2/agent/approve",{**d,"decision":"reject"})
+
+if __name__=="__main__":unittest.main()

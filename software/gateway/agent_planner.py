@@ -1,0 +1,800 @@
+"""DeepSeek tool selection with immutable, explicit-owner approval. No tool execution by model."""
+import copy
+from collections import OrderedDict
+import hashlib
+import hmac
+import json
+import os
+import re
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+if __package__:
+    from .rio_gateway import APIError, REQUEST, checked_name, checked_id, context_size, bounded_context, bounded_history
+    from .lifecycle import RequestLedger
+    from .fast_path import match_fast_path, execute_fast_path
+else:
+    from rio_gateway import APIError, REQUEST, checked_name, checked_id, context_size, bounded_context, bounded_history
+    from lifecycle import RequestLedger
+    from fast_path import match_fast_path, execute_fast_path
+
+MAX_PROPOSALS=64
+MAX_PLANS=128
+READ_ONLY_ACTIONS=frozenset({
+    "hash",
+    "pc.list_text_files",
+    "android.usb_status",
+    "github.repos",
+    "github.repo_search",
+    "github.issues",
+    "github.issue_search",
+    "gmail.search",
+    "gmail.message_metadata",
+    "calendar.events",
+    "drive.files",
+})
+SYSTEM=("You are RiOS, a short-response assistant. Select at most one tool only when the "
+        "user explicitly requests that operation. Tools merely propose; all actions require separate "
+        "owner approval. Do not claim a task executed or access to private files or devices. "
+        "If required inputs are absent, ask a short question. Never invent file names, run commands, "
+        "request credentials, or use an unlisted operation.")
+
+def schema(properties):
+    return {"type":"object","properties":properties,"required":list(properties),"additionalProperties":False}
+NAME_SCHEMA={"type":"string","description":"An explicitly user-specified safe basename, max 40 ASCII characters"}
+STEPS_SCHEMA={"type":"integer","description":"Number of generated blocks, 1 to 20"}
+# Explicit non-destructive capabilities only; no arbitrary PC/phone inputs, no shell.
+CAPABILITIES={
+    "gateway_generate":("gateway","generate","Generate a test file",schema({"name":NAME_SCHEMA,"steps":STEPS_SCHEMA})),
+    "gateway_hash":("gateway","hash","Compute SHA-256 of an explicitly staged inbox file",schema({"name":NAME_SCHEMA})),
+    "gateway_image":("gateway","image","Import an explicitly staged PNG image",schema({"name":NAME_SCHEMA})),
+    "pc_list_text_files":("companion","pc.list_text_files","Propose listing the companion's operator-selected text directory",schema({})),
+    "pc_read_text":("companion","pc.read_text","Propose reading one named text file in that directory",schema({"name":NAME_SCHEMA})),
+    "windows_client_click":("companion","windows.client_click","Propose one click inside an explicitly configured visible foreground Windows window; user must explicitly supply x and y",schema({"x":{"type":"integer"},"y":{"type":"integer"}})),
+    "android_app_tap":("companion","android.app_tap","Propose one tap within the operator-configured foreground Android app; explicit x and y required",schema({"x":{"type":"integer"},"y":{"type":"integer"}})),
+    "android_usb_status":("companion","android.usb_status","Check the explicitly paired authorized USB Android device state only",schema({})),
+    "pc_capture_rios_frame":("companion","pc.capture_rios_frame","Propose capture of RiOS demo framebuffer only; not desktop screenshot",schema({})),
+}
+
+def tool_schemas():
+    return [{"type":"function","function":{"name":n,"description":v[2],"parameters":copy.deepcopy(v[3])}}
+            for n,v in CAPABILITIES.items()]
+
+def unique_dict(pairs):
+    out={}
+    for k,v in pairs:
+        if k in out: raise ValueError("duplicate JSON key")
+        out[k]=v
+    return out
+
+def parse_json_strict(text):
+    if not isinstance(text,str) or len(text)>2048:
+        raise APIError(502,"invalid_tool_plan")
+    try:
+        return json.loads(text,object_pairs_hook=unique_dict,
+                parse_constant=lambda _: (_ for _ in ()).throw(ValueError("invalid constant")))
+    except (ValueError,TypeError):
+        raise APIError(502,"invalid_tool_plan") from None
+
+def validate_call(name,args):
+    if not isinstance(name,str) or name not in CAPABILITIES or not isinstance(args,dict):
+        raise APIError(502,"invalid_tool_plan")
+    target,action,desc,spec=CAPABILITIES[name]
+    if set(args)!=set(spec["required"]):
+        raise APIError(502,"invalid_tool_plan")
+    if "name" in args:
+        try: checked_name(args["name"])
+        except APIError: raise APIError(502,"invalid_tool_plan") from None
+    if action in ("windows.client_click","android.app_tap") and any(type(args[k]) is not int or not 0<=args[k]<=32767 for k in ("x","y")):
+        raise APIError(502,"invalid_tool_plan")
+    if "steps" in args and (type(args["steps"]) is not int or not 1<=args["steps"]<=20):
+        raise APIError(502,"invalid_tool_plan")
+    if action=="image" and not args["name"].lower().endswith(".png"):
+        raise APIError(502,"invalid_tool_plan")
+    if action=="pc.read_text" and not args["name"].lower().endswith((".txt",".md",".json",".csv",".log")):
+        raise APIError(502,"invalid_tool_plan")
+    if target=="gateway":
+        n=args["name"]
+        scope={"generate":f"Gateway output: {n}; {args.get('steps',0)} blocks",
+               "hash":f"Gateway inbox: {n}; SHA-256",
+               "image":f"Gateway inbox: {n}; PNG import"}[action]
+    else:
+        scope={"windows.client_click":f"Configured visible foreground Windows window; click x={args.get('x',0)},y={args.get('y',0)}",
+               "android.app_tap":f"Configured foreground Android app; tap x={args.get('x',0)},y={args.get('y',0)}",
+               "android.usb_status":"Explicitly paired authorized Android USB device; status only",
+               "pc.list_text_files":"Companion operator-selected text directory; list basenames",
+               "pc.read_text":f"Companion operator-selected directory: {args.get('name','')}; read text",
+               "pc.capture_rios_frame":"Companion RiOS demo framebuffer; not desktop capture"}[action]
+    if len(action.encode())>39 or len(scope.encode())>95:
+        raise APIError(409,"proposal_display_limit")
+    return target,action,scope,dict(args)
+
+class DeepSeekPlanProvider:
+    """Reuse actual configured DS transport and shared per-process call budget."""
+    def __init__(self,provider):
+        self.provider=provider
+    @property
+    def endpoint(self):
+        return getattr(self.provider,"endpoint","") if callable(getattr(self.provider,"post",None)) else ""
+    def choose(self,messages):
+        if not self.endpoint: raise APIError(503,"provider_offline")
+        body=json.dumps({"model":self.provider.model,"messages":[{"role":"system","content":SYSTEM}]+messages,
+            "tools":tool_schemas(),"tool_choice":"auto","max_tokens":512,"stream":False,
+            "thinking":{"type":"disabled"}},ensure_ascii=False).encode()
+        try:
+            raw=self.provider.post("/chat/completions",body,"application/json",256*1024,"application/json")
+            result=json.loads(raw,object_pairs_hook=unique_dict)
+            choice=result["choices"][0]; message=choice["message"]
+            if choice.get("finish_reason") not in ("stop","tool_calls"):
+                raise APIError(502,"invalid_tool_plan")
+            calls=message.get("tool_calls") or []
+            if calls:
+                if choice.get("finish_reason")!="tool_calls" or not isinstance(calls,list) or len(calls)!=1:
+                    raise APIError(502,"invalid_tool_plan")
+                call=calls[0]
+                if call.get("type")!="function": raise APIError(502,"invalid_tool_plan")
+                function=call["function"]
+                return {"tool":function["name"],"args":parse_json_strict(function["arguments"])}
+            if choice.get("finish_reason")!="stop":
+                raise APIError(502,"invalid_tool_plan")
+            return {"text":message["content"]}
+        except (ValueError,KeyError,IndexError,TypeError,AttributeError):
+            raise APIError(502,"invalid_tool_plan") from None
+
+@dataclass(frozen=True)
+class Proposal:
+    id:int
+    session_epoch:int
+    target:str
+    action:str
+    scope:str
+    params_json:str
+    expires_at:int
+    expires_mono:float
+    digest:str
+
+    def public(self,state,now,task_id=None):
+        return {"id":self.id,"session_epoch":self.session_epoch,"target":self.target,"action":self.action,
+            "scope":self.scope,"params":json.loads(self.params_json),"expires_at":self.expires_at,
+            "expires_in_ms":max(0,int((self.expires_mono-now)*1000)),
+            "digest":self.digest,"state":state,**({"task_id":task_id} if task_id else {})}
+
+class Planner:
+    def __init__(self,gateway,provider=None,ttl_seconds=90,clock=time.monotonic,wall=time.time,companion=None):
+        self.gateway=gateway
+        self.provider=provider if provider is not None else DeepSeekPlanProvider(gateway.provider)
+        self.ttl=max(1,min(300,ttl_seconds))
+        self.clock=clock;self.wall=wall
+        self.lock=threading.RLock()
+        self.profiles={}
+        self.proposals={}
+        self.states={}
+        self.tasks={}
+        self.requests=RequestLedger(gateway.run,"planner-replay",MAX_PLANS,APIError)
+        self.histories=OrderedDict()
+        self.plan_ids={}
+        self.pi_runs=OrderedDict()
+        self.async_plans=OrderedDict()
+        self.busy=set()
+        self.next_id=1
+        self.companion=companion
+        self.companion_refs={}
+        self._trust_path=self.gateway.run/"trust-policy.json"
+        self.auto_approve_readonly=self._load_trust_policy()
+
+    def _load_trust_policy(self):
+        try:
+            if self._trust_path.is_symlink() or not self._trust_path.is_file():
+                return set()
+            data=json.loads(self._trust_path.read_text(encoding="utf-8"))
+            if isinstance(data,list):
+                return {a for a in data if isinstance(a,str) and a in READ_ONLY_ACTIONS}
+        except (OSError,ValueError):
+            pass
+        return set()
+
+    def _save_trust_policy(self,actions):
+        self.gateway.run.mkdir(parents=True,exist_ok=True)
+        fd,tmp_name=tempfile.mkstemp(dir=str(self.gateway.run),prefix=".trust-")
+        try:
+            try:os.chmod(tmp_name,0o600)
+            except OSError:pass
+            with os.fdopen(fd,"w",encoding="utf-8") as f:
+                json.dump(sorted(actions),f)
+            os.replace(tmp_name,self._trust_path)
+        except BaseException:
+            try:os.unlink(tmp_name)
+            except OSError:pass
+            raise
+
+    def trust_policy(self):
+        with self.lock:
+            return {"ok":True,"auto_approve_readonly":sorted(self.auto_approve_readonly),"allowed_readonly":sorted(READ_ONLY_ACTIONS)}
+
+    def set_trust_policy(self,data):
+        if type(data) is not dict or set(data)!={"actions","confirm"}:
+            raise APIError(400,"bad_fields")
+        if data["confirm"] is not True:
+            raise APIError(403,"confirmation_required")
+        actions=data["actions"]
+        if not isinstance(actions,list) or any(not isinstance(a,str) or a not in READ_ONLY_ACTIONS for a in actions):
+            raise APIError(400,"action_not_readonly")
+        with self.lock:
+            clean=set(actions)
+            self._save_trust_policy(clean)
+            self.auto_approve_readonly=clean
+            return {"ok":True,"auto_approve_readonly":sorted(self.auto_approve_readonly),"allowed_readonly":sorted(READ_ONLY_ACTIONS)}
+
+    def _validate_pi_call(self, action, target, messages):
+        """Pi is a planning engine, not authority. Adapt only explicit typed
+        reviews; every action still enters the existing exact digest gate."""
+        if not isinstance(action,str) or not isinstance(target,str):
+            raise APIError(502,"invalid_tool_plan")
+        if action=="build.project":
+            from gateway.build_profiles import normalize
+            return normalize(self.gateway,target,messages)
+        if action=="mcp.call":
+            from gateway.mcp_stdio import McpRegistry,McpError
+            try:
+                latest=next((m["content"] for m in reversed(messages) if m.get("role")=="user"),"")
+                scope,params=McpRegistry.from_environment().prepare(target,latest)
+                return "connector","mcp.call",scope,params
+            except McpError as e:raise APIError(e.status,e.code) from None
+        if action=="file.hash":
+            return validate_call("gateway_hash",{"name":target})
+        if action=="workspace.list":
+            # The Root alias is declared to the model; it denotes the selected
+            # owner's workspace, not the host root directory.
+            root_alias=target in ("workspace","root")
+            users=[m["content"] for m in messages if m.get("role")=="user"]
+            if not any(target in m or root_alias and any(s in m for s in ("工作区","根目录")) for m in users):
+                raise APIError(502,"unprovided_workspace")
+            connect=getattr(self.gateway,"connect_client",None)
+            if connect is not None:
+                if __package__:
+                    from .connect_v2 import validate_direct
+                else:
+                    from connect_v2 import validate_direct
+                if "workspace.list" not in connect.capabilities():
+                    raise APIError(503,"connect_capability_unavailable")
+                params={"path":"." if root_alias else target}
+                scope=validate_direct("workspace.list",params,connect.workspace(),connect.camera_package())
+                return "companion","workspace.list",scope,params
+            if not root_alias:
+                raise APIError(502,"invalid_tool_plan")
+            return validate_call("pc_list_text_files",{})
+        # Connector reads are also exact and separately owner-reviewed. No
+        # connector schema is automatically granted merely by installing Pi.
+        if not hasattr(self.gateway,"connector_registry"):
+            raise APIError(503,"connector_not_configured")
+        if __package__:
+            from .connectors.native import normalize_pi_proposal
+        else:
+            from connectors.native import normalize_pi_proposal
+        kind,scope,params=normalize_pi_proposal(self.gateway,action,target,messages)
+        return "connector",kind,scope,params
+
+    def _epoch(self,epoch):
+        if type(epoch) is not int or epoch!=self.gateway.epoch:
+            raise APIError(409,"session_mismatch")
+
+    def _request(self,rid,signature):
+        if not isinstance(rid,str) or not REQUEST.fullmatch(rid):
+            raise APIError(400,"bad_request_id")
+        prior=self.requests.lookup(rid,signature)
+        if prior is not None:
+            _,result=prior
+            if result is None: raise APIError(409,"request_in_progress")
+            if isinstance(result,APIError): raise APIError(result.status,result.code)
+            return copy.deepcopy(result)
+        self.requests[rid]=(signature,None)
+        return None
+
+    def _make_proposal_room(self):
+        # Only pending/submitting records can still trigger work. Preserve recent
+        # terminal status; old approvals cannot be resurrected (IDs never reused,
+        # request fingerprints remain in the session ledger).
+        if len(self.proposals)<MAX_PROPOSALS:return
+        for pid in list(self.proposals):
+            if self._current(pid)["state"] in ("pending","submitting"):continue
+            archive=self._current(pid);archive["expires_in_ms"]=0
+            folder=self.gateway.run/"planner-history"
+            folder.mkdir(mode=0o700,exist_ok=True)
+            path=folder/f"{pid}.json";part=path.with_suffix(".tmp")
+            try:
+                with part.open("w",encoding="utf-8") as f:json.dump(archive,f,ensure_ascii=False)
+                part.replace(path)
+            except OSError:raise APIError(503,"proposal_archive_failed") from None
+            self.proposals.pop(pid);self.states.pop(pid);self.tasks.pop(pid,None)
+            self.companion_refs.pop(pid,None);self.plan_ids.pop(pid,None)
+            if len(self.proposals)<MAX_PROPOSALS:return
+        raise APIError(429,"proposal_limit")
+
+    def cancel(self,data):
+        if not isinstance(data,dict) or set(data)!={"request_id","session_epoch"}:
+            raise APIError(400,"bad_fields")
+        self._epoch(data["session_epoch"])
+        rid=data["request_id"]
+        if not isinstance(rid,str) or not REQUEST.fullmatch(rid) or re.fullmatch(r"personal-[a-f0-9]{48}",rid):raise APIError(400,"bad_request_id")
+        changed=False
+        with self.lock:
+            if self.requests.cancelled(rid):return {"ok":True,"status":"cancelled"}
+            running_pi=self.pi_runs.get(rid)
+            if running_pi and running_pi["state"] in ("awaiting_approval","running"):
+                running_pi["state"]="cancelled"
+                self.requests.cancel(rid)
+                for pid in running_pi["proposal_ids"]:
+                    if pid in self.proposals and self._current(pid)["state"]=="pending":
+                        self.states[pid]="cancelled";changed=True
+                # Existing approved actions are intentionally not replayed or
+                # implicitly undone by cancelling their orchestration.
+            else:
+                running_pi=None
+            for pid,source in (() if running_pi else self.plan_ids.items()):
+                if source==rid:
+                    if self._current(pid)["state"]=="pending":
+                        self.states[pid]="cancelled";changed=True
+                        break
+                    return {"ok":True,"status":"completed"}
+            else:
+                prior=None if running_pi else self.requests.peek(rid)
+                if prior is not None:
+                    # Never cancel unrelated decision requests or undo execution.
+                    if not prior[0].startswith('["plan",'):return {"ok":True,"status":"completed"}
+                    if prior[1] is not None:return {"ok":True,"status":"completed"}
+                elif not running_pi and self.requests.known(rid):
+                    return {"ok":True,"status":"completed"}
+            self.requests.cancel(rid)
+        if changed:self._notify()
+        cancel_provider=getattr(self.provider,"cancel_request",None)
+        if callable(cancel_provider):
+            # No lock held while contacting the owner-local sidecar. The
+            # irrevocable request ledger has already fenced every late result.
+            cancel_provider(rid)
+        return {"ok":True,"status":"cancelled"}
+
+    def _current(self,pid):
+        p=self.proposals.get(pid)
+        if not p:
+            try:
+                with (self.gateway.run/"planner-history"/f"{pid}.json").open(encoding="utf-8") as f:
+                    return json.load(f)
+            except FileNotFoundError:raise APIError(404,"proposal_not_found") from None
+            except (OSError,ValueError):raise APIError(503,"proposal_archive_failed") from None
+        if self.states[pid]=="pending" and self.clock()>=p.expires_mono:
+            self.states[pid]="expired"
+            run=self.pi_runs.get(self.plan_ids.get(pid))
+            if run and run["state"]=="awaiting_approval":run["state"]="expired"
+        view=p.public(self.states[pid],self.clock(),self.tasks.get(pid))
+        run=self.pi_runs.get(self.plan_ids.get(pid))
+        if run and pid in run["proposal_ids"]:
+            view["agent_step"]=run["proposal_ids"].index(pid)+1
+        if pid in self.companion_refs:
+            ref=self.companion_refs[pid]
+            view["companion_ref"]={"id":ref.id,"digest":ref.digest,"session":ref.session}
+        return view
+
+    def _notify(self):
+        # Called only WITHOUT planner lock, avoiding inversion with Gateway.snapshot.
+        with self.gateway.cv:
+            self.gateway.bump()
+
+    def snapshot(self):
+        with self.lock:
+            pending=[]
+            for pid in reversed(list(self.proposals)):
+                item=self._current(pid)
+                if item["state"]=="pending": pending.append(item)
+                if len(pending)>=1: break
+            return pending
+
+    def get(self,proposal_id,epoch):
+        self._epoch(epoch)
+        checked_id(proposal_id)
+        with self.lock:
+            return {"ok":True,"proposal":self._current(proposal_id)}
+
+    def companion_jobs(self):
+        with self.lock:
+            return [(pid,ref) for pid,ref in self.companion_refs.items()]
+
+    def plan(self,data):
+        if set(data)-{"request_id","session_epoch","message","conversation_id"}:
+            raise APIError(400,"bad_fields")
+        self._epoch(data.get("session_epoch"))
+        message=data.get("message"); cid=data.get("conversation_id","default"); rid=data.get("request_id")
+        if not isinstance(message,str) or not 1<=len(message)<=4096 or not isinstance(cid,str) or not REQUEST.fullmatch(cid):
+            raise APIError(400,"bad_message")
+        if re.fullmatch(r"personal-[a-f0-9]{48}",cid) or isinstance(rid,str) and re.fullmatch(r"personal-[a-f0-9]{48}",rid):
+            raise APIError(400,"reserved_personal_scope")
+        signature=json.dumps(["plan",data],sort_keys=True)
+        fast_intent=match_fast_path(message)
+        if fast_intent is not None:
+            with self.lock:
+                replay=self._request(rid,signature)
+                if replay is not None:return replay
+            fast=execute_fast_path(self.gateway,fast_intent,wall=self.wall)
+            reply={"ok":True,"text":fast["text"],"proposal":None,"fast_path":fast["intent"],"engine":"local"}
+            with self.lock:
+                self.requests[rid]=(signature,copy.deepcopy(reply))
+            return reply
+        with self.lock:
+            profile=self.profiles.get(cid,{}).copy()
+        provider=profile.get("provider",self.provider)
+        if not provider.endpoint:
+            raise APIError(503,"provider_offline")
+        with self.lock:
+            replay=self._request(rid,signature)
+            if replay is not None:
+                if replay.get("proposal"):
+                    replay["proposal"]=self._current(replay["proposal"]["id"])
+                return replay
+            if any(self._current(pid)["state"]=="pending" for pid in self.proposals):
+                self.requests.pop(rid,None)
+                raise APIError(409,"approval_pending")
+            if cid in self.busy or self.busy:
+                self.requests.pop(rid,None)
+                raise APIError(409,"conversation_busy")
+            self.busy.add(cid)
+            if cid not in self.histories and len(self.histories)>=16:self.histories.popitem(last=False)
+            self.histories.setdefault(cid,[])
+            self.histories.move_to_end(cid)
+            messages=bounded_context(self.histories[cid],{"role":"user","content":message})
+        create=False
+        try:
+            prepared=copy.deepcopy(messages)
+            if profile.get("style"):
+                prepared[-1]["content"] += "\n\n[Response preferences] "+profile["style"]
+            choose_scoped=getattr(provider,"choose_scoped",None)
+            if callable(choose_scoped):
+                def cancelled():
+                    with self.lock:return self.requests.cancelled(rid)
+                decision=choose_scoped(prepared,cid=cid,rid=rid,epoch=self.gateway.epoch,cancelled=cancelled)
+            else:
+                try:
+                    decision=provider.choose(prepared)
+                except Exception:
+                    if "provider" not in profile:raise
+                    raise APIError(502,"inference_failed") from None
+            if not isinstance(decision,dict):
+                raise APIError(502,"invalid_tool_plan")
+            if set(decision)=={"tool","args"} or callable(choose_scoped) and set(decision)=={"pi_action","pi_target"}:
+                if set(decision)=={"pi_action","pi_target"}:
+                    target,action,scope,params=self._validate_pi_call(decision["pi_action"],decision["pi_target"],messages)
+                else:
+                    target,action,scope,params=validate_call(decision["tool"],decision["args"])
+                if action in ("windows.client_click","android.app_tap"):
+                    explicit=any(re.search(r"\bx\s*=\s*"+str(params["x"])+r"\b",m["content"],re.I) and re.search(r"\by\s*=\s*"+str(params["y"])+r"\b",m["content"],re.I) for m in messages if m["role"]=="user")
+                    if not explicit:raise APIError(502,"unprovided_coordinates")
+                if "name" in params and not any(params["name"] in m["content"] for m in messages if m["role"]=="user"):
+                    raise APIError(502,"unprovided_filename")
+                with self.lock:
+                    if self.requests.cancelled(rid):raise APIError(409,"plan_cancelled")
+                    self._make_proposal_room()
+                    pid=self.next_id;checked_id(pid);self.next_id+=1
+                    ttl=self.ttl
+                    ttl_provider=getattr(self.provider,"ttl",None)
+                    if callable(choose_scoped) and callable(ttl_provider):
+                        remaining=ttl_provider(rid)
+                        if remaining is not None:
+                            if remaining<=0:raise APIError(409,"pi_approval_expired")
+                            ttl=min(ttl,remaining)
+                    expiration=int(self.wall()+ttl)
+                    pm=json.dumps(params,sort_keys=True,separators=(",",":"),ensure_ascii=True)
+                    exact={"id":pid,"session_epoch":self.gateway.epoch,"target":target,"action":action,
+                           "scope":scope,"params":params,"expires_at":expiration}
+                    digest=hashlib.sha256(json.dumps(exact,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+                    p=Proposal(pid,self.gateway.epoch,target,action,scope,pm,expiration,self.clock()+ttl,digest)
+                    self.proposals[pid]=p;self.states[pid]="pending";self.plan_ids[pid]=rid
+                    reply={"ok":True,"text":"Owner approval required.","proposal":self._current(pid)}
+                    create=True
+            elif set(decision)=={"text"} and isinstance(decision["text"],str) and 1<=len(decision["text"])<=8192:
+                reply={"ok":True,"text":decision["text"],"proposal":None}
+            else:
+                raise APIError(502,"invalid_tool_plan")
+            if "provider" in profile:
+                reply.update(model_provider="compatible",engine="compatible")
+            if callable(choose_scoped):
+                model_provider=getattr(self.provider,"model_provider","deepseek")
+                if model_provider not in ("deepseek","openai-codex","fixture"):
+                    raise APIError(502,"invalid_model_provider")
+                reply.update(model_provider=model_provider,engine="pi")
+            with self.lock:
+                if self.requests.cancelled(rid):raise APIError(409,"plan_cancelled")
+                assistant=reply["text"] if not create else "Proposed "+scope+". Awaiting owner approval; not executed."
+                self.histories[cid]=bounded_history(messages+[{"role":"assistant","content":assistant}])
+                self.requests[rid]=(signature,copy.deepcopy(reply))
+                if create and callable(getattr(self.provider,"settle_verified",None)):
+                    if len(self.pi_runs)>=MAX_PROPOSALS:
+                        for old in list(self.pi_runs):
+                            if self.pi_runs[old]["state"] not in ("awaiting_approval","running"):
+                                del self.pi_runs[old];break
+                    self.pi_runs[rid]={"message":message,"state":"awaiting_approval","proposal_ids":[pid],"task_ids":[],"outcomes":[],"text":""}
+                auto=create and action in READ_ONLY_ACTIONS and action in self.auto_approve_readonly
+            if auto:
+                decided=self.decide(pid,{"request_id":f"auto-{rid}","session_epoch":self.gateway.epoch,"digest":digest,"decision":"approve"})
+                reply={**reply,"text":f"Auto-approved read-only: {scope}","proposal":decided["proposal"],"auto_approved":True}
+                with self.lock:
+                    self.requests[rid]=(signature,copy.deepcopy(reply))
+                try:
+                    self.gateway.watch.notifications.push({"id":f"auto-{pid}","app":"RiOS Agent","title":f"Auto-approved: {action}","body":""})
+                except Exception:
+                    pass
+            return reply
+        except (APIError,OSError,ValueError,TypeError,KeyError,ImportError) as e:
+            error=e if isinstance(e,APIError) else APIError(502,"invalid_tool_plan")
+            # If validation or cancellation failed, don't leave an orphaned Pi
+            # review that could later be mistaken for a live gateway proposal.
+            cancel_provider=getattr(self.provider,"cancel_request",None)
+            if callable(cancel_provider):cancel_provider(rid)
+            with self.lock: self.requests[rid]=(signature,error)
+            raise error
+        finally:
+            with self.lock: self.busy.discard(cid)
+            if create: self._notify()
+
+    def plan_async(self,data):
+        if set(data)-{"request_id","session_epoch","message","conversation_id"}:
+            raise APIError(400,"bad_fields")
+        self._epoch(data.get("session_epoch"))
+        message=data.get("message"); cid=data.get("conversation_id","default"); rid=data.get("request_id")
+        if not isinstance(message,str) or not 1<=len(message)<=4096 or not isinstance(cid,str) or not REQUEST.fullmatch(cid) or not isinstance(rid,str) or not REQUEST.fullmatch(rid):
+            raise APIError(400,"bad_message")
+        if re.fullmatch(r"personal-[a-f0-9]{48}",cid) or re.fullmatch(r"personal-[a-f0-9]{48}",rid):
+            raise APIError(400,"reserved_personal_scope")
+        if match_fast_path(message) is not None:
+            res=self.plan(data)
+            sig=json.dumps(["plan_async",data],sort_keys=True)
+            with self.lock:
+                self.async_plans[rid]={"signature":sig,"request_id":rid,"status":"completed","result":copy.deepcopy(res),"error":None}
+            return {"ok":True,"request_id":rid,"status":"completed","result":res,"error":None}
+        with self.lock:
+            profile=self.profiles.get(cid,{}).copy()
+        provider=profile.get("provider",self.provider)
+        if not provider.endpoint:
+            raise APIError(503,"provider_offline")
+        signature=json.dumps(["plan_async",data],sort_keys=True)
+        with self.lock:
+            existing=self.async_plans.get(rid)
+            if existing is not None:
+                if existing["signature"]!=signature:
+                    raise APIError(409,"request_conflict")
+                return {"ok":True,"request_id":rid,"status":existing["status"],"result":copy.deepcopy(existing["result"]),"error":existing["error"]}
+            if len(self.async_plans)>=MAX_PLANS:
+                for old in list(self.async_plans):
+                    if self.async_plans[old]["status"]!="accepted":
+                        del self.async_plans[old];break
+            entry={"signature":signature,"request_id":rid,"status":"accepted","result":None,"error":None}
+            self.async_plans[rid]=entry
+        def worker():
+            try:
+                res=self.plan(data)
+                with self.lock:
+                    entry["status"]="completed"
+                    entry["result"]=copy.deepcopy(res)
+                try:
+                    title=(res.get("text") or "Agent reply ready")[:79]
+                    self.gateway.watch.notifications.push({"id":f"plan-{rid[:24]}","app":"RiOS Agent","title":title,"body":""})
+                except Exception:
+                    pass
+            except Exception as exc:
+                code=exc.code if isinstance(exc,APIError) else "plan_failed"
+                with self.lock:
+                    entry["status"]="failed"
+                    entry["error"]=code
+                try:
+                    self.gateway.watch.notifications.push({"id":f"plan-{rid[:24]}","app":"RiOS Agent","title":f"Agent failed: {code}"[:79],"body":""})
+                except Exception:
+                    pass
+            self._notify()
+        threading.Thread(target=worker,daemon=True,name=f"rio-plan-{rid[:16]}").start()
+        return {"ok":True,"request_id":rid,"status":"accepted","text":"Dispatched; result will arrive shortly.","result":None,"error":None}
+
+    def plan_async_status(self,rid,epoch):
+        self._epoch(epoch)
+        if not isinstance(rid,str) or not REQUEST.fullmatch(rid):raise APIError(400,"bad_request_id")
+        with self.lock:
+            entry=self.async_plans.get(rid)
+            if not entry:raise APIError(404,"async_plan_not_found")
+            return {"ok":True,"request_id":rid,"status":entry["status"],"result":copy.deepcopy(entry["result"]),"error":entry["error"]}
+
+    def pi_run_status(self,rid,epoch):
+        self._epoch(epoch)
+        if not isinstance(rid,str) or not REQUEST.fullmatch(rid):raise APIError(400,"bad_request_id")
+        with self.lock:
+            run=self.pi_runs.get(rid)
+            if not run:raise APIError(404,"pi_run_not_found")
+            return {"ok":True,"run":{k:copy.deepcopy(v) for k,v in run.items() if k!="message"}}
+
+    def _pi_next(self,rid,gate):
+        with self.lock:
+            run=self.pi_runs.get(rid)
+            if not run or self.requests.cancelled(rid) or run["state"]!="running":raise APIError(409,"plan_cancelled")
+            if any(self._current(pid)["state"] in ("pending","submitting") for pid in self.proposals):
+                raise APIError(409,"approval_pending")
+            # Never use model text or previous conversations to expand scope.
+            messages=[{"role":"user","content":run["message"]}]
+            target,action,scope,params=self._validate_pi_call(gate["action"],gate["target"],messages)
+            if "name" in params and not re.search(r"(?<![A-Za-z0-9_.-])"+re.escape(params["name"])+r"(?![A-Za-z0-9_.-])",run["message"]):raise APIError(502,"unprovided_filename")
+            self._make_proposal_room()
+            pid=self.next_id;checked_id(pid);self.next_id+=1
+            ttl=min(self.ttl,max(0,int((gate["expires"]-self.wall()*1000)/1000)))
+            if ttl<=0:raise APIError(409,"pi_approval_expired")
+            expiry=int(self.wall()+ttl)
+            exact={"id":pid,"session_epoch":self.gateway.epoch,"target":target,"action":action,
+                   "scope":scope,"params":params,"expires_at":expiry}
+            digest=hashlib.sha256(json.dumps(exact,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+            p=Proposal(pid,self.gateway.epoch,target,action,scope,json.dumps(params,sort_keys=True,separators=(",",":")),expiry,self.clock()+ttl,digest)
+            self.proposals[pid]=p;self.states[pid]="pending";self.plan_ids[pid]=rid
+            run["proposal_ids"].append(pid);run["state"]="awaiting_approval"
+            auto=action in READ_ONLY_ACTIONS and action in self.auto_approve_readonly
+        self._notify()
+        if auto:
+            def auto_step2():
+                try:
+                    self.decide(pid,{"request_id":f"auto-{rid}-s2-{pid}","session_epoch":self.gateway.epoch,"digest":digest,"decision":"approve"})
+                    try:
+                        self.gateway.watch.notifications.push({"id":f"auto-{pid}","app":"RiOS Agent","title":f"Auto-approved: {action}","body":""})
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+            threading.Thread(target=auto_step2,daemon=True,name=f"rio-auto-s2-{pid}").start()
+
+    def _pi_outcome(self,tid):
+        if tid is None:return {"state":"unconfirmed","artifact_verified":False}
+        # Task workers already signal the gateway condition on every state
+        # transition. Wait for a terminal state (bounded) rather than adding a
+        # fixed polling delay to a fast local task.
+        with self.gateway.cv:
+            def ready():
+                row=self.gateway.tasks.get(tid)
+                return row is None or row["state"] not in ("queued","running","paused")
+            self.gateway.cv.wait_for(ready,timeout=.18)
+        t=self.gateway.task_record(tid)
+        if t is None:return {"state":"unconfirmed","artifact_verified":False}
+        state=t["state"]
+        if state in ("queued","running","paused"):return None
+        if state=="completed":
+            try:
+                # Re-read and validate the artifact using the existing scoped
+                # attachment API; no bytes, hash, name or private data enter Pi.
+                self.gateway.attachment(tid,tid)
+                return {"state":"completed","artifact_verified":True}
+            except (APIError,OSError):
+                return {"state":"unconfirmed","artifact_verified":False}
+        return {"state":state if state in ("failed","cancelled") else "unconfirmed","artifact_verified":False}
+
+    def _pi_observed(self,rid,pid,tid,result):
+        with self.lock:
+            run=self.pi_runs.get(rid)
+            if run and run["state"]!="cancelled":
+                run["outcomes"].append({"proposal_id":pid,"task_id":tid,**copy.deepcopy(result)})
+        self._notify()
+
+    def _pi_ended(self,rid,state,text):
+        with self.lock:
+            run=self.pi_runs.get(rid)
+            if not run or run["state"]=="cancelled":return
+            run["state"]=state;run["text"]=text
+        self._notify()
+
+    def decide(self,proposal_id,data):
+        self._epoch(data.get("session_epoch"))
+        checked_id(proposal_id)
+        if set(data)!={"request_id","session_epoch","digest","decision"}:
+            raise APIError(400,"bad_fields")
+        rid=data.get("request_id"); digest=data.get("digest"); decision=data.get("decision")
+        if not isinstance(digest,str) or not re.fullmatch("[0-9a-f]{64}",digest) or decision not in ("approve","reject","cancel"):
+            raise APIError(400,"bad_decision")
+        signature=json.dumps(["decision",proposal_id,data],sort_keys=True)
+        execute=False
+        handoff=False
+        execute_connector=False
+        source_rid=None
+        accepted=False
+        with self.lock:
+            p=self.proposals.get(proposal_id)
+            if not p: raise APIError(404,"proposal_not_found")
+            if not hmac.compare_digest(digest,p.digest): raise APIError(409,"digest_mismatch")
+            replay=self._request(rid,signature)
+            if replay is not None: return {"ok":True,"proposal":self._current(proposal_id)}
+            state=self._current(proposal_id)["state"]
+            if state!="pending":
+                self.requests.pop(rid,None)
+                raise APIError(409,"proposal_not_pending")
+            source_rid=self.plan_ids.get(proposal_id)
+            if decision in ("reject","cancel"):
+                self.states[proposal_id]="rejected" if decision=="reject" else "cancelled"
+            elif p.target=="connector":
+                if p.action!="mcp.call" and not hasattr(self.gateway,"connector_registry"):
+                    self.requests.pop(rid,None)
+                    raise APIError(503,"connector_not_configured")
+                self.states[proposal_id]="submitting"
+                execute_connector=True
+            elif p.target=="companion":
+                if self.companion is None:
+                    self.requests.pop(rid,None)
+                    raise APIError(503,"companion_offline")
+                self.states[proposal_id]="submitting"
+                handoff=True
+            else:
+                self.states[proposal_id]="submitting"
+                execute=True
+        try:
+            if handoff:
+                # Exactly one proposal submission, no remote approval/execution. The paired
+                # companion separately verifies exact target/ref and requires local operator.
+                kind,params=p.action,json.loads(p.params_json)
+                if kind=="build.project":
+                    from gateway.build_profiles import approved_handoff
+                    kind,params=approved_handoff(self.gateway,p)
+                try:
+                    ref,peer=self.companion.propose(kind,params)
+                except Exception:
+                    raise APIError(502,"companion_proposal_failed") from None
+                with self.lock:
+                    self.companion_refs[proposal_id]=ref
+                register=getattr(self.gateway,"register_companion",None)
+                if not callable(register):
+                    raise APIError(503,"companion_registration_offline")
+                try:
+                    summary="Build "+json.loads(p.params_json)["profile"] if p.action=="build.project" else p.action
+                    tid=checked_id(register(ref,summary,self.companion))
+                except Exception:
+                    # Peer proposal exists; do not retry or claim remote cancellation.
+                    raise APIError(502,"companion_registration_unconfirmed") from None
+                with self.lock:
+                    self.tasks[proposal_id]=tid
+                    self.states[proposal_id]="awaiting_operator"
+            if execute_connector:
+                if __package__:
+                    from .connectors.native import submit_approved_connector
+                else:
+                    from connectors.native import submit_approved_connector
+                tid=checked_id(submit_approved_connector(self.gateway,p))
+                with self.lock:
+                    self.tasks[proposal_id]=tid
+                    self.states[proposal_id]="submitted"
+            if execute:
+                params=json.loads(p.params_json)
+                payload={"request_id":"plan-"+str(p.session_epoch)+"-"+str(p.id)+"-"+p.digest[:24],
+                         "kind":p.action,"name":params["name"]}
+                if p.action=="generate": payload["steps"]=params["steps"]
+                response=self.gateway.submit(payload)
+                tid=checked_id(response["task_id"])
+                with self.lock:
+                    self.tasks[proposal_id]=tid
+                    self.states[proposal_id]="submitted"
+            with self.lock:
+                reply={"ok":True,"proposal":self._current(proposal_id)}
+                self.requests[rid]=(signature,copy.deepcopy(reply))
+                accepted=decision=="approve"
+                return reply
+        except (APIError,OSError,KeyError,ValueError,TypeError,ImportError) as e:
+            err=e if isinstance(e,APIError) else APIError(502,"submit_failed")
+            with self.lock:
+                self.states[proposal_id]="failed"
+                self.requests[rid]=(signature,err)
+            raise err
+        finally:
+            self._notify()
+            settled=getattr(self.provider,"settle_verified",None)
+            finish_provider=getattr(self.provider,"finish_request",None)
+            if source_rid and callable(settled):
+                with self.lock:
+                    run=self.pi_runs.get(source_rid)
+                    tid=self.tasks.get(proposal_id)
+                    live=run and run["state"]!="cancelled"
+                    if live:
+                        run["state"]="running"
+                        if tid is not None:run["task_ids"].append(tid)
+                if live:
+                    declined_state=("rejected" if decision=="reject" else "cancelled" if decision=="cancel" else "failed")
+                    settled(source_rid,allow=accepted,declined_state=declined_state,outcome=lambda:self._pi_outcome(tid),
+                            next_review=lambda gate:self._pi_next(source_rid,gate),
+                            observed=lambda result:self._pi_observed(source_rid,proposal_id,tid,result),
+                            ended=lambda state,text:self._pi_ended(source_rid,state,text))
+            elif source_rid and callable(finish_provider):
+                finish_provider(source_rid,allow=accepted)

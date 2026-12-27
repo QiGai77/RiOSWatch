@@ -1,0 +1,431 @@
+{
+  "schema": 1,
+  "board_id": "rios-r33-main-r29-ppg-r33-crown-g02-gnss",
+  "release": "REVIEW-HOLD",
+  "flashable": false,
+  "boards": {
+    "mainboard": {
+      "revision": "R33",
+      "source_stem": "RiOS-Watch-R01",
+      "diameter_mm": 46,
+      "layers": 4
+    },
+    "ppg": {
+      "revision": "R29",
+      "source_stem": "RiOS-PPG",
+      "layers": 4
+    },
+    "crown": {
+      "revision": "R33",
+      "source_stem": "RiOS-Crown-R01",
+      "layers": 2
+    },
+    "gnss": {
+      "revision": "G02",
+      "source_stem": "RiOS-GNSS",
+      "width_mm": 20,
+      "height_mm": 16,
+      "layers": 4,
+      "thickness_mm": 0.8
+    }
+  },
+  "wakeup": {
+    "implementation": "Candidate paired harness; GPIO4 EXT1 deep; opt-in qualified GPIO4/39/40 light; no physical qualification",
+    "gpio_map": {
+      "crown_a": 38,
+      "crown_b": 5,
+      "crown_push": 4,
+      "plus": 39,
+      "minus": 40,
+      "imu_int": 18,
+      "touch_int": 1
+    },
+    "rtc_ext1_candidates": [
+      4
+    ],
+    "light_digital_candidates": [
+      4,
+      39,
+      40
+    ],
+    "not_rtc_wake": [
+      38,
+      39,
+      40
+    ],
+    "isolated": [
+      1,
+      2
+    ],
+    "rotary_static_phase_excluded": [
+      5,
+      38
+    ],
+    "qualified_wake_sources": []
+  },
+  "gates": [
+    "Panel FPC orientation, verified rail voltage and sequence, initialization and DNP isolation",
+    "Battery protection/NTC pinout and charge thermal qualification",
+    "Mechanical assembly including crown, antenna, PPG optical isolation and cables",
+    "G02 C3 must remain DNP, RF_IN and RF_ANT intentionally separated until exact capacitor/antenna qualification",
+    "Display/touch/audio/GNSS/PPG real BSP qualification",
+    "Board-specific boot, power, wake and flash verification"
+  ],
+  "git_blobs": {
+    "hardware/bom/crown.csv": "429d95fc48bb8963fffeeddf0e87d668b001a160",
+    "hardware/bom/external.csv": "acb01106f0d6380b1c8b84e07dad429d5ac124a1",
+    "hardware/bom/gnss.csv": "a6ee7aad5ae3f064110cfc388689c2e132ea34bb",
+    "hardware/bom/mainboard.csv": "425f6fe433391b9c8aabef34f1283827e2d1dd62",
+    "hardware/bom/ppg.csv": "6565e81e276a3b2cd51f931121a8bb00570468fb",
+    "hardware/gerber/Crown-R33-Gerber-REVIEW-HOLD.zip": "378f95b41eceab16527ed758ac937d0afdaf8193",
+    "hardware/gerber/GNSS-G02-Gerber-REVIEW-HOLD.zip": "aa8cafef31098f92da503d360a8b01b5a054846c",
+    "hardware/gerber/Mainboard-R33-Gerber-REVIEW-HOLD.zip": "9546ae7cc67d7ef9bb67d0b04636f78295e68a61",
+    "hardware/gerber/PPG-R29-Gerber-REVIEW-HOLD.zip": "f8f880a592386838dfb2e18ba4bd9f39ad4caebf",
+    "hardware/kicad/crown/Crown.kicad_sym": "72ace768fa23e893d842995a375d1fbbb084a674",
+    "hardware/kicad/crown/Crown.pretty/Crown_WirePads_4P_B.kicad_mod": "18e1002642dd2305aa6be058a27bedf1055c2fdc",
+    "hardware/kicad/crown/Crown.pretty/GT-EVC047BA-L1.kicad_mod": "43aab59c6f8e51f0fc86be92aef04668bab1c1ca",
+    "hardware/kicad/crown/RiOS-Crown-R01.kicad_dru": "5b4d8ef1e38b109d0d6da788f316364b150d1c65",
+    "hardware/kicad/crown/RiOS-Crown-R01.kicad_pcb": "4e85b72d86289fbd70a9f35d0010ded630da8988",
+    "hardware/kicad/crown/RiOS-Crown-R01.kicad_pro": "04517a6baa706473532d3258715cf909c3aee6db",
+    "hardware/kicad/crown/RiOS-Crown-R01.kicad_sch": "1214825e19e35f7f88f5449b0de9c8aab979df9a",
+    "hardware/kicad/crown/fp-lib-table": "126e33c84208c35b9716ef41ae24e2279db9f270",
+    "hardware/kicad/crown/sym-lib-table": "2767689bd627b9b79bd9cafc0aad44726ae48490",
+    "hardware/kicad/gnss/GNSS.kicad_sym": "3e914f0ff42e1e6d05575ac94a41c32f552a7ab1",
+    "hardware/kicad/gnss/GNSS.pretty/E108-GN03_HandSolder.kicad_mod": "87a7863409115b618f58ba9bb72adee466ad6288",
+    "hardware/kicad/gnss/GNSS.pretty/J6_WireLands.kicad_mod": "55ec8c1549a3cd576f7dafcb7a75e5c01df9fa53",
+    "hardware/kicad/gnss/RiOS-GNSS.kicad_pcb": "a2ea92952ed679507ea6d835e76f5f33b04885b8",
+    "hardware/kicad/gnss/RiOS-GNSS.kicad_pro": "8a865140b3ea2cf6be08b545ef892d4567fa01d1",
+    "hardware/kicad/gnss/RiOS-GNSS.kicad_sch": "8774130d164a14c6d7bebcd7c6bf2519003f6378",
+    "hardware/kicad/gnss/fp-lib-table": "09ad1349ec273fcf169367aa2f87f7f23320374c",
+    "hardware/kicad/gnss/sym-lib-table": "af234201de5ad1869f19b6801c9ae70cc6a46dbc",
+    "hardware/kicad/mainboard/RiOS-Watch-R01.kicad_dru": "5b4d8ef1e38b109d0d6da788f316364b150d1c65",
+    "hardware/kicad/mainboard/RiOS-Watch-R01.kicad_pcb": "f9bace7705fd8df916ecc78700b83c5b0ab16216",
+    "hardware/kicad/mainboard/RiOS-Watch-R01.kicad_pro": "f9b2593e89c9cff2acd5445456defa3a1e0bb97a",
+    "hardware/kicad/mainboard/RiOS-Watch-R01.kicad_sch": "c34a97756298ab89215f8405ff45cff7f309b9ae",
+    "hardware/kicad/mainboard/RiOS.kicad_sym": "e7547d141e4784e48c32aea1c1ddd690b9c65a53",
+    "hardware/kicad/mainboard/RiOS.pretty/HRO_TYPE-C-31-M-12_Round.kicad_mod": "4e114db64e9412db58388ef67de3ab2e165d07cc",
+    "hardware/kicad/mainboard/RiOS.pretty/JST_ACH_BM03B-ACHSS-GAN-ETF_1x03-1MP_P1.20mm_Vertical.kicad_mod": "1cfa1f08964984a9f80269be7ec7f0900ca38932",
+    "hardware/kicad/mainboard/RiOS.pretty/JST_SH_SM02B-SRSS-TB_1x02-MechTabs_P1.00mm_Horizontal.kicad_mod": "e9c6f399433ae635d946ada0802cb66b2c1a884d",
+    "hardware/kicad/mainboard/RiOS.pretty/JST_SH_SM04B-SRSS-TB_1x04-MechTabs_P1.00mm_Horizontal.kicad_mod": "cdbdbf4b33924215f5b2ccad27954c04c17dd34c",
+    "hardware/kicad/mainboard/RiOS.pretty/JST_SH_SM04B_Crown_MechTabs.kicad_mod": "440a0fc0b441423058304b07a06eae49b6308d15",
+    "hardware/kicad/mainboard/RiOS.pretty/OCN_OK-23GF024-04_CONDITIONAL.kicad_mod": "427d444480dbb8ce09954f6619eb666e7debf8fc",
+    "hardware/kicad/mainboard/RiOS.pretty/Panel_TestPads_2x1.kicad_mod": "b37e13f68584efa87b7b2020257fd835801d6ac5",
+    "hardware/kicad/mainboard/RiOS.pretty/SKRTLBE010_SidePush.kicad_mod": "2dd9a0107d1089e8b413f0943d64b3a3120afc83",
+    "hardware/kicad/mainboard/RiOS.pretty/TDK_T5848_8_3.5x2.65mm.kicad_mod": "3d714e964d83a5b6d38eb47aef743c7148c0a556",
+    "hardware/kicad/mainboard/RiOS.pretty/TPS63070_RNM0015A.kicad_mod": "77f9566c8ecb371aeba75fb1f52dcf9c84ea3149",
+    "hardware/kicad/mainboard/fp-lib-table": "63bbdd0c87f0c6043ac8134ee618115e43ba9386",
+    "hardware/kicad/mainboard/sym-lib-table": "d78f20f3bfea657f3efb82adf276677f422d515a",
+    "hardware/kicad/ppg/PPG.kicad_sym": "19e4dff53c472efb4b074587b157b68fb1bdb23c",
+    "hardware/kicad/ppg/PPG.pretty/MAXM86161_F142A4_90-100106.kicad_mod": "74c0bd024416ea4420a0ef5dbc8dd44d166653d5",
+    "hardware/kicad/ppg/PPG.pretty/WirePads_1x04_P1.5mm.kicad_mod": "86761133f4857df092ccf8ff23e85a694baa2934",
+    "hardware/kicad/ppg/RiOS-PPG.kicad_dru": "dab0b15f533562beb860ec5d1d4b86be3de7cf20",
+    "hardware/kicad/ppg/RiOS-PPG.kicad_pcb": "fe5889fa5103144ae9d680fc3ed87d3e3181d8a9",
+    "hardware/kicad/ppg/RiOS-PPG.kicad_pro": "7adfa5425d7892cc18079d928d7f2e94997bb571",
+    "hardware/kicad/ppg/RiOS-PPG.kicad_sch": "9bc9b1b349adf6cda8bf975ad2e1da919c0f2dfa",
+    "hardware/kicad/ppg/fp-lib-table": "3695227c0b4a516f4ce3a16875905d2abe79f31b",
+    "hardware/kicad/ppg/sym-lib-table": "661f9f537e657438d7c5a24047e99956772fe5e9"
+  },
+  "pin_contract": {
+    "soc": {
+      "boot": {
+        "gpio": 0,
+        "pad": "27",
+        "net": "/BOOT"
+      },
+      "touch_int": {
+        "gpio": 1,
+        "pad": "39",
+        "net": "/TP_INT"
+      },
+      "touch_rst": {
+        "gpio": 2,
+        "pad": "38",
+        "net": "/TP_RST"
+      },
+      "crown_push": {
+        "gpio": 4,
+        "pad": "4",
+        "net": "/CROWN_KEY"
+      },
+      "enc_b": {
+        "gpio": 5,
+        "pad": "5",
+        "net": "/ENC_B"
+      },
+      "mic_bclk": {
+        "gpio": 6,
+        "pad": "6",
+        "net": "/MIC_BCLK"
+      },
+      "mic_ws": {
+        "gpio": 7,
+        "pad": "7",
+        "net": "/MIC_WS"
+      },
+      "mic_data": {
+        "gpio": 8,
+        "pad": "12",
+        "net": "/MIC_DATA"
+      },
+      "lcd_cs": {
+        "gpio": 9,
+        "pad": "17",
+        "net": "/LCD_CS"
+      },
+      "lcd_sck": {
+        "gpio": 10,
+        "pad": "18",
+        "net": "/LCD_SCK"
+      },
+      "lcd_d0": {
+        "gpio": 11,
+        "pad": "19",
+        "net": "/LCD_D0"
+      },
+      "lcd_d1": {
+        "gpio": 12,
+        "pad": "20",
+        "net": "/LCD_D1"
+      },
+      "lcd_d2": {
+        "gpio": 13,
+        "pad": "21",
+        "net": "/LCD_D2"
+      },
+      "lcd_d3": {
+        "gpio": 14,
+        "pad": "22",
+        "net": "/LCD_D3"
+      },
+      "spk_bclk": {
+        "gpio": 15,
+        "pad": "8",
+        "net": "/SPK_BCLK"
+      },
+      "spk_ws": {
+        "gpio": 16,
+        "pad": "9",
+        "net": "/SPK_WS"
+      },
+      "spk_data": {
+        "gpio": 17,
+        "pad": "10",
+        "net": "/SPK_DATA"
+      },
+      "imu_int": {
+        "gpio": 18,
+        "pad": "11",
+        "net": "/IMU_INT"
+      },
+      "usb_dm": {
+        "gpio": 19,
+        "pad": "13",
+        "net": "/USB_D-"
+      },
+      "usb_dp": {
+        "gpio": 20,
+        "pad": "14",
+        "net": "/USB_D+"
+      },
+      "lcd_rst": {
+        "gpio": 21,
+        "pad": "23",
+        "net": "/LCD_RST"
+      },
+      "enc_a": {
+        "gpio": 38,
+        "pad": "31",
+        "net": "/ENC_A"
+      },
+      "plus_key": {
+        "gpio": 39,
+        "pad": "32",
+        "net": "/PLUS_KEY"
+      },
+      "minus_key": {
+        "gpio": 40,
+        "pad": "33",
+        "net": "/MINUS_KEY"
+      },
+      "lcd_oe_n": {
+        "gpio": 41,
+        "pad": "34",
+        "net": "/LCD_OE_N"
+      },
+      "lcd_vci_ctl": {
+        "gpio": 42,
+        "pad": "35",
+        "net": "/LCD_VCI_CTL"
+      },
+      "gnss_rx": {
+        "gpio": 44,
+        "pad": "36",
+        "net": "/GNSS_RX"
+      },
+      "i2c_sda": {
+        "gpio": 47,
+        "pad": "24",
+        "net": "/I2C_SDA"
+      },
+      "i2c_scl": {
+        "gpio": 48,
+        "pad": "25",
+        "net": "/I2C_SCL"
+      }
+    },
+    "interfaces": {
+      "J2": {
+        "1": "/BAT",
+        "2": "/BAT_NTC",
+        "3": "/GND"
+      },
+      "J3": {
+        "13": "/GND",
+        "14": "/GND",
+        "2": "/GND",
+        "21": "/GND",
+        "8": "/GND",
+        "3": "/LCD_TE",
+        "9": "/PANEL_IM1",
+        "4": "/P_LCD_CS",
+        "7": "/P_LCD_D0",
+        "6": "/P_LCD_D1",
+        "23": "/P_LCD_D2",
+        "22": "/P_LCD_D3",
+        "1": "/P_LCD_RST",
+        "5": "/P_LCD_SCK",
+        "17": "/P_TP_INT",
+        "18": "/P_TP_RST",
+        "20": "/P_TP_SCL",
+        "19": "/P_TP_SDA",
+        "11": "/P_VBAT",
+        "12": "/P_VBAT",
+        "24": "/P_VCI_EN",
+        "15": "/P_VDD",
+        "16": "/TP_VDD"
+      },
+      "J5": {
+        "2": "/GND",
+        "4": "/I2C_SCL",
+        "3": "/I2C_SDA",
+        "1": "/PPG_3V3"
+      },
+      "J6": {
+        "2": "/GND",
+        "1": "/GNSS_3V3",
+        "4": "/GNSS_ON_OFF",
+        "3": "/GNSS_RX"
+      },
+      "J7": {
+        "2": "/SPK_N",
+        "1": "/SPK_P"
+      },
+      "J8": {
+        "2": "/HAP_N",
+        "1": "/HAP_P"
+      },
+      "J9": {
+        "1": "/CROWN_KEY",
+        "3": "/ENC_A",
+        "2": "/ENC_B",
+        "4": "/GND"
+      },
+      "U13": {
+        "10": "/3V3",
+        "1": "/AMP_EN",
+        "6": "/CHIP_EN",
+        "5": "/GND",
+        "2": "/GNSS_SLEEP_GATE",
+        "8": "/I2C_SCL",
+        "9": "/I2C_SDA"
+      }
+    },
+    "i2c_addresses": {
+      "io_expander_address": 73,
+      "ppg_address": 98,
+      "imu_address": 106,
+      "fuel_address": 54,
+      "haptic_address": 90
+    },
+    "expander": {
+      "amp_expander_pin": 0,
+      "gnss_expander_pin": 1
+    },
+    "reserved": {
+      "psram": [
+        35,
+        36,
+        37
+      ],
+      "strap_unconnected": [
+        3,
+        45,
+        46
+      ],
+      "uart0_tx_nc": [
+        43
+      ]
+    },
+    "test_only": {
+      "LCD_TE": "TP9",
+      "FUEL_ALERT_N": "TP8"
+    },
+    "panel": {
+      "state": "HOLD",
+      "direction": "write_only_A_to_B",
+      "te_gpio": null,
+      "touch_address": null
+    },
+    "gnss_uart": 2,
+    "gnss_baud": 9600,
+    "daughter_interfaces": {
+      "hardware/kicad/crown/RiOS-Crown-R01.kicad_pcb": {
+        "J1": {
+          "1": "/CROWN_KEY",
+          "3": "/ENC_A",
+          "2": "/ENC_B",
+          "4": "/GND"
+        },
+        "SW1": {
+          "E": "/CROWN_KEY",
+          "A": "/ENC_A",
+          "B": "/ENC_B",
+          "C": "/GND"
+        }
+      },
+      "hardware/kicad/ppg/RiOS-PPG.kicad_pcb": {
+        "J1": {
+          "2": "/GND",
+          "1": "/PPG_3V3",
+          "4": "/SCL",
+          "3": "/SDA"
+        }
+      },
+      "hardware/kicad/gnss/RiOS-GNSS.kicad_pcb": {
+        "J1": {
+          "2": "/GND",
+          "1": "/GNSS_3V3",
+          "4": "/GNSS_ON_OFF",
+          "3": "/GNSS_TX"
+        },
+        "J2": {
+          "2": "/GND",
+          "1": "/RF_ANT"
+        },
+        "U1": {
+          "1": "/GND",
+          "10": "/GND",
+          "12": "/GND",
+          "8": "/GNSS_3V3",
+          "5": "/GNSS_ON_OFF",
+          "2": "/GNSS_TX",
+          "11": "/RF_IN"
+        },
+        "C3": {
+          "1": "/RF_IN",
+          "2": "/RF_ANT"
+        }
+      }
+    }
+  }
+}

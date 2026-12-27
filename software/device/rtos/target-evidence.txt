@@ -1,0 +1,34 @@
+FINAL INTEGRATED: original main 3208230 + Native LVGL Files + Daily Apps + BSP V2, actual target compile exit 0.
+Arduino CLI 1.6.1 / ESP32 core 3.3.11 / Xtensa GCC 14.2.0 / LVGL c016f72d4c125098287be5e83c0f1abed4706ee5
+FQBN esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,FlashMode=qio,PartitionScheme=app3M_fat9M_16MB,USBMode=hwcdc,CDCOnBoot=cdc
+Sketch uses 2736287 bytes (86%) of program storage space. Maximum is 3145728 bytes.
+Global variables use 158032 bytes (48%) of dynamic memory, leaving 169648 bytes for local variables. Maximum is 327680 bytes.
+42012e90 T rio_rtos_start(RioRtosConfig const&)
+4200a3e0 T rio_esp_ble_begin(bool, void (*)(void*, char const*, char const*), void*)
+4200afd8 T rio_esp_i2s_create(RioEspI2sConfig const&)
+4200af20 T rio_esp_prefs_save(void*, unsigned char const*, unsigned int)
+42008ba4 T rio_board_conditioner_poll(RioBoardConditioner*, RioRawInput const&, unsigned long, bool (*)(void*, RioBoardInput), void*)
+42097eb4 T i2s_channel_read
+42097d8c T i2s_channel_write
+4209c4f0 T network_prov_mgr_start_provisioning
+420052ec T rio_app_set_daily_settings
+420053bc T rio_app_set_local_sensors
+42009c80 T rio_documents_back
+4200977c T rio_documents_close
+4200a2d8 T rio_documents_create
+42009808 T rio_documents_enter
+42009858 T rio_documents_enter_attachment
+42009c64 T rio_documents_error
+42009b4c T rio_documents_frame_result
+42009960 T rio_documents_list_result
+42009a50 T rio_documents_manifest_result
+420098f0 T rio_documents_pending
+42009f00 T rio_documents_refresh
+42009928 T rio_documents_root_result
+42009e94 T rio_documents_status
+420098c0 T rio_documents_tick
+42009e04 T rio_documents_turn
+42015ec4 T rio_voice_worker_poll
+efe2ebced3d2dad6ea6011384670327adc20b0449c500057432ebe034f0e87c2  compile-only:esp32_rtos_compile_only.ino.bin
+5e3506f1eaf2c915477be8820ffcb9468cfa82efd51dff990b46c4b21abe0d10  compile-only:esp32_rtos_compile_only.ino.elf
+No flash or physical hardware test. Compile-only binary must not be flashed. Libraries emit SDK _floatdidf.o GNU-stack warning.
