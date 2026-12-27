@@ -1,7 +1,7 @@
 <h1 align="center">RiOS Watch</h1>
 <p align="center">你的个人 Agent，随手可及。</p>
 <p align="center">
-  <a href="https://github.com/QiGai77/RiOS-Watch"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-334155?style=flat-square"></a>
+  <a href="https://github.com/QiGai77/RiOSWatch"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-334155?style=flat-square"></a>
   <img alt="ESP32-S3" src="https://img.shields.io/badge/ESP32--S3-FreeRTOS-475569?style=flat-square">
   <img alt="LVGL 9.4" src="https://img.shields.io/badge/LVGL-9.4-64748b?style=flat-square">
   <img alt="Pi Durable" src="https://img.shields.io/badge/Pi_Durable-1.12.0-64748b?style=flat-square">

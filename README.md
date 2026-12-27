@@ -17,6 +17,8 @@
 
 > **开发状态：主机原型可运行 · ESP32-S3 仅目标编译验证 · 自制 PCB 尚未生产放行。** FLOW 外形为 Blender 整机概念，屏幕来自实际原生 LVGL 主机实录；并非实体手表实拍。 [实机验收计划](software/docs/0.1.0/ROADMAP-FIELD-ACCEPTANCE.md) · [硬件状态](hardware/README.md)
 
+**公开版本 v0.1.0。** 本仓库保留发布时完整源码与硬件文件；早期开发提交、旧 CI 和历史素材保留在原私有仓库，因此历史链接可能需要权限。公开版的新验证见 [Actions](https://github.com/QiGai77/RiOSWatch/actions)。
+
 ## 认识 RIO
 
 RiOS 是一套为圆屏手表设计的个人 Agent 系统。按住表冠交代工作，授权的电脑或私有网关负责执行。任务进展和成果回到手腕，需要确认时由你决定。
@@ -190,8 +192,8 @@ RiOS 保留常用智能手表能力，但不让这些功能抢走 Agent 的主�
 Linux / WSL 安装 CMake、C/C++ 编译器和 Make 后可运行不需要模型密钥的离线主机预览。首次构建会下载固定 LVGL 源码，耗时取决于工具链与网络。以下是**主机预览**，不是可烧录固件。
 
 ```bash
-git clone https://github.com/QiGai77/RiOS-Watch.git
-cd RiOS-Watch/software
+git clone https://github.com/QiGai77/RiOSWatch.git
+cd RiOSWatch/software
 export RIO_BUILD_DIR="$PWD/build-host"
 bash scripts/build_host.sh
 "$RIO_BUILD_DIR/rios_watch" --output "$RIO_BUILD_DIR/offline.png"
@@ -208,7 +210,7 @@ bash scripts/build_host.sh
 
 <p align="center">
   <a href="software/VERSION"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-1a1a1a?style=flat-square"></a>
-  <a href="https://github.com/QiGai77/RiOS-Watch/actions/workflows/host-regression.yml"><img alt="Host regression" src="https://github.com/QiGai77/RiOS-Watch/actions/workflows/host-regression.yml/badge.svg"></a>
+  <a href="https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml"><img alt="Host regression" src="https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-1a1a1a?style=flat-square"></a>
 </p>
 

@@ -50,4 +50,4 @@
 - 主机：`bash scripts/verify-ci.sh`（需仓库指定主机依赖）。
 - ESP32：`bash device/rtos/build-rtos.sh . build-rtos`，遵循 [目标说明](../../device/rtos/README.md)，**仅编译**。
 - Android：进入 `companion/android`，`gradle --no-daemon assembleDebug`、`bash test-lease.sh`。
-- 最新真实测试可查看 [Actions](https://github.com/QiGai77/RiOS-Watch/actions)，不以截图、历史日志或编译夹具冒充实体测试。
+- 最新真实测试可查看 [Actions](https://github.com/QiGai77/RiOSWatch/actions)，不以截图、历史日志或编译夹具冒充实体测试。

@@ -17,6 +17,8 @@
 
 > **Development status: runnable host prototype · ESP32-S3 compile-only evidence · custom PCB on production hold.** FLOW is a Blender enclosure concept with captured native LVGL host footage, not a physical watch. [Field acceptance plan](software/docs/0.1.0/ROADMAP-FIELD-ACCEPTANCE.md) · [Hardware status](hardware/README.md)
 
+**Public release v0.1.0.** This repository contains the complete release source and hardware snapshot. Earlier development commits, CI runs and archived media remain in the private development repository, so historical links may require access. See [Actions](https://github.com/QiGai77/RiOSWatch/actions) for public verification.
+
 ## Meet RIO
 
 RiOS is a personal-agent system designed for a round watch screen. Hold the crown to give it a task. Your authorized computer or private gateway does the work. Progress and results arrive on the watch, with your approval where needed.
@@ -190,8 +192,8 @@ The watch handles immediate interaction, while Pi and heavy computation remain o
 On Linux / WSL with CMake, Make and a C/C++ compiler, build the pinned native LVGL host and capture the default UI without an API key. The first build downloads the pinned LVGL source; duration depends on the toolchain and network. This is a **host preview**, not flashable firmware.
 
 ```bash
-git clone https://github.com/QiGai77/RiOS-Watch.git
-cd RiOS-Watch/software
+git clone https://github.com/QiGai77/RiOSWatch.git
+cd RiOSWatch/software
 export RIO_BUILD_DIR="$PWD/build-host"
 bash scripts/build_host.sh
 "$RIO_BUILD_DIR/rios_watch" --output "$RIO_BUILD_DIR/offline.png"
@@ -208,7 +210,7 @@ bash scripts/build_host.sh
 
 <p align="center">
   <a href="software/VERSION"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-1a1a1a?style=flat-square"></a>
-  <a href="https://github.com/QiGai77/RiOS-Watch/actions/workflows/host-regression.yml"><img alt="Host regression" src="https://github.com/QiGai77/RiOS-Watch/actions/workflows/host-regression.yml/badge.svg"></a>
+  <a href="https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml"><img alt="Host regression" src="https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-1a1a1a?style=flat-square"></a>
 </p>
 
