@@ -3,6 +3,8 @@
 </p>
 
 <h1 align="center">RiOS Watch</h1>
+<p align="center"><a href="images/README.md">Full interaction gallery · 147 native UI screens</a></p>
+
 
 <p align="center"><strong>A watch that does the work.</strong></p>
 <p align="center">Give RIO a task on your wrist. Run it on your own computer.</p>
