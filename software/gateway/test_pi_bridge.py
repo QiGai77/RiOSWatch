@@ -290,6 +290,29 @@ class FixtureGuards(unittest.TestCase):
                 self.assertFalse(g.tasks)
             finally:provider.close();g.watch.close()
 
+    def test_unconfirmed_sidecar_cancel_quarantines_scope_and_reports_local_fence(self):
+        class Disconnected(FakeRPC):
+            def call(self,op,*,scope=None,**fields):
+                if op in ("cancel","release"):
+                    self.ops.append((op,scope));raise APIError(503,"fixture_sidecar_offline")
+                return super().call(op,scope=scope,**fields)
+        with tempfile.TemporaryDirectory() as tmp:
+            rpc=Disconnected("queued");provider=PiPlanProvider(rpc)
+            g=Gateway(tmp,TOKEN,planner_provider=provider);errors=[]
+            data={"request_id":"slow","session_epoch":g.epoch,"message":"wait"}
+            def run():
+                try:g.planner.plan(data)
+                except APIError as e:errors.append(e.code)
+            th=threading.Thread(target=run);th.start()
+            try:
+                self.assertTrue(rpc.submitted.wait(2))
+                result=g.planner.cancel({"request_id":"slow","session_epoch":g.epoch})
+                self.assertEqual(result,{"ok":True,"status":"cancelled","provider_cancel":"unconfirmed"})
+                th.join(3);self.assertFalse(th.is_alive())
+                self.assertEqual(errors,["plan_cancelled"])
+                self.assertTrue(provider.quarantine)
+                self.assertFalse(g.tasks)
+            finally:provider.close();g.watch.close()
     def test_close_cancels_all_active_turn_ids(self):
         rpc=FakeRPC("invented");provider=PiPlanProvider(rpc)
         for cid in ("one","two"):

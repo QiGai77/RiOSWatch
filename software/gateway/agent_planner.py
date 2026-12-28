@@ -367,16 +367,23 @@ class Planner:
                     return {"ok":True,"status":"completed"}
             self.requests.cancel(rid)
             async_entry=self.async_plans.get(rid)
-            if async_entry and async_entry["status"]=="accepted":
-                async_entry["status"]="cancelled";async_entry["error"]="plan_cancelled"
+            if async_entry:
+                async_entry.update(status="cancelled",error="plan_cancelled",result=None)
+            # Serialize the local notice with the cancellation fence. A
+            # previously published review notice may remain as read history,
+            # but must not reappear as an unread approval after cancellation.
+            try:self.gateway.watch.notifications.acknowledge(self._plan_notice_id(rid))
+            except Exception:pass
+            cancel_provider=getattr(self.active_providers.pop(rid,None),"cancel_request",None)
         if changed:self._notify()
-        cancel_provider=getattr(self.active_providers.get(rid,self.provider),"cancel_request",None)
+        result={"ok":True,"status":"cancelled"}
         if callable(cancel_provider):
-            # No lock held while contacting the owner-local sidecar. The
-            # irrevocable request ledger has already fenced every late result.
-            cancel_provider(rid)
-        with self.lock:self.active_providers.pop(rid,None)
-        return {"ok":True,"status":"cancelled"}
+            # The local fence is irrevocable even if the sidecar is offline.
+            # Do not hold locks during transport or claim remote termination.
+            try:
+                if cancel_provider(rid) is False:result["provider_cancel"]="unconfirmed"
+            except Exception:result["provider_cancel"]="unconfirmed"
+        return result
 
     def _current(self,pid):
         p=self.proposals.get(pid)
@@ -436,15 +443,36 @@ class Planner:
         signature=json.dumps(["plan",data],sort_keys=True)
         fast_intent=match_fast_path(message)
         if fast_intent is not None:
+            intent=fast_intent[0] if isinstance(fast_intent,tuple) else fast_intent
+            def finish_fast():
+                try:
+                    fast=execute_fast_path(self.gateway,fast_intent,wall=self.wall)
+                    reply={"ok":True,"text":fast["text"],"proposal":None,"fast_path":fast["intent"],"engine":"local"}
+                except Exception as exc:
+                    error=exc if isinstance(exc,APIError) else APIError(502,"fast_path_failed")
+                    with self.lock:
+                        if self.requests.cancelled(rid):raise APIError(409,"plan_cancelled") from None
+                        self.requests[rid]=(signature,error)
+                    raise error from None
+                with self.lock:
+                    if self.requests.cancelled(rid):raise APIError(409,"plan_cancelled")
+                    self.requests[rid]=(signature,copy.deepcopy(reply))
+                    if cid.startswith("watch-"):self.watch_local_calls=min(2147483647,self.watch_local_calls+1)
+                return reply
+            if intent in ("quick_reminder","stop_task","stop_all_tasks"):
+                # These commands commit local mutations. Serialize with
+                # cancellation and result recording, using the same lock
+                # order as Gateway.snapshot (gateway condition -> planner).
+                # A cancel before this section fences execution; a cancel
+                # after it observes a completed command, never false success.
+                with self.gateway.cv,self.lock:
+                    replay=self._request(rid,signature)
+                    if replay is not None:return replay
+                    return finish_fast()
             with self.lock:
                 replay=self._request(rid,signature)
                 if replay is not None:return replay
-            fast=execute_fast_path(self.gateway,fast_intent,wall=self.wall)
-            reply={"ok":True,"text":fast["text"],"proposal":None,"fast_path":fast["intent"],"engine":"local"}
-            with self.lock:
-                self.requests[rid]=(signature,copy.deepcopy(reply))
-                if cid.startswith("watch-"):self.watch_local_calls=min(2147483647,self.watch_local_calls+1)
-            return reply
+            return finish_fast()
         with self.lock:
             profile=self.profiles.get(cid,{}).copy()
             if cid.startswith("watch-") and self.watch_preferences and not profile.get("style"):
@@ -579,7 +607,9 @@ class Planner:
             # If validation or cancellation failed, don't leave an orphaned Pi
             # review that could later be mistaken for a live gateway proposal.
             cancel_provider=getattr(provider,"cancel_request",None)
-            if callable(cancel_provider):cancel_provider(rid)
+            if callable(cancel_provider):
+                try:cancel_provider(rid)
+                except Exception:pass
             with self.lock:
                 if create and self.states.get(pid)=="pending":self.states[pid]="cancelled"
                 if create and rid in self.pi_runs:self.pi_runs[rid]["state"]="cancelled"
@@ -607,9 +637,18 @@ class Planner:
         return entry,True
 
     @staticmethod
-    def _async_reply(entry):
-        return {"ok":True,"request_id":entry["request_id"],"status":entry["status"],
-                "result":copy.deepcopy(entry["result"]),"error":entry["error"]}
+    def _plan_notice_id(rid):
+        return "plan-"+rid if len(rid)<=24 else "plan-long-"+hashlib.sha256(rid.encode()).hexdigest()[:24]
+
+    def _async_reply(self,entry):
+        rid=entry["request_id"]
+        if self.requests.cancelled(rid):
+            return {"ok":True,"request_id":rid,"status":"cancelled","result":None,"error":"plan_cancelled"}
+        result=copy.deepcopy(entry["result"])
+        if isinstance(result,dict) and result.get("proposal"):
+            result["proposal"]=self._current(result["proposal"]["id"])
+        return {"ok":True,"request_id":rid,"status":entry["status"],
+                "result":result,"error":entry["error"]}
 
     def plan_async(self,data):
         if not isinstance(data,dict) or set(data)-{"request_id","session_epoch","message","conversation_id"}:
@@ -626,6 +665,8 @@ class Planner:
             if existing is not None:
                 if existing["signature"]!=signature:raise APIError(409,"request_conflict")
                 return self._async_reply(existing)
+            if self.requests.cancelled(rid):
+                return {"ok":True,"request_id":rid,"status":"cancelled","result":None,"error":"plan_cancelled"}
             if not fast:
                 profile=self.profiles.get(cid,{}).copy()
                 if not profile.get("provider",self.provider).endpoint:raise APIError(503,"provider_offline")
@@ -637,19 +678,19 @@ class Planner:
                     if self.requests.cancelled(rid) or entry["status"]=="cancelled":
                         entry["status"]="cancelled";entry["error"]="plan_cancelled";return
                     entry["status"]="completed";entry["result"]=copy.deepcopy(result)
-                if notice:
-                    try:
-                        title=(result.get("text") or "Agent reply ready")[:79]
-                        self.gateway.watch.notifications.push({"id":f"plan-{rid[:24]}","app":"RiOS Agent","title":title,"body":""})
-                    except Exception:pass
+                    if notice:
+                        try:
+                            title=(result.get("text") or "Agent reply ready")[:79]
+                            self.gateway.watch.notifications.push({"id":self._plan_notice_id(rid),"app":"RiOS Agent","title":title,"body":""})
+                        except Exception:pass
             except Exception as exc:
                 code=exc.code if isinstance(exc,APIError) else "plan_failed"
                 with self.lock:
                     cancelled=self.requests.cancelled(rid) or entry["status"]=="cancelled" or code=="plan_cancelled"
                     entry["status"]="cancelled" if cancelled else "failed";entry["error"]="plan_cancelled" if cancelled else code
-                if notice and not cancelled:
-                    try:self.gateway.watch.notifications.push({"id":f"plan-{rid[:24]}","app":"RiOS Agent","title":f"Agent failed: {code}"[:79],"body":""})
-                    except Exception:pass
+                    if notice and not cancelled:
+                        try:self.gateway.watch.notifications.push({"id":self._plan_notice_id(rid),"app":"RiOS Agent","title":f"Agent failed: {code}"[:79],"body":""})
+                        except Exception:pass
                 if not notice and not cancelled:raise
             finally:self._notify()
         if fast:
@@ -666,7 +707,7 @@ class Planner:
         with self.lock:
             entry=self.async_plans.get(rid)
             if not entry:raise APIError(404,"async_plan_not_found")
-            return {"ok":True,"request_id":rid,"status":entry["status"],"result":copy.deepcopy(entry["result"]),"error":entry["error"]}
+            return self._async_reply(entry)
 
     def pi_run_status(self,rid,epoch):
         self._epoch(epoch)

@@ -232,18 +232,18 @@ class PiPlanProvider:
         # turn on the same conversation. The scope cannot reopen until release.
         with turn.io:
             if turn.released:
-                return
+                with self.lock:return turn.scope not in self.quarantine
             uncertain=False
             try:
                 if turn.attempted:
                     if abort:
                         try:
                             self.rpc.call("cancel", scope=turn.scope)
-                        except APIError:
+                        except Exception:
                             uncertain=True
                     try:
                         self.rpc.call("release", scope=turn.scope)
-                    except APIError:
+                    except Exception:
                         uncertain=True
             finally:
                 if uncertain:
@@ -253,6 +253,7 @@ class PiPlanProvider:
                         self.quarantine.add(turn.scope)
                 turn.released = True
                 self._forget(turn)
+            return not uncertain
 
     def _check_live(self, turn, cancelled):
         if turn.cancelled or turn.released or cancelled():
@@ -346,7 +347,8 @@ class PiPlanProvider:
             if turn:
                 turn.cancelled = True
         if turn:
-            self._cleanup(turn, abort=True)
+            return self._cleanup(turn, abort=True)
+        return True
 
     def expire_old(self):
         with self.lock:
