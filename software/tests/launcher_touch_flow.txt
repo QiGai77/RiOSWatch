@@ -172,4 +172,18 @@ assert-app HEALTH
 tap 89 91
 tap 89 91
 assert-page HOME
+dispatch APPS
+turn 26
+crown
+assert-app BATTERY
+dispatch APPS
+turn 27
+crown
+assert-app AUTOMATIONS
+dispatch APPS
+turn 28
+crown
+assert-app ABOUT
+dispatch HOME
+assert-page HOME
 quit

@@ -262,7 +262,7 @@ void shell_action(int id){
 LRESULT CALLBACK wndproc(HWND w,UINT m,WPARAM a,LPARAM b){
  switch(m){
  case WM_NCCALCSIZE:if(a)return 0;break;
- case WM_NCHITTEST:{POINT pt{GET_X_LPARAM(b),GET_Y_LPARAM(b)};ScreenToClient(w,&pt);RECT rr;GetClientRect(w,&rr);if(!IsZoomed(w)){int e=6;bool l=pt.x<e,r=pt.x>rr.right-e,t=pt.y<e,bot=pt.y>rr.bottom-e;if(t&&l)return HTTOPLEFT;if(t&&r)return HTTOPRIGHT;if(bot&&l)return HTBOTTOMLEFT;if(bot&&r)return HTBOTTOMRIGHT;if(l)return HTLEFT;if(r)return HTRIGHT;if(t)return HTTOP;if(bot)return HTBOTTOM;}if(pt.y<36*ui_scale+ui_y&&pt.x>212*ui_scale+ui_x&&pt.x<1300*ui_scale+ui_x)return HTCAPTION;return HTCLIENT;}
+ case WM_NCHITTEST:{POINT pt{GET_X_LPARAM(b),GET_Y_LPARAM(b)};ScreenToClient(w,&pt);RECT rr;GetClientRect(w,&rr);if(!IsZoomed(w)){int e=6;bool l=pt.x<e,r=pt.x>rr.right-e,t=pt.y<e,bot=pt.y>rr.bottom-e;if(t&&l)return HTTOPLEFT;if(t&&r)return HTTOPRIGHT;if(bot&&l)return HTBOTTOMLEFT;if(bot&&r)return HTBOTTOMRIGHT;if(l)return HTLEFT;if(r)return HTRIGHT;if(t)return HTTOP;if(bot)return HTBOTTOM;}if(!customize&&!hit(pt.x,pt.y)&&pt.y<36*ui_scale+ui_y&&pt.x>212*ui_scale+ui_x&&pt.x<1300*ui_scale+ui_x)return HTCAPTION;return HTCLIENT;}
  case WM_GETMINMAXINFO:{auto p=reinterpret_cast<MINMAXINFO*>(b);p->ptMinTrackSize={850,570};return 0;}
  case WM_SIZE:measure(w);InvalidateRect(w,nullptr,FALSE);return 0;
  case WM_ERASEBKGND:return 1;
@@ -272,7 +272,7 @@ LRESULT CALLBACK wndproc(HWND w,UINT m,WPARAM a,LPARAM b){
  case WM_MOUSEMOVE:if(down)touch(GET_X_LPARAM(b),GET_Y_LPARAM(b),true);else {int id=hit(GET_X_LPARAM(b),GET_Y_LPARAM(b));if(id!=hover_id){hover_id=id;SetCursor(LoadCursor(nullptr,id?IDC_HAND:IDC_ARROW));InvalidateRect(w,nullptr,FALSE);}}return 0;
  case WM_LBUTTONUP:if(down){touch(GET_X_LPARAM(b),GET_Y_LPARAM(b),false);down=false;ReleaseCapture();}else if(ptt&&gesture==3){ptt=false;rio_app_input_talk(false);ReleaseCapture();}return 0;
  case WM_CAPTURECHANGED:case WM_KILLFOCUS:release_pointer();return 0;
- case WM_MOUSEWHEEL:rio_app_input_crown_turn(GET_WHEEL_DELTA_WPARAM(a)>0?-1:1);return 0;
+ case WM_MOUSEWHEEL:{static int wheel=0;wheel+=GET_WHEEL_DELTA_WPARAM(a);int detents=wheel/WHEEL_DELTA;wheel%=WHEEL_DELTA;if(detents)rio_app_input_crown_turn(-detents);return 0;}
  case WM_KEYDOWN:if(a==VK_ESCAPE&&customize){customize=false;save_cards();InvalidateRect(w,nullptr,FALSE);return 0;}if(a=='K'&&(GetKeyState(VK_CONTROL)&0x8000)){customize=!customize;InvalidateRect(w,nullptr,FALSE);return 0;}if(a==VK_SPACE&&!ptt){ptt=true;rio_app_input_talk(true);}else if(a==VK_RETURN)rio_app_input_crown_click();else if(a==VK_LEFT||a==VK_UP)rio_app_input_crown_turn(-1);else if(a==VK_RIGHT||a==VK_DOWN)rio_app_input_crown_turn(1);return 0;
  case WM_KEYUP:if(a==VK_SPACE&&ptt){ptt=false;rio_app_input_talk(false);}return 0;
  case WM_CLOSE:alive=false;return 0;case WM_DESTROY:PostQuitMessage(0);return 0;

@@ -293,8 +293,8 @@ void process(Event e){
  case RIO_ACT_BACK:if(m.page==RIO_AGENT_SETTINGS){if(!rio_agent_settings_back(view))go(agent_return_page);break;}if(m.page==RIO_ONBOARDING){if(!rio_onboarding_visual_back(view))go(RIO_HOME);break;}if(m.page==RIO_ISLAND_SETTINGS){go(RIO_HOME);break;}if(m.page==RIO_MINI_APPS){if(!rio_miniapps_back())go(RIO_APPS);break;}if(m.page==RIO_DOCUMENTS){if(!rio_documents_back())go(document_from_attachment?RIO_ATTACHMENTS:RIO_APPS);break;}if(m.page==RIO_APPROVAL_DETAIL)go(RIO_TASKS);else if(m.page==RIO_ATTACHMENTS&&preview_id){clear_preview();dirty=true;}else if(m.page==RIO_ATTACHMENTS)go(RIO_TASKS);else if(m.page==RIO_APP_DETAIL || m.page==RIO_MUSIC)go(RIO_APPS);else go(RIO_HOME);break;
  case RIO_ACT_SELECT_TASK:if(!e.value){m.selected_task=0;m.task_detail_open=false;}else if(t){m.selected_task=t->id;m.task_detail_open=true;}dirty=true;break;
  case RIO_ACT_GALLERY_FOCUS:if(m.page==RIO_APPS&&rio_launcher::index(e.value)>=0){m.app_focus=uint8_t(e.value);dirty=true;}break;
- case RIO_ACT_NEXT_TASK:if(m.page==RIO_APPS){gallery_focus(int(std::min<uint32_t>(e.value?e.value:1,25)));}else choose_adjacent(1);break;
- case RIO_ACT_PREV_TASK:if(m.page==RIO_APPS){gallery_focus(-int(std::min<uint32_t>(e.value?e.value:1,25)));}else choose_adjacent(-1);break;
+ case RIO_ACT_NEXT_TASK:if(m.page==RIO_APPS){gallery_focus(int(std::min<uint32_t>(e.value?e.value:1,rio_launcher::count)));}else choose_adjacent(1);break;
+ case RIO_ACT_PREV_TASK:if(m.page==RIO_APPS){gallery_focus(-int(std::min<uint32_t>(e.value?e.value:1,rio_launcher::count)));}else choose_adjacent(-1);break;
  case RIO_ACT_SHOTS:case RIO_ACT_FILES:
    if(e.value&&t&&t->id==m.selected_task&&(e.action==RIO_ACT_SHOTS?t->shots:t->files)&&(m.demo||m.online)){
     clear_preview();attachment_page=0;m.task_detail_open=true;show_images=e.action==RIO_ACT_SHOTS;go(RIO_ATTACHMENTS);request(e.action,t->id);

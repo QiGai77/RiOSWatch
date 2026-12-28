@@ -44,7 +44,7 @@ class LocalTLS(unittest.TestCase):
             finally:c.stop()
 loader=unittest.TestLoader()
 suite=unittest.TestSuite();extra=[]
-for module in ("desktop.test_bridge_backend","gateway.test_agent_parallel_models","gateway.test_async_limits"):
+for module in ("desktop.test_bridge_backend","gateway.test_pi_bridge","gateway.test_agent_parallel_models","gateway.test_async_limits"):
     try:
         __import__(module,fromlist=[""])
         suite.addTests(loader.loadTestsFromName(module))

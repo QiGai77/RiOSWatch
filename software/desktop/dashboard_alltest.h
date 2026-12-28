@@ -3,7 +3,6 @@
 // All unavailable devices/models are reported as SKIPPED, never assumed passed.
 json test_rows=json::array();
 uint64_t test_task=0;
-bool alltest_local_done=false;
 void record_test(const std::string&name,bool pass,const std::string&details=""){test_rows.push_back({{"test",name},{"status",pass?"pass":"fail"},{"details",details}});}
 void skip_test(const std::string&name,const std::string&details){test_rows.push_back({{"test",name},{"status","skipped"},{"details",details}});}
 void app_advance(unsigned ms){rio_host::advance(ms,tick);rio_host::refresh();}
@@ -12,6 +11,12 @@ void physical_tap(int x,int y,unsigned hold=60){
  int dx=int(std::lround(ui_x+(watchX+x)*ui_scale)),dy=int(std::lround(ui_y+(watchY+y)*ui_scale));
  touch(dx,dy,true);app_advance(hold);touch(dx,dy,false);app_advance(140);
 }
+void physical_swipe(int x,int y,int x2,int y2){
+ auto move=[&](int xx,int yy,bool pressed){touch(int(std::lround(ui_x+(watchX+xx)*ui_scale)),int(std::lround(ui_y+(watchY+yy)*ui_scale)),pressed);};
+ move(x,y,true);app_advance(25);for(int i=1;i<=24;i++){move(x+(x2-x)*i/24,y+(y2-y)*i/24,true);rio_host::advance(10,tick);}move(x2,y2,false);app_advance(160);
+}
+void draw_test_shell(){Bitmap bmp(1440,960,PixelFormat32bppARGB);Graphics g(&bmp);float scale=ui_scale,ux=ui_x,uy=ui_y;ui_scale=1;ui_x=ui_y=0;render(g);ui_scale=scale;ui_x=ux;ui_y=uy;}
+int shell_click_at(float x,float y){int id=hit(int(std::lround(ui_x+x*ui_scale)),int(std::lround(ui_y+y*ui_scale)));if(id)shell_action(id);return id;}
 void check_page(const char*name,RioPage p){record_test(name,rio_app_model()->page==p,"Actual LVGL page="+std::to_string(rio_app_model()->page));}
 void app_nav_test(){
  auto root=smoke_dir/L"screens";fs::create_directories(root);
@@ -39,11 +44,17 @@ void app_nav_test(){
  rio_app_dispatch(RIO_ACT_DETAIL,RIO_APP_STOPWATCH,nullptr);app_advance(120);physical_tap(265,315);app_advance(1100);physical_tap(198,315);bool lap=rio_app_model()->stopwatch_lap_count==1;physical_tap(265,315);record_test("Tap: stopwatch start/lap/stop",lap&&!rio_app_model()->stopwatch_running);
  rio_app_dispatch(RIO_ACT_DETAIL,RIO_APP_ALARM,nullptr);app_advance(120);physical_tap(331,362);physical_tap(233,360);record_test("Tap: alarm adjust/enable",rio_app_model()->alarm_enabled,"actual local clock setting");
  rio_app_dispatch(RIO_ACT_HOME,0,nullptr);app_advance(150);
- physical_tap(233,180,700);record_test("Hold: mascot opens native UI",rio_app_model()->page!=RIO_HOME,"page="+std::to_string(rio_app_model()->page));
- rio_app_dispatch(RIO_ACT_APPS,0,nullptr);app_advance(150);auto a=rio_app_model()->app_focus;rio_host::swipe(120,207,335,207,220,tick);app_advance(150);record_test("Swipe: launcher stays functional",rio_app_model()->page==RIO_APPS,"Focus="+std::to_string(rio_app_model()->app_focus)+", previous="+std::to_string(a));
+ physical_tap(233,180,700);record_test("Hold: mascot opens native applications",rio_app_model()->page==RIO_APPS,"page="+std::to_string(rio_app_model()->page));
+ rio_app_dispatch(RIO_ACT_APPS,0,nullptr);app_advance(150);auto a=rio_app_model()->app_focus;physical_swipe(335,207,120,207);record_test("Swipe: native launcher advances to Connected group",rio_app_model()->page==RIO_APPS&&rio_app_model()->app_focus==RIO_APP_NOTIFICATIONS,"Focus="+std::to_string(rio_app_model()->app_focus)+", previous="+std::to_string(a));
  rio_app_input_plus();app_advance(80);auto plus=rio_app_model()->app_focus;rio_app_input_minus();app_advance(80);record_test("Physical + / − controls",plus!=rio_app_model()->app_focus,"Launcher focus changed");
  rio_app_set_daily_settings(restore);
- auto old=cards;cards=ALL_CARDS^(1u<<DC_FILES)^(1u<<DC_LOG);save_cards();cards=0;load_cards();record_test("Desktop: persist and restore card selection",cards==(ALL_CARDS^(1u<<DC_FILES)^(1u<<DC_LOG)));cards=old;save_cards();
+ auto old=cards;cards=ALL_CARDS;draw_test_shell();bool click=shell_click_at(110,879)==CUSTOMIZE&&customize;draw_test_shell();
+ // Click the actual FILE / LOG switches in the card manager.
+ bool toggled=shell_click_at(914,246+DC_FILES*46+20)==TOGGLE_BASE+DC_FILES;draw_test_shell();
+ toggled=toggled&&shell_click_at(914,246+DC_LOG*46+20)==TOGGLE_BASE+DC_LOG;draw_test_shell();bool closed=shell_click_at(824,778)==CLOSE_CUSTOM&&!customize;
+ auto expected=ALL_CARDS^(1u<<DC_FILES)^(1u<<DC_LOG);record_test("Desktop: real card manager click / toggle / done",click&&toggled&&closed&&cards==expected);
+ cards=0;load_cards();record_test("Desktop: persist and restore card selection",cards==expected);
+ draw_test_shell();int compact=watchX;cards=0;draw_test_shell();record_test("Desktop: card layout reflows into released space",watchX>compact);cards=old;save_cards();draw_test_shell();
  // Real synthetic inputs (no physical sensor claims).
  exp_battery=42;exp_heart=92;last_sensor=0;app_advance(50);
  auto&s=rio_app_model()->local_sensors;record_test("Experiment: battery / HR routed to native model",(s.valid&RIO_SENSOR_BATTERY)&&(s.valid&RIO_SENSOR_HEART)&&s.battery_pct==42&&s.heart_bpm==92,"Synthetic test values");
