@@ -190,7 +190,7 @@ static void computer(State*s){
  node(s,111,125,LV_SYMBOL_BLUETOOTH,"Watch",false);node(s,297,125,LV_SYMBOL_SETTINGS,"Desktop",false);
  for(int i=0;i<9;i++)rect(s->root,177+i*13,153,6,3,LILAC,1);
  seed(s,205,212,56);
- text(s->root,65,280,336,"Open RiOS Desktop / gateway",&rio_google_sans_20);
+ text(s->root,65,280,336,"Open RiOS Gateway",&rio_google_sans_20);
  text(s->root,75,310,316,"Linking requires authorized desktop access.",&rio_google_sans_14,SUB);
  nav(s,"Later");
 }
@@ -237,7 +237,7 @@ static void models(State*s){
  nav(s,"Next");
 }
 static void voice_test(State*s){
- headline(s,"Talk to RIO","Hold the crown to speak");
+ headline(s,"Talk to RIO","Hold BOOT or mic to speak");
  seed(s,175,130,116,true);
  // Static idle microphone prompt, no synthetic recognition or waveform.
  auto*o=rect(s->root,208,255,50,50,accent(s),25);
@@ -247,8 +247,8 @@ static void voice_test(State*s){
 }
 static void gestures(State*s){
  headline(s,"Three moves","Designed for the wrist");
- card(s,126,57,"Hold crown","Push to talk",LV_SYMBOL_AUDIO,LILAC);
- card(s,188,57,"Turn crown","Scroll through items",LV_SYMBOL_REFRESH,BLUE);
+ card(s,126,57,"Hold BOOT","Push to talk",LV_SYMBOL_AUDIO,LILAC);
+ card(s,188,57,"Swipe screen","Scroll through items",LV_SYMBOL_REFRESH,BLUE);
  card(s,250,57,"Tap the island","Show details",LV_SYMBOL_LIST,MINT);
  nav(s,"Got it");
 }
@@ -264,7 +264,7 @@ static void custom(State*s){
  headline(s,"Personalize","Make RIO yours");
  card(s,122,56,"Persona",persona_names[s->persona],LV_SYMBOL_SETTINGS,LILAC,OPEN_PERSONA);
  card(s,183,56,"Voice","Gateway-managed",LV_SYMBOL_AUDIO,BLUE,OPEN_VOICE);
- card(s,244,56,"Talk to RIO","Wake and crown",LV_SYMBOL_BLUETOOTH,MINT,OPEN_WAKE);
+ card(s,244,56,"Talk to RIO","BOOT and touch",LV_SYMBOL_BLUETOOTH,MINT,OPEN_WAKE);
  card(s,305,56,"Accent",accent_names[s->accent],LV_SYMBOL_EDIT,GOLD,OPEN_ACCENT);
  button(s,178,376,110,42,"Back",BACK);
 }
@@ -276,7 +276,7 @@ static void voice(State*s){
 }
 static void wake(State*s){
  headline(s,"Talk to RIO","Actual capability depends on device");
- card(s,118,52,"Hold crown","Push to talk",LV_SYMBOL_AUDIO,BLUE);
+ card(s,118,52,"Hold BOOT","Push to talk",LV_SYMBOL_AUDIO,BLUE);
  card(s,176,52,"Hey RIO","Not available here",LV_SYMBOL_WIFI,LILAC);
  card(s,234,52,"Raise to talk","Not available here",LV_SYMBOL_BLUETOOTH,MINT);
  card(s,292,52,"Speak replies","Managed by gateway",LV_SYMBOL_VOLUME_MAX,GOLD);

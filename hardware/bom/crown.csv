@@ -1,5 +1,0 @@
-﻿Ref,Qty,Manufacturer,MPN,LCSC,Description,Stock_evidence,Link
-SW1,1,G-Switch,GT-EVC047BA-L1,C47018550,Pressable rotary encoder 6P/12C H7.05mm,Search index 267 approx 3 months old not live assured,https://item.szlcsc.com/49200243.html
-W1,1,BXCONN,SH4P-28AWG-200-A1T,C53413421,Single-end 1mm 4P cable AWG28 200mm,Search index 175 approx one week old not live assured; verify mating and continuity; WAKE pin-by-pin 1=E 2=B 3=A 4=C; no old harness,https://www.lcsc.com/product-detail/C53413421.html
-J1,1,PCB,Crown_WirePads_4P_B,,Four solder pads no purchased connector,Native PCB footprint,
-J9 (existing motherboard),1,JST,SM04B-SRSS-TB(LF)(SN),C160404,Existing motherboard J9 WAKE mapping: 1=E 2=B 3=A 4=C,No new quantity required; check exact mating,https://www.lcsc.com/product-detail/C160404.html

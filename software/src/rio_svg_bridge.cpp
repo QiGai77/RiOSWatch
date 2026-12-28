@@ -28,11 +28,12 @@ unsigned select(const RioModel&m){
  unsigned live=rio_svg_live_apps::screen(m);if(live<screen_count)return live;
  if(m.page==RIO_TASKS&&!m.task_detail_open)return find_screen("1-core/13-tasks-list");
  if(m.page==RIO_TASKS&&m.task_detail_open){auto*t=task(m);if(!t||m.approval_valid)return screen_count;if(t->state==RIO_TASK_RUNNING||t->state==RIO_TASK_PAUSED)return find_screen("1-core/10-expanded-running");if(t->state==RIO_TASK_DONE)return find_screen("1-core/11-expanded-done");if(t->state==RIO_TASK_FAILED)return find_screen("1-core/12-expanded-failed");}
- if(m.page!=RIO_HOME||(!m.online&&!m.demo))return screen_count;
+ if(m.page!=RIO_HOME||(!m.online&&!m.demo&&m.device_profile!=RIO_PROFILE_WAVESHARE_146))return screen_count;
  if((has_live_activity(m)||m.task_count)&&m.state!=RIO_LISTENING&&m.state!=RIO_SPEAKING&&!m.conversation_active)return find_screen("1-core/09-compact-running");
  if(m.approval_valid&&m.approval.expires_in_ms)return find_screen("1-core/07-approval");
 
  switch(m.state){
+ case RIO_OFFLINE:if(m.device_profile!=RIO_PROFILE_WAVESHARE_146)return screen_count;[[fallthrough]];
  case RIO_IDLE:return find_screen("1-core/01-home");
  case RIO_LISTENING:return find_screen("1-core/02-listening");
  case RIO_THINKING:return find_screen("1-core/03-thinking");
@@ -107,10 +108,10 @@ static void refresh_activity(Bridge*b,const RioModel&m){
  if(!(m.island_mask&RIO_ISLAND_TASKS)&&!m.approval_valid){rio_island_hide(b->island);state={};}
  b->smart_state=rio_smart_island_refresh(b->smart,&m,state.visible);if(b->smart_state.visible){rio_island_hide(b->island);state.visible=true;state.expanded=b->smart_state.expanded;}
  const auto&s=screens[b->i];bool ring=state.working&&!state.approval||state.expanded&&state.approval;
- for(unsigned i=0;i<s.count;i++){const auto&n=s.nodes[i];auto*o=node(b->v,i);if(n.kind==ART&&n.w>=400&&n.h>=400)visible(o,ring);else if(n.y>=105&&!(n.kind==LABEL&&n.slot&&!strcmp(n.slot,"time")))visible(o,!state.expanded);}
+ for(unsigned i=0;i<s.count;i++){const auto&n=s.nodes[i];auto*o=node(b->v,i);if(n.kind==ART&&n.w>=400&&n.h>=400){visible(o,ring);lv_obj_set_style_image_opa(o,state.expanded?LV_OPA_40:LV_OPA_COVER,0);}else if(n.y>=105&&!(n.kind==LABEL&&n.slot&&!strcmp(n.slot,"time")))visible(o,!state.expanded);}
  visible(b->mascot_hit,!state.expanded);visible(b->blur_seed,state.expanded);visible(b->blur_controls,state.expanded);
- char summary[96];if(state.approval)strcpy(summary,rio_ui_i18n::caption("Waiting for you"));else if(state.active){if(rio_ui_i18n::enabled())snprintf(summary,sizeof summary,"正在处理 %u 个任务",state.active);else snprintf(summary,sizeof summary,"Working on %u task%s",state.active,state.active==1?"":"s");}else if(state.failed){if(rio_ui_i18n::enabled())snprintf(summary,sizeof summary,"%u 个任务失败",state.failed);else snprintf(summary,sizeof summary,"%u task%s failed",state.failed,state.failed==1?"":"s");}else strcpy(summary,rio_ui_i18n::caption("Ready"));
- for(unsigned i=0;i<s.count;i++){const auto&n=s.nodes[i];if(n.kind==LABEL&&n.y>=260&&n.y<290){auto*o=node(b->v,i);set_text_index(b->v,i,summary);lv_obj_set_pos(o,77,265);lv_obj_set_width(o,312);lv_obj_set_style_text_align(o,LV_TEXT_ALIGN_CENTER,0);break;}}
+ char summary[96];if(state.approval)strcpy(summary,rio_ui_i18n::caption("Waiting for you"));else if(state.active){if(rio_ui_i18n::enabled())snprintf(summary,sizeof summary,"正在处理 %u 个任务",state.active);else snprintf(summary,sizeof summary,"Working on %u task%s",state.active,state.active==1?"":"s");}else if(state.failed){if(rio_ui_i18n::enabled())snprintf(summary,sizeof summary,"%u 个任务失败",state.failed);else snprintf(summary,sizeof summary,"%u task%s failed",state.failed,state.failed==1?"":"s");}else strcpy(summary,rio_ui_i18n::caption(!m.online&&!m.demo?"Gateway offline":"Ready"));
+ for(unsigned i=0;i<s.count;i++){const auto&n=s.nodes[i];if(n.kind==LABEL&&n.y>=260&&n.y<290){auto*o=node(b->v,i);lv_label_set_text(o,summary);lv_obj_set_style_text_font(o,rio_ui_fonts::text(26,true),0);lv_obj_set_pos(o,77,265);lv_obj_set_width(o,312);lv_obj_set_style_text_align(o,LV_TEXT_ALIGN_CENTER,0);break;}}
 }
 static void destroy_bridge(lv_event_t*e){auto*b=static_cast<Bridge*>(lv_event_get_user_data(e));if(b->island)rio_island_destroy(b->island);if(b->smart)rio_smart_island_destroy(b->smart);delete b;}
 Bridge* create(lv_obj_t*parent,unsigned i,const RioModel&m,RioCallbacks c){if(i>=screen_count||!g_read)return nullptr;auto*b=new(std::nothrow) Bridge;if(!b)return nullptr;b->i=i;b->cb=c;b->m=m;b->v=rio_svg_native::create(parent,i,{g_read,g_ctx,action,b,false});if(!b->v){delete b;return nullptr;}if(failed_assets(b->v)){rio_svg_native::destroy(b->v);delete b;return nullptr;}lv_obj_add_event_cb(rio_svg_native::root(b->v),destroy_bridge,LV_EVENT_DELETE,b);
@@ -118,6 +119,7 @@ Bridge* create(lv_obj_t*parent,unsigned i,const RioModel&m,RioCallbacks c){if(i>
  if(b->compact||b->task_list)setup_activity(b);
  else if(rio_svg_live_apps::screen(m)==i){b->apps=rio_svg_live_apps::create(b->v,i,m,c);if(!b->apps){rio_svg_native::destroy(b->v);return nullptr;}}
  else if(i==find_screen("1-core/01-home")){b->mascot_hit=hit(root(b),142,70,182,176);attach_target(b->mascot_hit,mascot_event,b,LV_EVENT_PRESSED);attach_target(b->mascot_hit,mascot_event,b,LV_EVENT_LONG_PRESSED);attach_target(b->mascot_hit,mascot_event,b);}
+ else if(i==find_screen("1-core/05-code"))attach_target(hit(root(b),157,349,151,53),task_tap,b);
  else if(i==find_screen("1-core/04-speaking"))attach_target(hit(root(b),120,55,226,184),speech_tap,b);
  else if(i==find_screen("1-core/02-listening")){attach_target(hit(root(b),148,350,55,55),speech_tap,b);attach_target(hit(root(b),264,350,55,55),keyboard_tap,b);}
  refresh(b,m);return b;}
@@ -125,6 +127,22 @@ lv_obj_t* root(Bridge*b){return b?rio_svg_native::root(b->v):nullptr;}unsigned i
 void refresh(Bridge*b,const RioModel&m){
  if(!b)return;b->m=m;align_dynamic(b,"time",m.time[0]?m.time:"--:--",165,20,136,LV_TEXT_ALIGN_CENTER);const char*id=screens[b->i].id;
  if(b->apps){rio_svg_live_apps::refresh(b->apps,m);return;}if(b->island){refresh_activity(b,m);return;}
+ // The original source includes a sample “Tasks 2” and a decorative dot.
+ // Derive counts from the actual model and keep the label clear of the dot.
+ if(m.page==RIO_HOME){const auto&s=screens[b->i];bool taskPill=false;unsigned count=m.task_count;
+  for(unsigned n=0;n<s.count;n++){const auto&nd=s.nodes[n];if(nd.kind==LABEL&&nd.semantic&&nd.y>=360&&nd.y<=375&&(!strcmp(nd.semantic,"Tasks")||!strcmp(nd.semantic,"Tasks 2"))){
+   auto*o=node(b->v,n);char text[32];if(count)snprintf(text,sizeof text,"%s %u",rio_ui_i18n::caption("Tasks"),count);else snprintf(text,sizeof text,"%s",rio_ui_i18n::caption("Tasks"));lv_label_set_text(o,text);lv_obj_set_style_text_font(o,rio_ui_fonts::text(16,true),0);lv_obj_set_pos(o,count?211:218,367);lv_obj_set_width(o,92);lv_obj_set_style_text_align(o,LV_TEXT_ALIGN_LEFT,0);taskPill=true;}}
+  if(taskPill)for(unsigned n=0;n<s.count;n++){const auto&nd=s.nodes[n];if(nd.kind==ART&&nd.w==9&&nd.h==9&&nd.y==371)lv_obj_set_x(node(b->v,n),count?195:202);}
+ }
+ if(!std::strcmp(id,"1-core/01-home")&&m.device_profile==RIO_PROFILE_WAVESHARE_146){
+  const bool offline=!m.online&&!m.demo;
+  const auto&s=screens[b->i];
+  for(unsigned n=0;n<s.count;n++){const auto&nd=s.nodes[n];if(nd.kind!=LABEL||!nd.semantic)continue;
+   if(!std::strcmp(nd.semantic,"Ready")){lv_label_set_text(node(b->v,n),rio_ui_i18n::caption(offline?"Gateway offline":"Ready"));lv_obj_set_style_text_color(node(b->v,n),lv_color_hex(offline?0xA8C7FA:0xE8E7ED),0);}
+   if(!std::strcmp(nd.semantic,"Hold the crown and talk to RIO"))lv_label_set_text(node(b->v,n),rio_ui_i18n::caption(offline?"Connect RIO gateway":"Hold BOOT or the mic to talk"));
+  }
+ }
+
  if(!std::strcmp(id,"3-island-apps/19-calculator")){
   char expr[48]{};if(m.calc.op){const char*op=m.calc.op==RIO_CALC_ADD?"+":m.calc.op==RIO_CALC_SUB?"−":m.calc.op==RIO_CALC_MUL?"×":"÷";snprintf(expr,sizeof expr,"%.10g %s",m.calc.lhs,op);}
   align_dynamic(b,"calc_expression",expr,78,57,278,LV_TEXT_ALIGN_RIGHT);align_dynamic(b,"calc_result",m.calc.display[0]?m.calc.display:"0",78,81,278,LV_TEXT_ALIGN_RIGHT);

@@ -1,6 +1,8 @@
 <h1 align="center">RiOS Watch 0.1.0</h1>
 <p align="center">Your personal agent, within reach.</p>
 <p align="center"><a href="README.md">中文</a> · <a href="#quick-start">Quick start</a> · <a href="#roadmap">Roadmap</a> · <a href="LICENSE">MIT</a></p>
+> **Hardware direction:** RiOS is now a software-first Agent watch for the off-the-shelf Waveshare ESP32-S3-Touch-LCD-1.46 (412 × 412 IPS). Custom PCB work is discontinued; previous designs remain in Git history. Hardware bring-up pending. [Board and build guide](device/boards/waveshare_146/README.md).
+
 
 RiOS is an **agent-first round-watch software prototype**. Delegate work by voice, execute on an authorized PC or private gateway, then review approvals, progress, screenshots and files on your wrist. ESP32-S3 runs the native LVGL/FreeRTOS interface; Pi Durable runs on the trusted host.
 
@@ -15,7 +17,7 @@ RiOS is an **agent-first round-watch software prototype**. Delegate work by voic
 - Native task cards, review, cancel, verified attachments, PDF/Word/PPT/Excel/code/text/image previews.
 - Existing Connect workflow for scoped computer terminal, workspace files and restricted device operations; separately authorized local device operator.
 - Nine read-only GitHub/Gmail/Calendar/Drive actions. Real account credentials and authorization are not included.
-- Basic watch apps, music and notification/phone pairing interfaces; GPS and heart-rate hardware still require a board integration.
+- 22 applications grouped into Agent, Everyday, Connected and Tools. BOOT short press returns home, hold to talk. No on-board heart-rate or GPS claims, and battery voltage is not a fabricated fuel-gauge percentage.
 
 **Local measurements:** mock network task control 535 → 5 ms; actual Pi/localhost second-step review 78.6 → 28.1 ms median; real CPU Chinese Small ASR 5.80 → 2.74 s median; Piper 1.45 → 0.44 s median. These are host measurements, not wearable-radio or real model inference benchmarks. See [watch latency](docs/0.1.0/WATCH-LATENCY.md), [resident speech](docs/0.1.0/VOICE-LATENCY.md), and [multi-step testing](docs/0.1.0/MULTISTEP.md).
 
@@ -60,7 +62,7 @@ Historical ESP32-S3 build used Arduino CLI 1.6.1, core 3.3.11. The earlier compi
 
 ## Current stability updates
 
-Lost-touch cancellation prevents erroneous taps; provider failures become terminal and reapproval is required for retries; revision-guarded owner memory prevents stale edits/deletes. Power and MAXM86161A drivers stay disabled until verified hardware is installed. [Hardware source](../hardware/README.md) is independent and remains REVIEW-HOLD.
+Lost-touch cancellation prevents erroneous taps; provider failures become terminal and reapproval is required for retries; revision-guarded owner memory prevents stale edits/deletes. Power and MAXM86161A drivers stay disabled until verified hardware is installed. [Hardware source](device/boards/waveshare_146/README.md) is the active development platform; actual board validation pending.
 
 ## Roadmap
 

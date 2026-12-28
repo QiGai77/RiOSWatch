@@ -1,5 +1,6 @@
 #include "rio_svg_bridge.h"
 #include "rio_host.h"
+#include "../device/boards/waveshare_146/bsp/rio_waveshare_scale.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -60,9 +61,17 @@ void rgb(uint16_t p,uint8_t* out) {
 }
 // PNG RGB8, zlib stored blocks. No dependency on SDL/libpng/FFmpeg.
 // Screenshot bytes come only from the real LVGL flush buffer.
-std::vector<uint8_t> png_bytes() {
-  std::vector<uint8_t> scan(RIO_H*(RIO_W*3+1));
-  for(size_t y=0;y<RIO_H;++y)for(size_t x=0;x<RIO_W;++x)rgb(fb[y*RIO_W+x],&scan[y*(RIO_W*3+1)+1+x*3]);
+uint16_t pixel_at(int x,int y,bool panel){
+  if(!panel)return fb[y*RIO_W+x];
+  // SPD2010 board sampling; the real circular panel has no visible corners.
+  const int dx=2*x+1-rio_ws146::physical,dy=2*y+1-rio_ws146::physical;
+  if(dx*dx+dy*dy>rio_ws146::physical*rio_ws146::physical)return 0;
+  return fb[rio_ws146::sample(y)*RIO_W+rio_ws146::sample(x)];
+}
+std::vector<uint8_t> png_bytes(bool panel) {
+  const int w=panel?rio_ws146::physical:RIO_W,h=panel?rio_ws146::physical:RIO_H;
+  std::vector<uint8_t> scan(h*(w*3+1));
+  for(int y=0;y<h;++y)for(int x=0;x<w;++x)rgb(pixel_at(x,y,panel),&scan[y*(w*3+1)+1+x*3]);
   uint32_t ad_a=1,ad_b=0;
   for(uint8_t b:scan){ad_a=(ad_a+b)%65521u;ad_b=(ad_b+ad_a)%65521u;}
   std::vector<uint8_t> z{0x78,0x01};
@@ -75,7 +84,7 @@ std::vector<uint8_t> png_bytes() {
   }
   put_u32(z,(ad_b<<16)|ad_a);
   std::vector<uint8_t> png{137,80,78,71,13,10,26,10},ihdr;
-  put_u32(ihdr,RIO_W);put_u32(ihdr,RIO_H);ihdr.insert(ihdr.end(),{8,2,0,0,0});
+  put_u32(ihdr,w);put_u32(ihdr,h);ihdr.insert(ihdr.end(),{8,2,0,0,0});
   chunk(png,"IHDR",ihdr);chunk(png,"IDAT",z);chunk(png,"IEND",{});
   return png;
 }
@@ -130,7 +139,7 @@ void swipe(int x1,int y1,int x2,int y2,uint32_t ms,TickCallback cb) {
   set_pointer(x2,y2,false);advance(40,cb);
 }
 void refresh(){if(display)lv_refr_now(display);}
-bool snapshot(const std::string& path) {
+bool snapshot(const std::string& path,bool panel) {
   refresh();
   if(!flushes)return false;
   std::filesystem::path f(path);
@@ -138,10 +147,11 @@ bool snapshot(const std::string& path) {
   std::ofstream s(f,std::ios::binary);
   if(!s)return false;
   if(f.extension()==".ppm"){
-    s<<"P6\n"<<RIO_W<<" "<<RIO_H<<"\n255\n";
-    for(uint16_t p:fb){uint8_t pix[3];rgb(p,pix);s.write(reinterpret_cast<const char*>(pix),3);}
+    const int w=panel?rio_ws146::physical:RIO_W,h=panel?rio_ws146::physical:RIO_H;
+    s<<"P6\n"<<w<<" "<<h<<"\n255\n";
+    for(int y=0;y<h;++y)for(int x=0;x<w;++x){uint8_t pix[3];rgb(pixel_at(x,y,panel),pix);s.write(reinterpret_cast<const char*>(pix),3);}
   } else if(f.extension()==".png"){
-    auto bytes=png_bytes();s.write(reinterpret_cast<const char*>(bytes.data()),std::streamsize(bytes.size()));
+    auto bytes=png_bytes(panel);s.write(reinterpret_cast<const char*>(bytes.data()),std::streamsize(bytes.size()));
   }else return false;
   return bool(s);
 }
@@ -170,6 +180,8 @@ uint32_t tick_ms(){return elapsed;}
 
 namespace {
 using namespace rio_host;
+static bool panel_pixels=false;
+int input_coord(int p){if(!panel_pixels)return p;if(p<0||p>=rio_ws146::physical)throw std::runtime_error("physical touch out of range");return rio_ws146::touch_coord(p);}
 static constexpr const char* pages[]={"HOME","TASKS","APPS","APP_DETAIL","ATTACHMENTS","MUSIC","APPROVAL_DETAIL"};
 static constexpr const char* states[]={"IDLE","LISTENING","THINKING","SPEAKING","SEARCH","CODE","DOCUMENT","COMPUTER","PHONE","REMINDER","PLAYING","DONE","APPROVAL","OFFLINE"};
 static constexpr const char* apps[]={"CLOCK","WEATHER","CALENDAR","ALARM","TIMER","STOPWATCH","MUSIC","SETTINGS","BATTERY","WORLD_CLOCK","NOTIFICATIONS","LEVEL","NOISE","CAMERA","ABOUT","CALCULATOR","FLASHLIGHT","CONTROLS","HEALTH","FILES","WORKOUT","HEALTH_HISTORY","MINI_APPS","PHONE","LOCAL_MUSIC","CONNECTORS","SKILLS","AUTOMATIONS"};
@@ -206,10 +218,10 @@ int run_line(const std::string& line,bool demo){
   std::string op;if(!(in>>op)||op[0]=='#')return 0;
   if(op=="quit")return 1;
   if(op=="wait"){advance_app(duration(in));}
-  else if(op=="tap"){int x=arg<int>(in),y=arg<int>(in);tap(x,y,gateway_tick);advance_app(120);}
-  else if(op=="hold"){int x=arg<int>(in),y=arg<int>(in);hold(x,y,duration(in),gateway_tick);advance_app(120);}
-  else if(op=="swipe"){int x1=arg<int>(in),y1=arg<int>(in),x2=arg<int>(in),y2=arg<int>(in);swipe(x1,y1,x2,y2,duration(in),gateway_tick);advance_app(150);}
-  else if(op=="snapshot"){auto f=strarg(in);if(!snapshot(f))throw std::runtime_error("snapshot failed "+f);std::cout<<"SNAPSHOT "<<f<<" flushes="<<flush_count()<<'\n';}
+  else if(op=="tap"){int x=arg<int>(in),y=arg<int>(in);tap(input_coord(x),input_coord(y),gateway_tick);advance_app(120);}
+  else if(op=="hold"){int x=arg<int>(in),y=arg<int>(in);hold(input_coord(x),input_coord(y),duration(in),gateway_tick);advance_app(120);}
+  else if(op=="swipe"){int x1=arg<int>(in),y1=arg<int>(in),x2=arg<int>(in),y2=arg<int>(in);swipe(input_coord(x1),input_coord(y1),input_coord(x2),input_coord(y2),duration(in),gateway_tick);advance_app(150);}
+  else if(op=="snapshot"){auto f=strarg(in);if(!snapshot(f,panel_pixels))throw std::runtime_error("snapshot failed "+f);std::cout<<"SNAPSHOT "<<f<<" flushes="<<flush_count()<<'\n';}
   else if(op=="crown"){rio_app_input_crown_click();advance_app(120);}
   else if(op=="turn"){rio_app_input_crown_turn(arg<int>(in));advance_app(120);}
   else if(op=="plus"){rio_app_input_plus();advance_app(120);}
@@ -318,13 +330,15 @@ void run_stream(std::istream& in,bool demo,rio_host_time::FitnessStore& fitness)
 }
 }
 int main(int argc,char**argv){
-  bool demo=false,interactive=false,initialized=false,legacy_ui=false;std::string output,script,svg_asset_path;
+  bool demo=false,interactive=false,initialized=false,legacy_ui=false,waveshare=false;std::string output,script,svg_asset_path;
   rio_host_assets::Pack svg_pack;
   uint32_t wait_ms=250;std::string settings_path,gateway_endpoint,fitness_path,app_pubkey,app_store,app_import;
   try{
     for(int i=1;i<argc;++i){
       std::string a=argv[i];auto next=[&](){if(++i>=argc)throw std::runtime_error("missing argument "+a);return std::string(argv[i]);};
       if(a=="--demo")demo=true;
+      else if(a=="--waveshare")waveshare=true;
+      else if(a=="--panel-pixels"){panel_pixels=true;waveshare=true;}
       else if(a=="--interactive")interactive=true;
 #ifdef RIO_ENABLE_GATEWAY
       else if(a=="--gateway")gateway_endpoint=next();
@@ -339,7 +353,7 @@ int main(int argc,char**argv){
 #endif
       else if(a=="--script")script=next();
       else if(a=="--wait"){auto v=std::stoul(next());if(v>300000)throw std::runtime_error("wait out of range");wait_ms=uint32_t(v);}
-      else if(a=="--help"){std::cout<<"rios_watch [--demo] [--output path.png|.ppm] [--script commands.txt] [--interactive] [--wait ms] [--settings path] [--fitness-file owner-path] [--svg-assets asset-pack]\n";
+      else if(a=="--help"){std::cout<<"rios_watch [--waveshare] [--panel-pixels] [--demo] [--output path.png|.ppm] [--script commands.txt] [--interactive] [--wait ms] [--settings path] [--fitness-file owner-path] [--svg-assets asset-pack]\n";
 #ifdef RIO_ENABLE_GATEWAY
       std::cout<<"Optional --gateway http://127.0.0.1:8765 (token in RIO_GATEWAY_TOKEN)\n";
 #endif
@@ -348,7 +362,7 @@ int main(int argc,char**argv){
     }
     if(!init())throw std::runtime_error("LVGL init failed");initialized=true;
     svg_pack.open(svg_asset_path,legacy_ui);
-    rio_app_init(demo);
+    rio_app_init_profile(demo,waveshare?RIO_PROFILE_WAVESHARE_146:RIO_PROFILE_REFERENCE);
 #ifdef RIO_ENABLE_MINI_APPS
     std::unique_ptr<RioMiniHost> mini;
     if(!app_pubkey.empty()||!app_store.empty()||!app_import.empty()){
@@ -374,7 +388,7 @@ int main(int argc,char**argv){
     if(!script.empty()){std::ifstream in(script);if(!in)throw std::runtime_error("can't open script "+script);run_stream(in,demo,fitness);}
     if(interactive)run_stream(std::cin,demo,fitness);
     if(output.empty()&&script.empty()&&!interactive)output="host-home.png";
-    if(!output.empty()&&!snapshot(output))throw std::runtime_error("snapshot failed");
+    if(!output.empty()&&!snapshot(output,panel_pixels))throw std::runtime_error("snapshot failed");
     settings.sync();fitness.sync();state_log();
 #ifdef RIO_ENABLE_GATEWAY
     gateway.reset();

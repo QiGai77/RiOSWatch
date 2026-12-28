@@ -68,6 +68,7 @@ struct RioEspI2s {
 namespace {
 bool amp_set(RioEspI2s* a,bool on){
  a->amp_off_confirmed.store(false);
+ if(a->c.fixed_amp_no_gpio)return true;
  if(a->c.amp_enable_checked){
   const bool ok=a->c.amp_enable_checked(a->c.amp_ctx,on);
   a->amp_off_confirmed.store(ok&&!on);

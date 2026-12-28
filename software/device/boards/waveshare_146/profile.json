@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "board_id": "waveshare-esp32-s3-touch-lcd-1.46",
+  "release": "DEVELOPMENT",
+  "flashable": false,
+  "vendor": "Waveshare",
+  "reference": "https://docs.waveshare.com/ESP32-S3-Touch-LCD-1.46",
+  "vendor_revision": "363332185e07142e786e64c4cbee5c6c1ea43623",
+  "resolution": [
+    412,
+    412
+  ],
+  "logical_resolution": [
+    466,
+    466
+  ],
+  "flash_mb": 16,
+  "psram_mb": 8,
+  "gpio": {
+    "lcd_d0": 46,
+    "lcd_d1": 45,
+    "lcd_d2": 42,
+    "lcd_d3": 41,
+    "lcd_sck": 40,
+    "lcd_cs": 21,
+    "lcd_te": 18,
+    "backlight": 5,
+    "i2c_sda": 11,
+    "i2c_scl": 10,
+    "touch_int": 4,
+    "boot": 0,
+    "power_key": 6,
+    "power_hold": 7,
+    "battery_adc": 8,
+    "mic_bclk": 15,
+    "mic_ws": 2,
+    "mic_data": 39,
+    "spk_bclk": 48,
+    "spk_ws": 38,
+    "spk_data": 47,
+    "sd_miso": 16,
+    "sd_mosi": 17,
+    "sd_sck": 14,
+    "rtc_int": 9
+  },
+  "i2c": {
+    "expander": 32,
+    "touch": 83,
+    "imu": 107,
+    "rtc": 81
+  },
+  "expander": {
+    "touch_reset_bit": 0,
+    "lcd_reset_bit": 1,
+    "sd_cs_bit": 2
+  },
+  "capabilities": {
+    "touch": true,
+    "microphone": true,
+    "speaker": true,
+    "imu": true,
+    "rtc": true,
+    "micro_sd": true,
+    "heart_rate": false,
+    "gnss": false,
+    "crown_encoder": false,
+    "haptic": false
+  },
+  "qualification": "compile and host only; physical bring-up required"
+}

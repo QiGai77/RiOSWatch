@@ -109,7 +109,7 @@ bool rio_device_init(const RioDeviceConfig* cfg) {
   lv_indev_set_long_press_time(pointer,550);
   lv_indev_set_scroll_limit(pointer,10);
  }
- rio_app_init(c.demo);
+ rio_app_init_profile(c.demo,c.profile==RIO_PROFILE_WAVESHARE_146?RIO_PROFILE_WAVESHARE_146:RIO_PROFILE_REFERENCE);
  rio_app_set_service(c.service,c.service_ctx,c.service_connected);
  stats.initialized=true;apply_audio();
  return true;

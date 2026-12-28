@@ -7,11 +7,13 @@
   <img alt="Pi Durable" src="https://img.shields.io/badge/Pi_Durable-1.12.0-64748b?style=flat-square">
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-475569?style=flat-square"></a>
 </p>
+> **新方向：** RiOS 专注 Agent 架构与原生手表软件，硬件采用微雪 ESP32-S3-Touch-LCD-1.46（412 × 412 IPS）。停止自研 PCB，历史设计保留在 Git 记录中。实机验证待完成。[开发板与构建指南](device/boards/waveshare_146/README.md)。
+
 <p align="center"><a href="README.en.md">English</a> · <a href="#快速开始">快速开始</a> · <a href="#系统架构">架构</a> · <a href="#开发状态">开发状态</a></p>
 
 ---
 
-RiOS 是一个 **Agent-first 圆屏智能手表软件原型**。用语音交代工作，让授权的电脑或私有网关执行，再在手腕查看审批、进度、截图与文件。手表不是缩小版桌面，不需要把复杂应用搬进 1.43 英寸屏幕。
+RiOS 是一个 **Agent-first 圆屏智能手表软件原型**。用语音交代工作，让授权的电脑或私有网关执行，再在手腕查看审批、进度、截图与文件。手表不是缩小版桌面，不需要把复杂应用搬进 1.46 英寸屏幕。
 
 0.1.0 将真正的 Pi Durable SDK 接入默认 Agent 运行路径；ESP32-S3 上运行 FreeRTOS 与原生 LVGL，保持轻量。重计算和工具调用留在可信主机。
 
@@ -31,7 +33,7 @@ RiOS 是一个 **Agent-first 圆屏智能手表软件原型**。用语音交代�
 | **Files** | PDF、Word、PPT、Excel、纯文本、代码、图片预览，资源管理与全屏分页缩放。 |
 | **基础手表** | 时钟、闹钟、计时、日历、天气、音乐、通知；Android 配对和心率/GPS/运动接口，实物待验收。 |
 
-首页以 AI 为主，长按进入 Applications；表冠导航与语音，+ / − 继续或停止任务。实体按钮、面板和音频仍取决于实际 BSP。
+首页以 AI 为主，触控进入 Agent、日常、互联、工具四组共 22 个应用。短按 BOOT 返回首页，长按 BOOT 对话，也可以在屏幕上操作。没有实体表冠、加减键、心率与 GPS；不显示未接入的本地音乐和小程序入口。电池只显示 ADC 电压。
 
 ### 0.1.0 · 更快、更轻
 
@@ -129,7 +131,7 @@ bash device/rtos/build-rtos.sh . build-rtos
 - Agent 模型响应异常、搜索断流进入终态，保留已完成结果，重试须重新审核。
 - 私人记忆使用精确 revision 保护，防止并发覆盖和同名记录误删。
 - R30 电源接口与 MAXM86161A 采样、质量门控，默认禁用未验证硬件。
-- [独立硬件工程](../hardware/README.md) 的 Gerber 仍为 REVIEW-HOLD。
+- [微雪开发板适配](device/boards/waveshare_146/README.md) 的 Gerber 仍为 REVIEW-HOLD。
 
 ## 开发状态
 

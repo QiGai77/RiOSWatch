@@ -35,7 +35,7 @@ struct AppView {
     lv_obj_t* art[10]{}; float sand=1.f;
     lv_obj_t* gallery[6]{}; int gallery_n=0,gallery_group=0; uint8_t gallery_ids[6]{};
     lv_obj_t* zones[3]{}; lv_obj_t* calendar=nullptr; int calendar_day=-1;
-    RioCallbacks cb{}; RioPage page=RIO_HOME; RioApp app=RIO_APP_ABOUT; Binding binding[40]{}; size_t used=0;
+    RioCallbacks cb{}; RioDeviceProfile profile=RIO_PROFILE_REFERENCE; RioPage page=RIO_HOME; RioApp app=RIO_APP_ABOUT; Binding binding[40]{}; size_t used=0;
     uint32_t timer_max=0; uint8_t focus=0xff;
     lv_obj_t* notification_cta[8]{};
     lv_obj_t* service_rows[8]{},* service_titles[8]{},* service_bodies[8]{},* service_meta[8]{};
@@ -169,22 +169,23 @@ void gallery_focus(AppView* a,uint8_t id){
 void gallery_swipe(lv_event_t* e){
     auto* a=static_cast<AppView*>(lv_event_get_user_data(e));auto* indev=lv_indev_active();
     if(!a||!indev||!a->cb.dispatch)return;
-    auto direction=lv_indev_get_gesture_dir(indev);int next=a->gallery_group;
+    const auto& catalog=rio_launcher::catalog(a->profile);auto direction=lv_indev_get_gesture_dir(indev);int next=a->gallery_group;
     if(direction==LV_DIR_LEFT)++next;else if(direction==LV_DIR_RIGHT)--next;else return;
-    if(next>=0&&next<rio_launcher::groups){lv_indev_wait_release(indev);a->cb.dispatch(RIO_ACT_GALLERY_FOCUS,rio_launcher::order[rio_launcher::starts[next]],a->cb.ctx);}
+    if(next>=0&&next<catalog.groups){lv_indev_wait_release(indev);a->cb.dispatch(RIO_ACT_GALLERY_FOCUS,catalog.order[catalog.starts[next]],a->cb.ctx);}
 }
 void gallery(AppView* a,const RioModel* m){
-    a->gallery_group=rio_launcher::group(m->app_focus);
+    const auto& catalog=rio_launcher::catalog(m->device_profile);a->profile=m->device_profile;
+    a->gallery_group=catalog.group(m->app_focus);
     a->clock=label(a->main,m->time[0]?m->time:"--:--",153,10,160,20,MUTED);
     if(m->demo)label(a->main,"DEMO",188,34,90,16,MUTED);
-    a->title=label(a->main,rio_launcher::names[a->gallery_group],125,62,266,28,TEXT);
+    a->title=label(a->main,catalog.names[a->gallery_group],125,62,266,28,TEXT);
     button(a,a->main,LV_SYMBOL_HOME,62,65,54,54,RIO_ACT_HOME);
     lv_obj_add_flag(a->main,LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(a->main,LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_event_cb(a->main,gallery_swipe,LV_EVENT_GESTURE,a);
-    const int first=rio_launcher::starts[a->gallery_group],end=rio_launcher::starts[a->gallery_group+1];
+    const int first=catalog.starts[a->gallery_group],end=catalog.starts[a->gallery_group+1];
     for(int i=first;i<end;++i){
-        const Item* item=item_for(rio_launcher::order[i]);if(!item)continue;
+        const Item* item=item_for(catalog.order[i]);if(!item)continue;
         const int slot=a->gallery_n++,row=slot/2,col=slot%2;
         const bool lone=i==end-1&&(end-first)%2;
         int x=lone?151:64+col*176,y=124+row*90;
@@ -193,6 +194,12 @@ void gallery(AppView* a,const RioModel* m){
         auto* card=lv_button_create(a->main);plain(card,CARD,LV_OPA_COVER,26);
         lv_obj_set_size(card,162,spacious?104:82);lv_obj_set_pos(card,x,y);
         lv_obj_set_style_bg_color(card,rio_theme::color(0x42434A),LV_STATE_PRESSED);
+        if(m->device_profile==RIO_PROFILE_WAVESHARE_146){
+            lv_obj_set_style_border_width(card,1,0);lv_obj_set_style_border_color(card,rio_theme::color(0x303238),0);
+            bool remote=item->app==RIO_APP_PHONE||item->app==RIO_APP_MUSIC||item->app==RIO_APP_CAMERA||item->app==RIO_APP_WEATHER||
+                item->app==RIO_APP_CONNECTORS||item->app==RIO_APP_SKILLS||item->app==RIO_APP_AUTOMATIONS||item->app==RIO_APP_FILES||item->app==RIO_APP_NOTIFICATIONS;
+            auto* dot=box(card,139,12,7,7,remote?0xADC6F9:0xA2D9D1,4);lv_obj_remove_flag(dot,LV_OBJ_FLAG_CLICKABLE);
+        }
         lv_obj_add_flag(card,LV_OBJ_FLAG_GESTURE_BUBBLE);
         auto* icon=box(card,60,spacious?15:6,42,42,item->color,21);
         lv_obj_add_event_cb(icon,rio_launcher::draw_icon,LV_EVENT_DRAW_MAIN,(void*)(uintptr_t)item->app);
@@ -203,13 +210,13 @@ void gallery(AppView* a,const RioModel* m){
         a->gallery[slot]=card;a->gallery_ids[slot]=item->app;
         bind(a,card,RIO_ACT_DETAIL,(uint32_t)item->app);
     }
-    char page[24];std::snprintf(page,sizeof page,"%d / %d",a->gallery_group+1,rio_launcher::groups);
+    char page[24];std::snprintf(page,sizeof page,"%d / %d",a->gallery_group+1,catalog.groups);
     label(a->main,page,194,413,78,18,MUTED);
     const int prev=a->gallery_group-1,next=a->gallery_group+1;
-    auto p=button(a,a->main,LV_SYMBOL_LEFT,137,398,54,46,RIO_ACT_GALLERY_FOCUS,prev>=0?rio_launcher::order[rio_launcher::starts[prev]]:0);
-    auto n=button(a,a->main,LV_SYMBOL_RIGHT,275,398,54,46,RIO_ACT_GALLERY_FOCUS,next<rio_launcher::groups?rio_launcher::order[rio_launcher::starts[next]]:0);
+    auto p=button(a,a->main,LV_SYMBOL_LEFT,137,398,54,46,RIO_ACT_GALLERY_FOCUS,prev>=0?catalog.order[catalog.starts[prev]]:0);
+    auto n=button(a,a->main,LV_SYMBOL_RIGHT,275,398,54,46,RIO_ACT_GALLERY_FOCUS,next<catalog.groups?catalog.order[catalog.starts[next]]:0);
     if(prev<0)lv_obj_add_state(p.o,LV_STATE_DISABLED);
-    if(next>=rio_launcher::groups)lv_obj_add_state(n.o,LV_STATE_DISABLED);
+    if(next>=catalog.groups)lv_obj_add_state(n.o,LV_STATE_DISABLED);
 }
 bool valid_time(const RioModel* m,std::time_t& now,std::tm& local){
     if(!m->civil_time_valid)return false;
@@ -541,7 +548,7 @@ void detail(AppView* a,const RioModel* m){
         a->service_controls[0]=button(a,a->main,"Ask RIO",157,359,152,45,RIO_ACT_CHAT,0,true).o;
         break;}
     case RIO_APP_CAMERA:show_pair(a,LV_SYMBOL_IMAGE,"Camera unavailable","Connect the RIO gateway.","No camera access");break;
-    default:show_pair(a,LV_SYMBOL_LIST,"RiOS Watch","LVGL 9.4  •  466 x 466","RiOS " RIO_VERSION);break;
+    default:show_pair(a,LV_SYMBOL_LIST,"RiOS Watch",m->device_profile==RIO_PROFILE_WAVESHARE_146?"Waveshare 1.46 · 412 x 412":"Native LVGL reference","RiOS " RIO_VERSION);break;
     }
 }
 void clear_fields(AppView* a){
@@ -552,7 +559,7 @@ void clear_fields(AppView* a){
 }
 void build(AppView* a,const RioModel* m){
     if(a->main)lv_obj_delete(a->main);
-    clear_fields(a);a->page=m->page;a->app=m->page==RIO_MUSIC?RIO_APP_MUSIC:m->app;
+    clear_fields(a);a->profile=m->device_profile;a->page=m->page;a->app=m->page==RIO_MUSIC?RIO_APP_MUSIC:m->app;
     a->main=box(a->view,0,0,RIO_W,RIO_H,BG);
     if(m->page==RIO_APPS)gallery(a,m);else detail(a,m);
 }
@@ -728,6 +735,7 @@ void update(AppView* a,const RioModel* m){
         if(s.valid&RIO_SENSOR_STEPS){std::snprintf(buf,sizeof buf,"%lu",(unsigned long)s.steps_today);text(a->utility[2],buf);}else text(a->utility[2],"--");
         text(a->detail,(s.valid&(RIO_SENSOR_HEART|RIO_SENSOR_SPO2|RIO_SENSOR_STEPS))?"Sensor report, not medical advice":"Requires actual sensors");break;}
     case RIO_APP_BATTERY:
+        if(m->device_profile==RIO_PROFILE_WAVESHARE_146){if(m->local_sensors.valid&RIO_SENSOR_VOLTAGE){std::snprintf(buf,sizeof buf,"%.2f V",m->local_sensors.battery_mv/1000.f);numeral(a->primary,buf);text(a->secondary,"Battery voltage");text(a->detail,"Charge level not measured");}else{numeral(a->primary,"-- V");text(a->secondary,"Battery voltage unavailable");text(a->detail,"No local reading");}if(a->arc)lv_arc_set_value(a->arc,0);break;}
         if(m->local_sensors.valid&RIO_SENSOR_BATTERY){const auto&s=m->local_sensors;unsigned pct=unsigned(std::round(s.battery_pct));std::snprintf(buf,sizeof buf,"%u%%",pct);numeral(a->primary,buf);text(a->secondary,"Local device battery");text(a->detail,s.valid&RIO_SENSOR_CHARGING?(s.charging?"Charging":"Not charging"):"Charging status unknown");if(a->arc)lv_arc_set_value(a->arc,pct);break;}
         if(current_or_stale(m->watch_services.battery_pct)){const auto&s=m->watch_services;const unsigned pct=unsigned(std::round(s.battery_pct.value));std::snprintf(buf,sizeof buf,"%u%%",pct);numeral(a->primary,buf);text(a->secondary,s.battery_pct.status==RIO_DATA_STALE?"Stale reading":"Device battery");text(a->detail,available(s.charging)?s.charging.value>0.5?"Charging":"Not charging":"Charging status unknown");if(a->arc)lv_arc_set_value(a->arc,pct);break;}
         if(m->demo && m->battery<=100){std::snprintf(buf,sizeof buf,"%u%%",std::min<unsigned>(m->battery,100));numeral(a->primary,buf);text(a->secondary,"Preview value");text(a->detail,"Not measured on a watch");}
@@ -793,6 +801,6 @@ extern "C" void rio_apps_refresh(lv_obj_t* view,const RioModel* m){
     if(!view||!m)return;
     auto* a=static_cast<AppView*>(lv_obj_get_user_data(view));if(!a)return;
     const RioApp app=m->page==RIO_MUSIC?RIO_APP_MUSIC:m->app;
-    if(a->page!=m->page||(m->page==RIO_APPS&&a->gallery_group!=rio_launcher::group(m->app_focus))||(m->page!=RIO_APPS&&a->app!=app))build(a,m);
+    if(a->profile!=m->device_profile||a->page!=m->page||(m->page==RIO_APPS&&a->gallery_group!=rio_launcher::catalog(m->device_profile).group(m->app_focus))||(m->page!=RIO_APPS&&a->app!=app))build(a,m);
     update(a,m);
 }

@@ -296,7 +296,7 @@ extern "C" void rio_home_refresh(lv_obj_t* view,const RioModel* model){
   else if(h->island_state.failed)snprintf(summary,sizeof summary,"%u task%s failed",h->island_state.failed,h->island_state.failed==1?"":"s");
   else snprintf(summary,sizeof summary,"Ready");
   lv_label_set_text(h->status,summary);lv_obj_set_style_text_font(h->status,&rio_google_sans_20,0);lv_obj_set_style_text_color(h->status,color(0xE8E7ED),0);lv_obj_align(h->status,LV_ALIGN_TOP_MID,0,264);
-  lv_label_set_text(h->caption,"Hold the crown and talk to RIO");lv_obj_set_style_text_font(h->caption,&rio_google_sans_14,0);lv_obj_align(h->caption,LV_ALIGN_TOP_MID,0,295);
+  lv_label_set_text(h->caption,"Hold BOOT or the mic to talk");lv_obj_set_style_text_font(h->caption,&rio_google_sans_14,0);lv_obj_align(h->caption,LV_ALIGN_TOP_MID,0,295);
   bool flow=(h->island_state.working&&!h->island_state.approval)||(h->island_state.approval&&h->island_state.expanded);bool loaded=flow&&load_ring(h,RIO_SPEAKING);show(h->smooth_halo,loaded);
   for(auto*o:h->ring)show(o,flow&&!loaded);
  }else{show(h->touch,true);show(h->status,true);show(h->caption,true);}

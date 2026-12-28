@@ -28,6 +28,7 @@ struct RioEspI2sConfig {
  void (*amp_enable)(void*,bool);void* amp_ctx;
  // R30 must use the checked callback, never the legacy void callback.
  bool (*amp_enable_checked)(void*,bool)=nullptr;
+ bool fixed_amp_no_gpio=false; // PCM5101 board; no hardware-off claim
 };
 // Call only with measured word shift and checked, physically qualified amp control.
 constexpr RioEspI2sConfig rio_r33_audio_pins(uint8_t measured_shift,bool (*checked_amp)(void*,bool),void* ctx){return {rio_r33::mic_bclk,rio_r33::mic_ws,rio_r33::mic_data,rio_r33::spk_bclk,rio_r33::spk_ws,rio_r33::spk_data,false,measured_shift,nullptr,ctx,checked_amp};}

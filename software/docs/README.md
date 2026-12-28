@@ -7,7 +7,7 @@
 - [本地语音](../gateway/LOCAL_VOICE.md) · [个人记忆及提醒](personal/README.md)
 - [电脑与手机连接](CONNECT-V2.md) · [Android 伴侣](../companion/android/) · [授权连接器](../gateway/connectors/README.md)
 - [日常应用](DAILY_APPS.md) · [任务界面](TASK-VIEW.md) · [原生界面验收](ui/README.md)
-- [主机编译](HOST_BUILD.md) · [FreeRTOS / ESP32](../device/rtos/README.md) · [硬件](../../hardware/README.md)
+- [主机编译](HOST_BUILD.md) · [FreeRTOS / ESP32](../device/rtos/README.md) · [硬件](../device/boards/waveshare_146/README.md)
 
 ## 验证
 

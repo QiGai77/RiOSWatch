@@ -29,4 +29,6 @@ g++ -std=c++17 -O2 -I../../include -Ifirmware firmware/rio_ppg.cpp firmware/rio_
 "$out/ppg"
 g++ -std=c++17 -O2 -pthread -I../../tests/fixtures/ppg-wire -I../../tests/fixtures/r30-wire -I../../include -Ifirmware firmware/rio_ppg_wire.cpp ../../tests/ppg_wire_smoke.cpp -o "$out/ppg_wire"
 "$out/ppg_wire"
+g++ -std=c++17 -O2 tests/waveshare_scale_host.cpp -o "$out/waveshare_scale"
+"$out/waveshare_scale"
 python3 scripts/test_target_manifest.py

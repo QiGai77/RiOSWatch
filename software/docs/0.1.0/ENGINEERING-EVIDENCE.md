@@ -1,3 +1,5 @@
+> Historical evidence for the retired custom PCB, retained for traceability. The current target is [Waveshare 1.46](../../device/boards/waveshare_146/README.md). No claims here qualify the new physical board.
+
 # RiOS 工程验收索引
 
 2026-12-27 · 关于 [PR #9](https://github.com/QiGai77/RiOS-Watch/pull/9) 的可复核记录。以下结果关联固定提交与 CI，非当前版本的自动评分；以 Actions 最新结果为准。主机验证、目标编译和实体设备验收始终分开。
@@ -24,7 +26,7 @@
 [软件 Demo 基线 4f304a3 的编译日志](https://github.com/QiGai77/RiOS-Watch/actions/runs/52096544686/job/161087442742)：
 
 - Arduino CLI 1.6.1，ESP32 core 3.3.11，固定 LVGL。
-- 板型 `rios-r31-main-r29-ppg-r32-crown`；[统一板型合同](../../device/boards/rios_r31/README.md)，双 4 MiB 槽。
+- 板型 `rios-r31-main-r29-ppg-r32-crown`；[统一板型合同](../../device/boards/waveshare_146/README.md)，双 4 MiB 槽。
 - 镜像 2,908,016 B；静态 RAM 203,088 B（61%）。源清单 SHA-256 `2bd40bc938e8381bdedf217deb8b8387234fefe098513e64a09e9b11ebe69e87`。
 - 暂存清单 SHA-256 `a7ec3824240211e2109865c936f3aa0f65d96d7dba6800564252c0f09962b0bb`。
 - MCU 夹具模拟 HTTP 故障：退避 901 ms、1800 ms，旧会话清除，认证重连恢复正常轮询；健康态控制 5 ms（模拟 HTTP、UI 5 ms 轮询，**不是无线或真机延迟**）。
@@ -43,7 +45,7 @@
 
 原生主机测试使用真实 LVGL 及本地 HTTP/SQLite，Pi 用真实 SDK 配合固定模型夹具；没有调用用户的付费模型、私人账户或真实授权设备。Web 模拟器验收不能折算为 MCU 覆盖率。ESP32 编译只证明该固定输入可以编译链接，不能证明佩戴使用。
 
-**硬件 REVIEW-HOLD**：原 5c704d0 独立评审三板 ERC/DRC error=0、主板库差异警告 3，31/31 制造文件关键指令吻合，未连接实体。仍待屏幕配对与实际针序/供电/初始化、三线电芯 NTC/保护与峰值、装配/天线/光学/声腔、表冠及加减键 RTC 唤醒、实际静态及动态耗电验证。原始 DNP 隔离保留；不要按 Gerber 或 DRC 0 推定可生产。见 [硬件状态](../../../hardware/README.md) 与 [7 天实机验收路线](ROADMAP-FIELD-ACCEPTANCE.md)。
+**硬件 REVIEW-HOLD**：原 5c704d0 独立评审三板 ERC/DRC error=0、主板库差异警告 3，31/31 制造文件关键指令吻合，未连接实体。仍待屏幕配对与实际针序/供电/初始化、三线电芯 NTC/保护与峰值、装配/天线/光学/声腔、表冠及加减键 RTC 唤醒、实际静态及动态耗电验证。原始 DNP 隔离保留；不要按 Gerber 或 DRC 0 推定可生产。见 [硬件状态](../../device/boards/waveshare_146/README.md) 与 [7 天实机验收路线](ROADMAP-FIELD-ACCEPTANCE.md)。
 
 ## 复跑入口（在软件目录）
 

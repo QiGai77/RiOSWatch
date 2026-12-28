@@ -6,6 +6,7 @@ extern "C" {
 typedef struct { uint32_t id,task_id; bool is_image; char name[72]; uint32_t size_bytes; char mime[32]; } RioAttachment;
 typedef void (*RioServiceHook)(RioAction,uint32_t,void*);
 void rio_app_init(bool demo);
+void rio_app_init_profile(bool demo,RioDeviceProfile profile);
 bool rio_app_profile(const char* wire);
 const RioModel* rio_app_model(void);
 void rio_app_dispatch(RioAction action,uint32_t value,void* ctx);

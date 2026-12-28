@@ -15,6 +15,7 @@ extern "C" {
 #define RIO_W 466
 #define RIO_H 466
 #define RIO_MAX_TASKS 6
+typedef enum { RIO_PROFILE_REFERENCE=0, RIO_PROFILE_WAVESHARE_146=1 } RioDeviceProfile;
 typedef enum {RIO_HOME,RIO_TASKS,RIO_APPS,RIO_APP_DETAIL,RIO_ATTACHMENTS,RIO_MUSIC,RIO_APPROVAL_DETAIL,RIO_DOCUMENTS=20,RIO_MINI_APPS=21,RIO_TYPE=22,RIO_ISLAND_SETTINGS=23,RIO_AGENT_SETTINGS=30,RIO_ONBOARDING=40} RioPage;
 typedef enum {RIO_IDLE,RIO_LISTENING,RIO_THINKING,RIO_SPEAKING,RIO_SEARCH,RIO_CODE,RIO_DOCUMENT,RIO_COMPUTER,RIO_PHONE,RIO_REMINDER,RIO_PLAYING,RIO_DONE,RIO_APPROVAL,RIO_OFFLINE} RioState;
 typedef enum {RIO_TASK_RUNNING,RIO_TASK_PAUSED,RIO_TASK_WAITING,RIO_TASK_DONE,RIO_TASK_FAILED,RIO_TASK_CANCELLED} RioTaskState;
@@ -70,6 +71,7 @@ typedef struct {bool valid;uint32_t id,ttl_ms;char instruction[64],street[64];ui
 enum {RIO_ISLAND_MUSIC=1,RIO_ISLAND_TASKS=2,RIO_ISLAND_TIMERS=4,RIO_ISLAND_WORKOUT=8,RIO_ISLAND_NOTICES=16,RIO_ISLAND_DEFAULT=15};
 typedef struct {
  RioPage page; RioState state; bool demo, online, muted, playing, speech_active;
+ RioDeviceProfile device_profile;
  bool alarm_ringing,timer_ringing,offline_ringing; uint8_t offline_cue_count; bool civil_time_valid; int64_t utc_seconds; int16_t utc_offset_minutes; uint8_t battery,volume; char time[12], date[32],status[96],transcript[192],track[64],artist[64];
  uint8_t island_mask;bool onboarding_done,profile_configured,profile_pending_sync;uint8_t ui_language,ui_name,ui_persona,ui_tone,ui_voice;RioIslandTransfer island_transfer;RioIslandNavigation island_navigation;
  RioTask tasks[RIO_MAX_TASKS]; uint8_t task_count; uint32_t selected_task; bool task_detail_open; uint8_t app_focus;

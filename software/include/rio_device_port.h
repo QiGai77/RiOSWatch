@@ -24,7 +24,7 @@ typedef bool (*RioDeviceWait)(void* ctx);
 /* Return true for a valid sample, including a confirmed release (*pressed=false).
  * False or out-of-range coordinates cancel the active touch without a click.
  * Contacts are ignored until a subsequent valid release; a bus error is
- * not evidence that the finger was lifted. Coordinates use native 466x466. */
+ * not evidence that the finger was lifted. Coordinates use RiOS logical 466x466; the Waveshare BSP maps 412x412 physical touch. */
 typedef bool (*RioDeviceTouch)(int32_t* x,int32_t* y,bool* pressed,void* ctx);
 typedef void (*RioDeviceVolume)(uint8_t volume,bool muted,void* ctx);
 
@@ -41,6 +41,7 @@ typedef struct {
  void* service_ctx;
  bool service_connected;
  bool demo;
+ uint8_t profile; // RioDeviceProfile, zero is reference fixture
 } RioDeviceConfig;
 
 typedef struct {
