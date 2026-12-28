@@ -1,3 +1,4 @@
+#include "rio_ui_fonts.h"
 #include "rio_miniapps.h"
 #include "rio_theme.h"
 #include <cstring>
@@ -14,14 +15,8 @@ bool dirty=true;char message[80]{};lv_obj_t* view=nullptr;
 RioMiniBack back_cb=nullptr;void* back_ctx=nullptr;
 void status(const char* msg){std::snprintf(message,sizeof message,"%s",msg?msg:"");dirty=true;}
 const char* kind(RioMiniKind k){switch(k){case RioMiniKind::Counter:return "Counter";case RioMiniKind::Card:return "Quick card";case RioMiniKind::Calculator:return "Calculator";}return "Unavailable";}
-const lv_font_t* font(const lv_font_t* f){
-#if __has_include("rio_font_cjk.h")
- static lv_font_t a=lv_font_montserrat_16,b=lv_font_montserrat_18,c=lv_font_montserrat_24;
- a.fallback=b.fallback=c.fallback=&rio_font_cjk;
- if(f==&lv_font_montserrat_16)return &a;if(f==&lv_font_montserrat_18)return &b;if(f==&lv_font_montserrat_24)return &c;
-#endif
- return f;
-}
+const lv_font_t* font(const lv_font_t* f){return rio_ui_fonts::legacy_size(f);}
+
 lv_obj_t* label(lv_obj_t* p,const char* s,int x,int y,int w,const lv_font_t* f,uint32_t c,bool wrap=false){
  auto*l=lv_label_create(p);lv_obj_set_width(l,w);lv_label_set_long_mode(l,wrap?LV_LABEL_LONG_MODE_WRAP:LV_LABEL_LONG_MODE_DOTS);lv_label_set_text(l,s);
  lv_obj_set_style_text_font(l,font(f),0);lv_obj_set_style_text_color(l,rio_theme::color(c),0);lv_obj_set_style_text_align(l,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_pos(l,x,y);return l;}

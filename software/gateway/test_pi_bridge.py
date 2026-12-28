@@ -40,8 +40,9 @@ def until(predicate, timeout=5):
 class ActualPiHTTP(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
-        env={"PATH":os.environ["PATH"],"RIO_PI_STORAGE":self.tmp.name+"/pi",
-             "RIO_PI_FIXTURE":"1"}
+        # A Windows child needs its OS runtime and temp paths, not owner credentials.
+        env={k:os.environ[k] for k in ("PATH","SYSTEMROOT","SystemRoot","TEMP","TMP","HOME","USERPROFILE","APPDATA","LOCALAPPDATA") if k in os.environ}
+        env.update(RIO_PI_STORAGE=str(Path(self.tmp.name)/"pi"),RIO_PI_FIXTURE="1")
         self.rpc=SidecarRPC([shutil.which("node"),str(RUNNER)],env=env,cwd=ROOT)
         self.provider=PiPlanProvider(self.rpc,model_provider="fixture")
         self.server=serve(self.tmp.name,TOKEN,0,planner_provider=self.provider,step_delay=.01)

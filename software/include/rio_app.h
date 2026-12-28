@@ -10,6 +10,11 @@ bool rio_app_profile(const char* wire);
 const RioModel* rio_app_model(void);
 void rio_app_dispatch(RioAction action,uint32_t value,void* ctx);
 void rio_app_tick(uint32_t elapsed_ms);
+/* UI-thread edge-triggered request for an existing configured transport. */
+bool rio_app_take_reconnect_request(void);
+/* Optional owner-authorized adapter activity feeds; expiry and scope are enforced. */
+bool rio_app_set_island_transfer_scoped(uint32_t epoch,const RioIslandTransfer*);
+bool rio_app_set_island_navigation_scoped(uint32_t epoch,const RioIslandNavigation*);
 void rio_app_set_clock(const char *hhmm,const char *date);
 /* UTC seconds and offset are one coherent snapshot. Platform supplies civil time;
  * subsequent progression uses actual monotonic elapsed, not a fake hardware RTC. */
@@ -68,6 +73,8 @@ bool rio_app_end_conversation_scoped(uint32_t epoch,uint32_t conversation_id);
 bool rio_app_conversation_feedback(uint32_t epoch,uint32_t conversation_id,RioState state,const char* status,const char* transcript,bool speaking);
 /* Text chat runs on the UI thread and shares the authenticated gateway session.
  * Replies never fabricate text: offline, provider and cancellation states are notices. */
+/* Copies only current, authorized task attachment metadata for local UI. */
+unsigned rio_app_copy_task_attachments(uint32_t task_id,RioAttachment* out,unsigned capacity);
 void rio_app_set_chat_draft(const char* text);
 bool rio_app_chat_send(void);
 bool rio_app_chat_started_scoped(uint32_t epoch,uint32_t* turn);
@@ -85,4 +92,3 @@ void rio_app_input_talk(bool pressed);
 #ifdef __cplusplus
 }
 #endif
-

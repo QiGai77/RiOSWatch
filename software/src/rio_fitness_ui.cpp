@@ -7,25 +7,13 @@
 #include <algorithm>
 #include <ctime>
 #include <new>
+LV_FONT_DECLARE(rio_google_sans_16)
+LV_FONT_DECLARE(rio_google_sans_20)
+LV_FONT_DECLARE(rio_google_sans_bold_26)
+LV_FONT_DECLARE(rio_google_sans_42)
 namespace {
-constexpr uint32_t BG=0,CARD=0x303136,BLUE=0xADC6F9,GREEN=0xAED8B0,TEXT=0xF6F3F8,MUTED=0xA5A2AA,PINK=0xF59A9E;
-const lv_font_t* font(unsigned n){switch(n){
-#if LV_FONT_MONTSERRAT_40
- case 40:return &lv_font_montserrat_40;
-#endif
-#if LV_FONT_MONTSERRAT_28
- case 28:return &lv_font_montserrat_28;
-#endif
-#if LV_FONT_MONTSERRAT_24
- case 24:return &lv_font_montserrat_24;
-#endif
-#if LV_FONT_MONTSERRAT_20
- case 20:return &lv_font_montserrat_20;
-#endif
-#if LV_FONT_MONTSERRAT_16
- case 16:return &lv_font_montserrat_16;
-#endif
- default:return LV_FONT_DEFAULT;}}
+constexpr uint32_t BG=0,CARD=0x17191D,BLUE=0xADC6F9,GREEN=0xAED8B0,TEXT=0xF6F3F8,MUTED=0xA5A2AA,PINK=0xF59A9E;
+const lv_font_t* font(unsigned n){return n<=16?&rio_google_sans_16:n<=20?&rio_google_sans_20:n<=28?&rio_google_sans_bold_26:&rio_google_sans_42;}
 struct Binding{RioCallbacks cb;uint32_t op;};
 struct View{
  lv_obj_t* root=nullptr,*body=nullptr,*label[8]{},*buttons[7]{},*bt[7]{};
@@ -44,7 +32,7 @@ const char* sport(unsigned m){return m==RIO_WORKOUT_RUN?"Run":m==RIO_WORKOUT_CYC
 const char* source(unsigned m){return m==RIO_GPS_LOCAL?"Local GPS":m==RIO_GPS_PAIRED?"Paired GPS":"Indoor";}
 void dur(char*b,size_t n,uint32_t s){snprintf(b,n,"%02lu:%02lu:%02lu",(unsigned long)(s/3600),(unsigned long)(s/60%60),(unsigned long)(s%60));}
 void destroy(lv_event_t*e){if(lv_event_get_code(e)==LV_EVENT_DELETE)delete static_cast<View*>(lv_event_get_user_data(e));}
-void build(View*v,const RioModel*m){if(v->body)lv_obj_delete(v->body);v->body=box(v->root,0,0,466,340);memset(v->label,0,sizeof v->label);memset(v->buttons,0,sizeof v->buttons);memset(v->bt,0,sizeof v->bt);v->route=nullptr;v->route_id=UINT32_MAX;
+void build(View*v,const RioModel*m){if(v->body)lv_obj_delete(v->body);v->body=box(v->root,0,0,466,340);lv_obj_set_style_bg_opa(v->body,LV_OPA_TRANSP,0);memset(v->label,0,sizeof v->label);memset(v->buttons,0,sizeof v->buttons);memset(v->bt,0,sizeof v->bt);v->route=nullptr;v->route_id=UINT32_MAX;
  const auto&f=m->fitness;v->history=f.history_open;v->confirm=f.clear_confirm;
  if(v->workout){
   if(v->history){
@@ -52,8 +40,9 @@ void build(View*v,const RioModel*m){if(v->body)lv_obj_delete(v->body);v->body=bo
     v->route=box(v->body,98,55,270,128,CARD,20);v->label[2]=label(v->body,72,194,322,16,MUTED);
     btn(v,0,80,230,91,50,7,false);btn(v,1,175,230,116,50,5,true);btn(v,2,295,230,91,50,6,false);
   }else{
-    v->label[0]=label(v->body,62,2,342,40,BLUE);v->label[1]=label(v->body,60,52,346,20,TEXT);
-    v->label[2]=label(v->body,55,88,356,20,MUTED);v->label[3]=label(v->body,60,123,346,16,MUTED);
+    v->label[0]=label(v->body,53,2,198,40,GREEN);v->label[1]=label(v->body,58,54,190,20,TEXT);
+    v->label[2]=label(v->body,54,88,195,16,MUTED);lv_label_set_long_mode(v->label[2],LV_LABEL_LONG_WRAP);v->label[3]=label(v->body,58,122,346,16,MUTED);
+    v->route=box(v->body,260,5,145,110,0x101714,28);
     btn(v,0,65,155,157,51,4,false);btn(v,1,244,155,157,51,3,false);
     btn(v,2,65,216,157,55,1,true);btn(v,3,244,216,157,55,2,false);
     btn(v,4,142,280,182,44,5,false);
@@ -72,20 +61,23 @@ void build(View*v,const RioModel*m){if(v->body)lv_obj_delete(v->body);v->body=bo
 void route(View*v,uint32_t id){
  if(!v->route||id==v->route_id)return;v->route_id=id;lv_obj_clean(v->route);
  RioRoutePoint pts[RIO_FITNESS_POINTS]{};size_t n=rio_app_fitness_copy_route(pts,RIO_FITNESS_POINTS);
- if(n<2){txt(label(v->route,8,51,254,16,MUTED),n?"One recorded fix":"No GPS route");return;}
+ lv_obj_update_layout(v->route);const int w=lv_obj_get_width(v->route),h=lv_obj_get_height(v->route);
+ if(n<2){txt(label(v->route,4,h/2-10,w-8,16,MUTED),n?"One fix":"No GPS route");return;}
  double xs[RIO_FITNESS_POINTS],ys[RIO_FITNESS_POINTS];double minx=1e20,maxx=-1e20,miny=1e20,maxy=-1e20;
  double lon=pts[0].lon_e6;const double stretch=std::max(.1,cos(pts[0].lat_e6*1e-6*0.01745329252));
  for(size_t i=0;i<n;i++){double delta=pts[i].lon_e6-lon;while(delta>180000000)delta-=360000000;while(delta< -180000000)delta+=360000000;xs[i]=delta*stretch;ys[i]=pts[i].lat_e6;minx=std::min(minx,xs[i]);maxx=std::max(maxx,xs[i]);miny=std::min(miny,ys[i]);maxy=std::max(maxy,ys[i]);}
- double scale=std::min(240./std::max(maxx-minx,1.),100./std::max(maxy-miny,1.));double cx=(minx+maxx)/2,cy=(miny+maxy)/2;
- for(size_t i=0;i<n;i++){v->points[i].x=int(135+(xs[i]-cx)*scale);v->points[i].y=int(64-(ys[i]-cy)*scale);}
- for(size_t first=0;first<n;){size_t end=first+1;while(end<n&&!pts[end].break_before)++end;if(end-first>1){auto*l=lv_line_create(v->route);lv_line_set_points(l,v->points+first,end-first);lv_obj_set_pos(l,0,0);lv_obj_set_size(l,270,128);lv_obj_set_style_line_color(l,rio_theme::color(GREEN),0);lv_obj_set_style_line_width(l,4,0);lv_obj_set_style_line_rounded(l,true,0);}else{auto*dot=box(v->route,int(v->points[first].x)-3,int(v->points[first].y)-3,6,6,GREEN,3);lv_obj_remove_flag(dot,LV_OBJ_FLAG_CLICKABLE);}first=end;}
+ double scale=std::min((w-24.)/std::max(maxx-minx,1.),(h-24.)/std::max(maxy-miny,1.));double cx=(minx+maxx)/2,cy=(miny+maxy)/2;
+ for(size_t i=0;i<n;i++){v->points[i].x=int(w/2+(xs[i]-cx)*scale);v->points[i].y=int(h/2-(ys[i]-cy)*scale);}
+ for(size_t first=0;first<n;){size_t end=first+1;while(end<n&&!pts[end].break_before)++end;if(end-first>1){auto*l=lv_line_create(v->route);lv_line_set_points(l,v->points+first,end-first);lv_obj_set_pos(l,0,0);lv_obj_set_size(l,w,h);lv_obj_set_style_line_color(l,rio_theme::color(GREEN),0);lv_obj_set_style_line_width(l,4,0);lv_obj_set_style_line_rounded(l,true,0);}else{auto*dot=box(v->route,int(v->points[first].x)-3,int(v->points[first].y)-3,6,6,GREEN,3);lv_obj_remove_flag(dot,LV_OBJ_FLAG_CLICKABLE);}first=end;}
+ auto* start=box(v->route,int(v->points[0].x)-4,int(v->points[0].y)-4,8,8,GREEN,4);lv_obj_remove_flag(start,LV_OBJ_FLAG_CLICKABLE);
+ auto* finish=box(v->route,int(v->points[n-1].x)-5,int(v->points[n-1].y)-5,10,10,TEXT,5);lv_obj_remove_flag(finish,LV_OBJ_FLAG_CLICKABLE);
 }
 void update(View*v,const RioModel*m){auto&f=m->fitness;if((v->history!=f.history_open&&v->workout)||(v->confirm!=f.clear_confirm&&!v->workout))build(v,m);char b[100],d[24];
  if(v->workout){
    if(v->history){const auto&s=f.history;if(f.workout_count){snprintf(b,sizeof b,"%s | %u of %u",sport(s.type),unsigned(f.history_index)+1,unsigned(f.workout_count));txt(v->label[0],b);dur(d,sizeof d,s.active_seconds);if(s.distance_valid)snprintf(b,sizeof b,"%.2f km  |  %s",s.distance_cm/100000.,d);else snprintf(b,sizeof b,"-- km  |  %s",d);txt(v->label[1],b);snprintf(b,sizeof b,"%u fixes / %u gaps%s",s.points,s.gaps,s.route_reduced?" / reduced":"");txt(v->label[2],b);route(v,s.id);}
    else{txt(v->label[0],"No workouts");txt(v->label[1],"Complete a workout first");txt(v->label[2],"Local records only");route(v,0);}
    txt(v->bt[0],"Prev");txt(v->bt[1],"Back");txt(v->bt[2],"Next");enable(v->buttons[0],f.history_index>0);enable(v->buttons[2],f.history_index+1<f.workout_count);return;}
-   const auto&s=f.current;if(s.distance_valid)snprintf(b,sizeof b,"%.2f km",s.distance_cm/100000.);else snprintf(b,sizeof b,"-- km");txt(v->label[0],b);dur(d,sizeof d,s.active_seconds);txt(v->label[1],d);
+   const auto&s=f.current;route(v,s.id ^ (s.active_seconds*131u) ^ (s.points*65537u));if(s.distance_valid)snprintf(b,sizeof b,"%.2f km",s.distance_cm/100000.);else snprintf(b,sizeof b,"-- km");txt(v->label[0],b);dur(d,sizeof d,s.active_seconds);txt(v->label[1],d);
    if(f.speed_valid&&f.pace_valid)snprintf(b,sizeof b,"%.1f km/h  |  %lu:%02lu /km",f.speed_cms*.036,(unsigned long)(f.pace_sec_km/60),(unsigned long)(f.pace_sec_km%60));else if(f.speed_valid)snprintf(b,sizeof b,"%.1f km/h  |  -- /km",f.speed_cms*.036);else if(f.pace_valid)snprintf(b,sizeof b,"-- km/h  |  %lu:%02lu /km",(unsigned long)(f.pace_sec_km/60),(unsigned long)(f.pace_sec_km%60));else snprintf(b,sizeof b,"-- km/h  |  -- /km");txt(v->label[2],b);
    if(s.gaps)snprintf(b,sizeof b,"%u GPS gaps - partial distance",unsigned(s.gaps));else if(s.steps_valid)snprintf(b,sizeof b,"%lu steps | %s",(unsigned long)s.steps,f.fix_valid?"GPS ready":f.selected?"GPS waiting":"Indoor");else snprintf(b,sizeof b,"%s",f.status);txt(v->label[3],b);
    txt(v->bt[0],sport(f.mode));txt(v->bt[1],source(f.selected));txt(v->bt[2],f.state==RIO_WORKOUT_IDLE?"Start":f.state==RIO_WORKOUT_RUNNING?"Pause":"Resume");txt(v->bt[3],"Finish");txt(v->bt[4],"History");
@@ -100,5 +92,5 @@ void update(View*v,const RioModel*m){auto&f=m->fitness;if((v->history!=f.history
  txt(v->bt[0],f.health_logging?"Stop log":"Start log");txt(v->bt[1],"Clear");enable(v->buttons[0],!m->demo);enable(v->buttons[1],!m->demo&&f.state==RIO_WORKOUT_IDLE);
 }
 }
-lv_obj_t* rio_fitness_view_create(lv_obj_t*p,const RioModel*m,RioCallbacks cb,bool workout){auto*v=new(std::nothrow) View;if(!v)return nullptr;v->cb=cb;v->workout=workout;v->root=box(p,0,122,466,330);lv_obj_set_user_data(v->root,v);lv_obj_add_event_cb(v->root,destroy,LV_EVENT_DELETE,v);build(v,m);update(v,m);return v->root;}
+lv_obj_t* rio_fitness_view_create(lv_obj_t*p,const RioModel*m,RioCallbacks cb,bool workout){auto*v=new(std::nothrow) View;if(!v)return nullptr;v->cb=cb;v->workout=workout;v->root=box(p,0,122,466,330);lv_obj_set_style_bg_opa(v->root,LV_OPA_TRANSP,0);lv_obj_set_user_data(v->root,v);lv_obj_add_event_cb(v->root,destroy,LV_EVENT_DELETE,v);build(v,m);update(v,m);return v->root;}
 void rio_fitness_view_refresh(lv_obj_t*o,const RioModel*m){auto*v=o?static_cast<View*>(lv_obj_get_user_data(o)):nullptr;if(v&&m)update(v,m);}

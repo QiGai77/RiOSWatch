@@ -106,11 +106,12 @@ async function main(){
   if(!fixture&&process.env.RIO_PI_ENABLE_LIVE!=="1")throw Error("live_disabled");
   const provider=fixture?"rios-fixture":(process.env.RIO_PI_PROVIDER??"deepseek");
   const subscription=provider==="openai-codex";
+  const compatible=provider==="compatible"?{baseUrl:process.env.RIO_PI_COMPAT_BASE,modelId:process.env.RIO_PI_MODEL,key:process.env.RIO_PI_COMPAT_KEY??""}:undefined;
   if(subscription)credentials=await OwnerCredentials.open(process.env.RIO_PI_CREDENTIAL_STORE);
   const selectedModel=fixture?"fixture":(process.env.RIO_PI_MODEL??(subscription?"gpt-6-sol":"deepseek-flash"));
-  const models=fixture?fixtureModels():ownerModels({allowSubscription:subscription,credentials,maxCalls:Number(process.env.RIO_PI_MAX_MODEL_CALLS??64)});
+  const models=fixture?fixtureModels():ownerModels({allowSubscription:subscription,credentials,compatible,maxCalls:Number(process.env.RIO_PI_MAX_MODEL_CALLS??64)});
   if(!fixture&&!await models.checkAuth(provider))throw Error("owner_provider_not_configured");
-  const kernel=new PiKernel({directory:dir,models,model:{provider,modelId:selectedModel},fixture,allowSubscription:subscription});
+  const kernel=new PiKernel({directory:dir,models,model:{provider,modelId:selectedModel},fixture,allowSubscription:subscription,allowCompatible:!!compatible});
   try{await runRpc({kernel});}finally{await credentials?.close();}
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){

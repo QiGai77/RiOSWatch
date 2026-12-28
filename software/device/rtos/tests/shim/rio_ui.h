@@ -13,7 +13,7 @@ typedef enum {RIO_HOME,RIO_TASKS,RIO_APPS,RIO_APP_DETAIL,RIO_ATTACHMENTS,RIO_MUS
 typedef enum {RIO_IDLE,RIO_LISTENING,RIO_THINKING,RIO_SPEAKING,RIO_SEARCH,RIO_CODE,RIO_DOCUMENT,RIO_COMPUTER,RIO_PHONE,RIO_REMINDER,RIO_PLAYING,RIO_DONE,RIO_APPROVAL,RIO_OFFLINE} RioState;
 typedef enum {RIO_TASK_RUNNING,RIO_TASK_PAUSED,RIO_TASK_WAITING,RIO_TASK_DONE,RIO_TASK_FAILED,RIO_TASK_CANCELLED} RioTaskState;
 typedef enum {RIO_KIND_GENERAL,RIO_KIND_PCB,RIO_KIND_SCHEMATIC,RIO_KIND_CAD,RIO_KIND_PDF,RIO_KIND_WORD,RIO_KIND_SHEET,RIO_KIND_SLIDES,RIO_KIND_CODE,RIO_KIND_SEARCH,RIO_KIND_WEB,RIO_KIND_COMPUTER,RIO_KIND_PHONE,RIO_KIND_MUSIC,RIO_KIND_REMINDER,RIO_KIND_FILE,RIO_KIND_IMAGE,RIO_KIND_MESSAGE} RioTaskKind;
-typedef enum {RIO_ACT_HOME,RIO_ACT_TASKS,RIO_ACT_APPS,RIO_ACT_DETAIL,RIO_ACT_SHOTS,RIO_ACT_FILES,RIO_ACT_SELECT_TASK,RIO_ACT_NEXT_TASK,RIO_ACT_PREV_TASK,RIO_ACT_CONTINUE,RIO_ACT_STOP,RIO_ACT_TALK_START,RIO_ACT_TALK_END,RIO_ACT_BACK,RIO_ACT_MUSIC,RIO_ACT_PLAY_PAUSE,RIO_ACT_TRACK_NEXT,RIO_ACT_TRACK_PREV,RIO_ACT_PLAYLIST,RIO_ACT_VOLUME_UP,RIO_ACT_VOLUME_DOWN,RIO_ACT_APP_ACTION,RIO_ACT_APPROVAL_VIEW,RIO_ACT_APPROVE,RIO_ACT_REJECT,RIO_ACT_OPEN_ATTACHMENT,RIO_ACT_NOTIFICATION_READ,RIO_ACT_TRACK_SELECT,RIO_ACT_DOCUMENT_REQUEST=100} RioAction;
+typedef enum {RIO_ACT_HOME,RIO_ACT_TASKS,RIO_ACT_APPS,RIO_ACT_DETAIL,RIO_ACT_SHOTS,RIO_ACT_FILES,RIO_ACT_SELECT_TASK,RIO_ACT_NEXT_TASK,RIO_ACT_PREV_TASK,RIO_ACT_CONTINUE,RIO_ACT_STOP,RIO_ACT_TALK_START,RIO_ACT_TALK_END,RIO_ACT_BACK,RIO_ACT_MUSIC,RIO_ACT_PLAY_PAUSE,RIO_ACT_TRACK_NEXT,RIO_ACT_TRACK_PREV,RIO_ACT_PLAYLIST,RIO_ACT_VOLUME_UP,RIO_ACT_VOLUME_DOWN,RIO_ACT_APP_ACTION,RIO_ACT_APPROVAL_VIEW,RIO_ACT_APPROVE,RIO_ACT_REJECT,RIO_ACT_OPEN_ATTACHMENT,RIO_ACT_NOTIFICATION_READ,RIO_ACT_TRACK_SELECT,RIO_ACT_DOCUMENT_REQUEST=100,RIO_ACT_OPEN_ONBOARDING=162} RioAction;
 typedef enum {RIO_APP_CLOCK,RIO_APP_WEATHER,RIO_APP_CALENDAR,RIO_APP_ALARM,RIO_APP_TIMER,RIO_APP_STOPWATCH,RIO_APP_MUSIC,RIO_APP_SETTINGS,RIO_APP_BATTERY,RIO_APP_WORLD_CLOCK,RIO_APP_NOTIFICATIONS,RIO_APP_LEVEL,RIO_APP_NOISE,RIO_APP_CAMERA,RIO_APP_ABOUT,RIO_APP_CALCULATOR=15,RIO_APP_FLASHLIGHT=16,RIO_APP_CONTROLS=17,RIO_APP_HEALTH=18,RIO_APP_FILES=19} RioApp;
 typedef struct {
  uint32_t id; RioTaskKind kind; RioTaskState state; int progress; /* -1 is indeterminate, 0..100 measured */
@@ -40,7 +40,7 @@ typedef struct {
 } RioWatchServices;
 typedef struct {
  RioPage page; RioState state; bool demo, online, muted, playing, speech_active;
- bool alarm_ringing,timer_ringing; bool civil_time_valid; int64_t utc_seconds; int16_t utc_offset_minutes; uint8_t battery,volume; char time[12], date[32],status[96],transcript[192],track[64],artist[64];
+ bool onboarding_done;bool alarm_ringing,timer_ringing; bool civil_time_valid; int64_t utc_seconds; int16_t utc_offset_minutes; uint8_t battery,volume; char time[12], date[32],status[96],transcript[192],track[64],artist[64];
  RioTask tasks[RIO_MAX_TASKS]; uint8_t task_count; uint32_t selected_task; bool task_detail_open; uint8_t app_focus;
  uint32_t service_epoch,watch_services_seq;RioWatchServices watch_services; RioApproval approval; bool approval_valid,approval_decision_pending,conversation_active;
  RioCalc calc; RioLocalSensors local_sensors; bool flashlight,dnd,calendar_agenda,display_control_available,alert_output_available,prefs_storage_available,prefs_storage_error; uint8_t brightness;
@@ -59,5 +59,3 @@ void rio_apps_refresh(lv_obj_t* view,const RioModel* model);
 #ifdef __cplusplus
 }
 #endif
-
-

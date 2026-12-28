@@ -4,6 +4,7 @@
 #include "rio_app.h"
 #include "rio_host_time.h"
 #include "rio_fitness_store.h"
+#include "rio_svg_host_assets.h"
 #ifdef RIO_ENABLE_GATEWAY
 #include "rio_gateway_host.h"
 #include <memory>
@@ -94,13 +95,14 @@ struct WindowHost {
 };
 }
 int main(int argc,char**argv){
- bool demo=false;std::string smoke,settings_path,gateway_endpoint,fitness_path;
- for(int i=1;i<argc;++i){std::string a=argv[i];if(a=="--demo")demo=true;else if(a=="--smoke"&&i+1<argc)smoke=argv[++i];else if(a=="--settings"&&i+1<argc)settings_path=argv[++i];else if(a=="--fitness-file"&&i+1<argc)fitness_path=argv[++i];
+ bool demo=false,legacy_ui=false;std::string smoke,settings_path,gateway_endpoint,fitness_path,svg_asset_path;
+ for(int i=1;i<argc;++i){std::string a=argv[i];if(a=="--demo")demo=true;else if(a=="--smoke"&&i+1<argc)smoke=argv[++i];else if(a=="--settings"&&i+1<argc)settings_path=argv[++i];else if(a=="--fitness-file"&&i+1<argc)fitness_path=argv[++i];else if(a=="--svg-assets"&&i+1<argc)svg_asset_path=argv[++i];else if(a=="--legacy-ui")legacy_ui=true;
 #ifdef RIO_ENABLE_GATEWAY
  else if(a=="--gateway"&&i+1<argc)gateway_endpoint=argv[++i];
 #endif
  else{std::cerr<<"rios_watch_x11 [--demo] [--smoke screenshot.png] [--settings path] [--fitness-file owner-path]";return 2;}}
  if(!rio_host::init()){std::cerr<<"LVGL init failed";return 1;}
+ rio_host_assets::Pack svg;bool new_ui=false;try{new_ui=svg.open(svg_asset_path,legacy_ui);}catch(const std::exception&e){std::cerr<<e.what()<<std::endl;rio_host::shutdown();return 2;}
  rio_app_init(demo);
 #ifdef RIO_ENABLE_GATEWAY
  if(!gateway_endpoint.empty()){
@@ -126,7 +128,7 @@ int main(int argc,char**argv){
    auto click=[&](int type){
     XEvent e{};e.xbutton.type=type;e.xbutton.display=host.d;e.xbutton.window=host.w;
     e.xbutton.root=DefaultRootWindow(host.d);e.xbutton.same_screen=True;e.xbutton.button=Button1;
-    e.xbutton.x=182;e.xbutton.y=430;e.xbutton.state=type==ButtonRelease?Button1Mask:0;
+    e.xbutton.x=new_ui?148:182;e.xbutton.y=new_ui?388:430;e.xbutton.state=type==ButtonRelease?Button1Mask:0;
     XSendEvent(host.d,host.w,False,type==ButtonPress?ButtonPressMask:ButtonReleaseMask,&e);XSync(host.d,False);
     host.events();rio_host::advance(80,gateway_tick);host.present();
    };
@@ -149,4 +151,3 @@ int main(int argc,char**argv){
 #endif
  rio_host::shutdown();return 0;
 }
-

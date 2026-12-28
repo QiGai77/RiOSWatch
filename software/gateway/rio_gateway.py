@@ -246,7 +246,8 @@ class Gateway:
         self.inbox = root / "inbox"
         self.run = root / ("run-" + secrets.token_hex(8))
         media = root / "media"
-        for d in (self.inbox, self.run, media):
+        self.profile_dir = root / "personal"
+        for d in (self.inbox, self.run, media, self.profile_dir):
             d.mkdir(mode=0o700, exist_ok=True)
             if d.is_symlink() or not d.is_dir():
                 raise ValueError("workspace must use real directories")
@@ -895,7 +896,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:result=gateway.personal.handle(method,path,self.data() if method=="POST" else None)
                 except sqlite3.Error:raise APIError(503,"personal_storage_unavailable") from None
                 self.send_json(200,result)
-            elif path.startswith("/v1/watch/") and path!="/v1/watch/profile":
+            elif path.startswith("/v1/watch/") and path not in ("/v1/watch/profile","/v1/watch/action"):
                 if self.headers.get("X-RIO-Session")!=str(gateway.epoch):
                     raise APIError(409,"session_mismatch")
                 if method=="GET" and path in ("/v1/watch/snapshot","/v1/watch/notifications"):
@@ -930,6 +931,15 @@ class Handler(BaseHTTPRequestHandler):
                         from gateway.owner_skills import watch_status
                         response["skills"]=watch_status(gateway)
                         response["automations"]=gateway.personal.automations.watch_summary()
+                        overview=gateway.planner.watch_ui_summary()
+                        try:overview["memory"]=gateway.personal.memory.watch_summary()
+                        except (OSError,sqlite3.Error,ValueError):overview["memory"]={"available":False}
+                        try:overview["schedules"]=gateway.personal.automations.watch_details()
+                        except (OSError,sqlite3.Error,ValueError):overview["schedules"]=[]
+                        try:overview["quiet"]=gateway.personal.reminders.quiet()
+                        except (sqlite3.Error,OSError,ValueError):pass
+                        response["agent_ui"]=overview
+
                         try:response["offline_cues"]=gateway.personal.reminders.offline_plan()
                         except (sqlite3.Error,OSError,ValueError):response["offline_cues"]={"status":"unavailable"}
                     else:
@@ -961,6 +971,13 @@ class Handler(BaseHTTPRequestHandler):
                 raw=gateway.voice("tts",data["request_id"],data["session_epoch"],encoded_text,{"voice_id":voice,"format":fmt})
                 self.send_payload(200,raw,"audio/wav" if fmt=="wav" else "application/octet-stream",
                     {"X-Sample-Rate":"24000","X-Channels":"1","X-Bits-Per-Sample":"16","X-SHA256":hashlib.sha256(raw).hexdigest()})
+            elif method=="POST" and path=="/v1/watch/action":
+                if self.headers.get("X-RIO-Session")!=str(gateway.epoch):raise APIError(409,"session_mismatch")
+                if self.headers.get("Origin") is not None:raise APIError(403,"browser_origin_not_allowed")
+                from gateway.watch_profile import configure_action
+                try:result=configure_action(gateway.planner,self.data())
+                except Exception:raise APIError(400,"watch_action_rejected") from None
+                self.send_json(200,result)
             elif method=="POST" and path=="/v1/watch/profile":
                 if self.headers.get("X-RIO-Session")!=str(gateway.epoch):
                     raise APIError(409,"session_mismatch")
@@ -1038,6 +1055,11 @@ class RiOSServer(ThreadingHTTPServer):
             voice=getattr(self.gateway,"voice_provider",None)
             if callable(getattr(voice,"close",None)):voice.close()
             self.gateway.watch.close()
+            planner=getattr(self.gateway,"planner",None)
+            if planner:
+                with planner.lock:providers=[p.get("provider") for p in planner.profiles.values()]
+                for provider in providers:
+                    if callable(getattr(provider,"close",None)):provider.close()
         super().server_close()
 
 def serve(workspace,token,port=8765,provider=None,step_delay=.12,planner_provider=None,companion=None):

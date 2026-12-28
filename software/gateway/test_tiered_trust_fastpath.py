@@ -308,6 +308,7 @@ class TieredTrustAndFastPathTests(unittest.TestCase):
         with planner.lock:
             planner.pi_runs["pi-s2"] = {
                 "message": "hash second.txt",
+                "conversation_id": "step2-fixture",
                 "state": "running",
                 "proposal_ids": [],
                 "task_ids": [],

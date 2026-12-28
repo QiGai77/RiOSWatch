@@ -114,6 +114,29 @@ class Automations:
             rules=[{**{k:r[k] for k in ("id","revision","kind","title","next_due")},"config":json.loads(r["config"]),"enabled":bool(r["enabled"])} for r in c.execute("SELECT * FROM rules ORDER BY id")]
             recent=[{k:r[k] for k in ("id","rule_id","kind","title","due","missed","state","task_id","updated")} for r in c.execute("SELECT * FROM occurrences ORDER BY updated DESC,id LIMIT 16")]
             return {"rules":rules,"recent":recent}
+    def put_new_reminders(self,bodies):
+        """Atomically add an explicitly selected weekly reminder group; no partial rules."""
+        rows=[self.validate(b) for b in bodies]
+        need(1<=len(rows)<=7 and len({r[0] for r in rows})==len(rows))
+        need(all(kind=="schedule" and cfg["action"]=={"kind":"reminder"} for _,_,kind,cfg,_ in rows))
+        with self.conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            additions=[]
+            for rid,title,kind,cfg,due in rows:
+                old=c.execute("SELECT * FROM rules WHERE id=?",(rid,)).fetchone()
+                if old:
+                    need(old["title"]==title and old["kind"]==kind and old["config"]==canonical(cfg) and old["enabled"],"automation_revision_conflict",409)
+                else:additions.append((rid,title,kind,cfg,due))
+            need(c.execute("SELECT COUNT(*) FROM rules").fetchone()[0]+len(additions)<=MAX_RULES,"automation_rule_limit",429)
+            for rid,title,kind,cfg,due in additions:
+                c.execute("INSERT INTO rules VALUES(?,?,?,?,?,?,1)",(rid,secrets.token_hex(12),kind,title,canonical(cfg),due))
+        self.watch_cache=None;self.ensure_worker();self.wake.set()
+
+    def watch_details(self):
+        """Native display projection; no rule parameters, credentials or task payloads."""
+        with self.conn(timeout=.05) as c:
+            rows=c.execute("SELECT title,kind,enabled,next_due FROM rules ORDER BY enabled DESC,next_due IS NULL,next_due,id LIMIT 4").fetchall()
+        return [{"title":r[0][:63],"kind":r[1],"enabled":bool(r[2]),"due":r[3] if type(r[3]) is int else 0} for r in rows]
     def watch_summary(self):
         now=time.monotonic();cached=self.watch_cache
         if cached is not None and now-cached[0]<1:return dict(cached[1])

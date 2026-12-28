@@ -118,6 +118,7 @@ class DeepSeekPlanProvider:
     def endpoint(self):
         return getattr(self.provider,"endpoint","") if callable(getattr(self.provider,"post",None)) else ""
     def choose(self,messages):
+        self.last_usage=None
         if not self.endpoint: raise APIError(503,"provider_offline")
         body=json.dumps({"model":self.provider.model,"messages":[{"role":"system","content":SYSTEM}]+messages,
             "tools":tool_schemas(),"tool_choice":"auto","max_tokens":512,"stream":False,
@@ -125,6 +126,8 @@ class DeepSeekPlanProvider:
         try:
             raw=self.provider.post("/chat/completions",body,"application/json",256*1024,"application/json")
             result=json.loads(raw,object_pairs_hook=unique_dict)
+            usage=result.get("usage",{}); total=usage.get("total_tokens") if isinstance(usage,dict) else None
+            self.last_usage=total if type(total) is int and 0<=total<=10000000 else None
             choice=result["choices"][0]; message=choice["message"]
             if choice.get("finish_reason") not in ("stop","tool_calls"):
                 raise APIError(502,"invalid_tool_plan")
@@ -168,12 +171,19 @@ class Planner:
         self.clock=clock;self.wall=wall
         self.lock=threading.RLock()
         self.profiles={}
+        from gateway.watch_profile import load_preferences
+        self.watch_preferences=load_preferences(gateway.profile_dir)
+        if self.watch_preferences:gateway.watch_voice=self.watch_preferences["voice"]
         self.proposals={}
         self.states={}
         self.tasks={}
         self.requests=RequestLedger(gateway.run,"planner-replay",MAX_PLANS,APIError)
         self.histories=OrderedDict()
         self.plan_ids={}
+        self.plan_conversations={}
+        self.active_providers={}
+        self.watch_model_cid=None
+        self.max_parallel=4
         self.pi_runs=OrderedDict()
         self.async_plans=OrderedDict()
         self.busy=set()
@@ -182,7 +192,17 @@ class Planner:
         self.companion_refs={}
         self._trust_path=self.gateway.run/"trust-policy.json"
         self.auto_approve_readonly=self._load_trust_policy()
+        self.watch_provider_calls=0;self.watch_reported_tokens=0;self.watch_token_reports=0;self.watch_last_provider_ms=0;self.watch_local_calls=0
 
+    def watch_ui_summary(self):
+        with self.lock:
+            provider=self.profiles.get(self.watch_model_cid,{}).get("provider",self.provider)
+            model=getattr(provider,"model",None) or getattr(getattr(provider,"provider",None),"model","")
+            return {"available":True,"provider_calls":self.watch_provider_calls,"local_calls":self.watch_local_calls,
+                    "token_reports":self.watch_token_reports,"reported_tokens":self.watch_reported_tokens,
+                    "last_provider_ms":self.watch_last_provider_ms,"readonly_auto_count":len(self.auto_approve_readonly),
+                    "provider_ready":bool(getattr(provider,"endpoint","")),"model":str(model)[:63],
+                    "voice":self.watch_preferences.get("voice","stella")}
     def _load_trust_policy(self):
         try:
             if self._trust_path.is_symlink() or not self._trust_path.is_file():
@@ -307,7 +327,7 @@ class Planner:
                 part.replace(path)
             except OSError:raise APIError(503,"proposal_archive_failed") from None
             self.proposals.pop(pid);self.states.pop(pid);self.tasks.pop(pid,None)
-            self.companion_refs.pop(pid,None);self.plan_ids.pop(pid,None)
+            self.companion_refs.pop(pid,None);self.plan_ids.pop(pid,None);self.plan_conversations.pop(pid,None)
             if len(self.proposals)<MAX_PROPOSALS:return
         raise APIError(429,"proposal_limit")
 
@@ -346,12 +366,16 @@ class Planner:
                 elif not running_pi and self.requests.known(rid):
                     return {"ok":True,"status":"completed"}
             self.requests.cancel(rid)
+            async_entry=self.async_plans.get(rid)
+            if async_entry and async_entry["status"]=="accepted":
+                async_entry["status"]="cancelled";async_entry["error"]="plan_cancelled"
         if changed:self._notify()
-        cancel_provider=getattr(self.provider,"cancel_request",None)
+        cancel_provider=getattr(self.active_providers.get(rid,self.provider),"cancel_request",None)
         if callable(cancel_provider):
             # No lock held while contacting the owner-local sidecar. The
             # irrevocable request ledger has already fenced every late result.
             cancel_provider(rid)
+        with self.lock:self.active_providers.pop(rid,None)
         return {"ok":True,"status":"cancelled"}
 
     def _current(self,pid):
@@ -366,6 +390,7 @@ class Planner:
             self.states[pid]="expired"
             run=self.pi_runs.get(self.plan_ids.get(pid))
             if run and run["state"]=="awaiting_approval":run["state"]="expired"
+            self.active_providers.pop(self.plan_ids.get(pid),None)
         view=p.public(self.states[pid],self.clock(),self.tasks.get(pid))
         run=self.pi_runs.get(self.plan_ids.get(pid))
         if run and pid in run["proposal_ids"]:
@@ -383,7 +408,7 @@ class Planner:
     def snapshot(self):
         with self.lock:
             pending=[]
-            for pid in reversed(list(self.proposals)):
+            for pid in list(self.proposals):
                 item=self._current(pid)
                 if item["state"]=="pending": pending.append(item)
                 if len(pending)>=1: break
@@ -418,26 +443,39 @@ class Planner:
             reply={"ok":True,"text":fast["text"],"proposal":None,"fast_path":fast["intent"],"engine":"local"}
             with self.lock:
                 self.requests[rid]=(signature,copy.deepcopy(reply))
+                if cid.startswith("watch-"):self.watch_local_calls=min(2147483647,self.watch_local_calls+1)
             return reply
         with self.lock:
             profile=self.profiles.get(cid,{}).copy()
-        provider=profile.get("provider",self.provider)
-        if not provider.endpoint:
-            raise APIError(503,"provider_offline")
-        with self.lock:
+            if cid.startswith("watch-") and self.watch_preferences and not profile.get("style"):
+                from gateway.watch_profile import preference_style
+                profile["style"]=preference_style(self.watch_preferences)
+            provider=profile.get("provider",self.provider)
+            if not provider.endpoint:
+                raise APIError(503,"provider_offline")
             replay=self._request(rid,signature)
             if replay is not None:
                 if replay.get("proposal"):
                     replay["proposal"]=self._current(replay["proposal"]["id"])
                 return replay
-            if any(self._current(pid)["state"]=="pending" for pid in self.proposals):
+            if any(self.plan_conversations.get(pid)==cid and self._current(pid)["state"] in ("pending","submitting") for pid in self.proposals):
                 self.requests.pop(rid,None)
                 raise APIError(409,"approval_pending")
-            if cid in self.busy or self.busy:
+            if any(run.get("conversation_id")==cid and run["state"] in ("awaiting_approval","running") for run in self.pi_runs.values()):
+                self.requests.pop(rid,None)
+                raise APIError(409,"conversation_busy")
+            # Pending approvals and verified follow-up work also hold a slot.
+            # Expire stale gates before counting the global owner-wide bound.
+            for old_pid in self.proposals:self._current(old_pid)
+            if cid in self.busy or len(self.busy)>=self.max_parallel or len(self.active_providers)>=self.max_parallel:
                 self.requests.pop(rid,None)
                 raise APIError(409,"conversation_busy")
             self.busy.add(cid)
-            if cid not in self.histories and len(self.histories)>=16:self.histories.popitem(last=False)
+            self.active_providers[rid]=provider
+            if cid not in self.histories and len(self.histories)>=16:
+                for old in list(self.histories):
+                    if old not in self.busy:
+                        self.histories.pop(old);break
             self.histories.setdefault(cid,[])
             self.histories.move_to_end(cid)
             messages=bounded_context(self.histories[cid],{"role":"user","content":message})
@@ -447,34 +485,45 @@ class Planner:
             if profile.get("style"):
                 prepared[-1]["content"] += "\n\n[Response preferences] "+profile["style"]
             choose_scoped=getattr(provider,"choose_scoped",None)
+            watch_start=time.monotonic()
             if callable(choose_scoped):
                 def cancelled():
                     with self.lock:return self.requests.cancelled(rid)
-                decision=choose_scoped(prepared,cid=cid,rid=rid,epoch=self.gateway.epoch,cancelled=cancelled)
+                scope=profile.get("generation")
+                scoped_cid="scope-"+hashlib.sha256((cid+":"+scope).encode()).hexdigest() if scope else cid
+                decision=choose_scoped(prepared,cid=scoped_cid,rid=rid,epoch=self.gateway.epoch,cancelled=cancelled)
             else:
                 try:
                     decision=provider.choose(prepared)
                 except Exception:
                     if "provider" not in profile:raise
                     raise APIError(502,"inference_failed") from None
+            if cid.startswith("watch-"):
+                with self.lock:
+                    self.watch_provider_calls=min(2147483647,self.watch_provider_calls+1)
+                    self.watch_last_provider_ms=min(600000,max(0,round((time.monotonic()-watch_start)*1000)))
+                    total=getattr(provider,"last_usage",None)
+                    if type(total) is int and 0<=total<=10000000:
+                        self.watch_token_reports=min(2147483647,self.watch_token_reports+1)
+                        self.watch_reported_tokens=min(2147483647,self.watch_reported_tokens+total)
             if not isinstance(decision,dict):
                 raise APIError(502,"invalid_tool_plan")
             if set(decision)=={"tool","args"} or callable(choose_scoped) and set(decision)=={"pi_action","pi_target"}:
                 if set(decision)=={"pi_action","pi_target"}:
-                    target,action,scope,params=self._validate_pi_call(decision["pi_action"],decision["pi_target"],messages)
+                    target,action,scope,params=self._validate_pi_call(decision["pi_action"],decision["pi_target"],[{"role":"user","content":message}])
                 else:
                     target,action,scope,params=validate_call(decision["tool"],decision["args"])
                 if action in ("windows.client_click","android.app_tap"):
                     explicit=any(re.search(r"\bx\s*=\s*"+str(params["x"])+r"\b",m["content"],re.I) and re.search(r"\by\s*=\s*"+str(params["y"])+r"\b",m["content"],re.I) for m in messages if m["role"]=="user")
                     if not explicit:raise APIError(502,"unprovided_coordinates")
-                if "name" in params and not any(params["name"] in m["content"] for m in messages if m["role"]=="user"):
+                if "name" in params and not (re.search(r"(?<![A-Za-z0-9_.-])"+re.escape(params["name"])+r"(?![A-Za-z0-9_.-])",message) if callable(choose_scoped) else any(params["name"] in m["content"] for m in messages if m["role"]=="user")):
                     raise APIError(502,"unprovided_filename")
                 with self.lock:
                     if self.requests.cancelled(rid):raise APIError(409,"plan_cancelled")
                     self._make_proposal_room()
                     pid=self.next_id;checked_id(pid);self.next_id+=1
                     ttl=self.ttl
-                    ttl_provider=getattr(self.provider,"ttl",None)
+                    ttl_provider=getattr(provider,"ttl",None)
                     if callable(choose_scoped) and callable(ttl_provider):
                         remaining=ttl_provider(rid)
                         if remaining is not None:
@@ -486,9 +535,18 @@ class Planner:
                            "scope":scope,"params":params,"expires_at":expiration}
                     digest=hashlib.sha256(json.dumps(exact,sort_keys=True,separators=(",",":")).encode()).hexdigest()
                     p=Proposal(pid,self.gateway.epoch,target,action,scope,pm,expiration,self.clock()+ttl,digest)
-                    self.proposals[pid]=p;self.states[pid]="pending";self.plan_ids[pid]=rid
-                    reply={"ok":True,"text":"Owner approval required.","proposal":self._current(pid)}
+                    self.proposals[pid]=p;self.states[pid]="pending";self.plan_ids[pid]=rid;self.plan_conversations[pid]=cid
+                    head=self.snapshot()[0]["id"]
+                    visible=head==pid
+                    reply={"ok":True,"text":"Owner approval required." if visible else "Approval queued; check Tasks.","proposal":self._current(pid) if visible else None}
+                    if not visible:reply["approval_queued"]=True
                     create=True
+                    if callable(getattr(provider,"settle_verified",None)):
+                        if len(self.pi_runs)>=MAX_PROPOSALS:
+                            for old in list(self.pi_runs):
+                                if self.pi_runs[old]["state"] not in ("awaiting_approval","running"):
+                                    del self.pi_runs[old];break
+                        self.pi_runs[rid]={"message":message,"conversation_id":cid,"state":"awaiting_approval","proposal_ids":[pid],"task_ids":[],"outcomes":[],"text":""}
             elif set(decision)=={"text"} and isinstance(decision["text"],str) and 1<=len(decision["text"])<=8192:
                 reply={"ok":True,"text":decision["text"],"proposal":None}
             else:
@@ -496,8 +554,8 @@ class Planner:
             if "provider" in profile:
                 reply.update(model_provider="compatible",engine="compatible")
             if callable(choose_scoped):
-                model_provider=getattr(self.provider,"model_provider","deepseek")
-                if model_provider not in ("deepseek","openai-codex","fixture"):
+                model_provider=getattr(provider,"model_provider","deepseek")
+                if model_provider not in ("deepseek","openai-codex","fixture","compatible"):
                     raise APIError(502,"invalid_model_provider")
                 reply.update(model_provider=model_provider,engine="pi")
             with self.lock:
@@ -505,13 +563,7 @@ class Planner:
                 assistant=reply["text"] if not create else "Proposed "+scope+". Awaiting owner approval; not executed."
                 self.histories[cid]=bounded_history(messages+[{"role":"assistant","content":assistant}])
                 self.requests[rid]=(signature,copy.deepcopy(reply))
-                if create and callable(getattr(self.provider,"settle_verified",None)):
-                    if len(self.pi_runs)>=MAX_PROPOSALS:
-                        for old in list(self.pi_runs):
-                            if self.pi_runs[old]["state"] not in ("awaiting_approval","running"):
-                                del self.pi_runs[old];break
-                    self.pi_runs[rid]={"message":message,"state":"awaiting_approval","proposal_ids":[pid],"task_ids":[],"outcomes":[],"text":""}
-                auto=create and action in READ_ONLY_ACTIONS and action in self.auto_approve_readonly
+                auto=create and visible and action in READ_ONLY_ACTIONS and action in self.auto_approve_readonly
             if auto:
                 decided=self.decide(pid,{"request_id":f"auto-{rid}","session_epoch":self.gateway.epoch,"digest":digest,"decision":"approve"})
                 reply={**reply,"text":f"Auto-approved read-only: {scope}","proposal":decided["proposal"],"auto_approved":True}
@@ -526,70 +578,87 @@ class Planner:
             error=e if isinstance(e,APIError) else APIError(502,"invalid_tool_plan")
             # If validation or cancellation failed, don't leave an orphaned Pi
             # review that could later be mistaken for a live gateway proposal.
-            cancel_provider=getattr(self.provider,"cancel_request",None)
+            cancel_provider=getattr(provider,"cancel_request",None)
             if callable(cancel_provider):cancel_provider(rid)
-            with self.lock: self.requests[rid]=(signature,error)
+            with self.lock:
+                if create and self.states.get(pid)=="pending":self.states[pid]="cancelled"
+                if create and rid in self.pi_runs:self.pi_runs[rid]["state"]="cancelled"
+                self.active_providers.pop(rid,None)
+                self.requests[rid]=(signature,error)
             raise error
         finally:
-            with self.lock: self.busy.discard(cid)
+            with self.lock:
+                self.busy.discard(cid)
+                if not create:self.active_providers.pop(rid,None)
             if create: self._notify()
 
+    def _reserve_async_locked(self,rid,signature):
+        existing=self.async_plans.get(rid)
+        if existing is not None:
+            if existing["signature"]!=signature:raise APIError(409,"request_conflict")
+            return existing,False
+        if len(self.async_plans)>=MAX_PLANS:
+            for old in list(self.async_plans):
+                if self.async_plans[old]["status"]!="accepted":
+                    del self.async_plans[old];break
+            if len(self.async_plans)>=MAX_PLANS:raise APIError(429,"async_plan_limit")
+        entry={"signature":signature,"request_id":rid,"status":"accepted","result":None,"error":None}
+        self.async_plans[rid]=entry
+        return entry,True
+
+    @staticmethod
+    def _async_reply(entry):
+        return {"ok":True,"request_id":entry["request_id"],"status":entry["status"],
+                "result":copy.deepcopy(entry["result"]),"error":entry["error"]}
+
     def plan_async(self,data):
-        if set(data)-{"request_id","session_epoch","message","conversation_id"}:
+        if not isinstance(data,dict) or set(data)-{"request_id","session_epoch","message","conversation_id"}:
             raise APIError(400,"bad_fields")
         self._epoch(data.get("session_epoch"))
-        message=data.get("message"); cid=data.get("conversation_id","default"); rid=data.get("request_id")
+        message=data.get("message");cid=data.get("conversation_id","default");rid=data.get("request_id")
         if not isinstance(message,str) or not 1<=len(message)<=4096 or not isinstance(cid,str) or not REQUEST.fullmatch(cid) or not isinstance(rid,str) or not REQUEST.fullmatch(rid):
             raise APIError(400,"bad_message")
-        if re.fullmatch(r"personal-[a-f0-9]{48}",cid) or re.fullmatch(r"personal-[a-f0-9]{48}",rid):
-            raise APIError(400,"reserved_personal_scope")
-        if match_fast_path(message) is not None:
-            res=self.plan(data)
-            sig=json.dumps(["plan_async",data],sort_keys=True)
-            with self.lock:
-                self.async_plans[rid]={"signature":sig,"request_id":rid,"status":"completed","result":copy.deepcopy(res),"error":None}
-            return {"ok":True,"request_id":rid,"status":"completed","result":res,"error":None}
-        with self.lock:
-            profile=self.profiles.get(cid,{}).copy()
-        provider=profile.get("provider",self.provider)
-        if not provider.endpoint:
-            raise APIError(503,"provider_offline")
+        if re.fullmatch(r"personal-[a-f0-9]{48}",cid) or re.fullmatch(r"personal-[a-f0-9]{48}",rid):raise APIError(400,"reserved_personal_scope")
+        fast=match_fast_path(message) is not None
         signature=json.dumps(["plan_async",data],sort_keys=True)
         with self.lock:
             existing=self.async_plans.get(rid)
             if existing is not None:
-                if existing["signature"]!=signature:
-                    raise APIError(409,"request_conflict")
-                return {"ok":True,"request_id":rid,"status":existing["status"],"result":copy.deepcopy(existing["result"]),"error":existing["error"]}
-            if len(self.async_plans)>=MAX_PLANS:
-                for old in list(self.async_plans):
-                    if self.async_plans[old]["status"]!="accepted":
-                        del self.async_plans[old];break
-            entry={"signature":signature,"request_id":rid,"status":"accepted","result":None,"error":None}
-            self.async_plans[rid]=entry
-        def worker():
+                if existing["signature"]!=signature:raise APIError(409,"request_conflict")
+                return self._async_reply(existing)
+            if not fast:
+                profile=self.profiles.get(cid,{}).copy()
+                if not profile.get("provider",self.provider).endpoint:raise APIError(503,"provider_offline")
+            entry,created=self._reserve_async_locked(rid,signature)
+        def complete(notice):
             try:
-                res=self.plan(data)
+                result=self.plan(data)
                 with self.lock:
-                    entry["status"]="completed"
-                    entry["result"]=copy.deepcopy(res)
-                try:
-                    title=(res.get("text") or "Agent reply ready")[:79]
-                    self.gateway.watch.notifications.push({"id":f"plan-{rid[:24]}","app":"RiOS Agent","title":title,"body":""})
-                except Exception:
-                    pass
+                    if self.requests.cancelled(rid) or entry["status"]=="cancelled":
+                        entry["status"]="cancelled";entry["error"]="plan_cancelled";return
+                    entry["status"]="completed";entry["result"]=copy.deepcopy(result)
+                if notice:
+                    try:
+                        title=(result.get("text") or "Agent reply ready")[:79]
+                        self.gateway.watch.notifications.push({"id":f"plan-{rid[:24]}","app":"RiOS Agent","title":title,"body":""})
+                    except Exception:pass
             except Exception as exc:
                 code=exc.code if isinstance(exc,APIError) else "plan_failed"
                 with self.lock:
-                    entry["status"]="failed"
-                    entry["error"]=code
-                try:
-                    self.gateway.watch.notifications.push({"id":f"plan-{rid[:24]}","app":"RiOS Agent","title":f"Agent failed: {code}"[:79],"body":""})
-                except Exception:
-                    pass
-            self._notify()
-        threading.Thread(target=worker,daemon=True,name=f"rio-plan-{rid[:16]}").start()
-        return {"ok":True,"request_id":rid,"status":"accepted","text":"Dispatched; result will arrive shortly.","result":None,"error":None}
+                    cancelled=self.requests.cancelled(rid) or entry["status"]=="cancelled" or code=="plan_cancelled"
+                    entry["status"]="cancelled" if cancelled else "failed";entry["error"]="plan_cancelled" if cancelled else code
+                if notice and not cancelled:
+                    try:self.gateway.watch.notifications.push({"id":f"plan-{rid[:24]}","app":"RiOS Agent","title":f"Agent failed: {code}"[:79],"body":""})
+                    except Exception:pass
+                if not notice and not cancelled:raise
+            finally:self._notify()
+        if fast:
+            complete(False)
+            with self.lock:return self._async_reply(entry)
+        threading.Thread(target=lambda:complete(True),daemon=True,name=f"rio-plan-{rid[:16]}").start()
+        with self.lock:reply=self._async_reply(entry)
+        if reply["status"]=="accepted":reply["text"]="Dispatched; result will arrive shortly."
+        return reply
 
     def plan_async_status(self,rid,epoch):
         self._epoch(epoch)
@@ -605,14 +674,12 @@ class Planner:
         with self.lock:
             run=self.pi_runs.get(rid)
             if not run:raise APIError(404,"pi_run_not_found")
-            return {"ok":True,"run":{k:copy.deepcopy(v) for k,v in run.items() if k!="message"}}
+            return {"ok":True,"run":{k:copy.deepcopy(v) for k,v in run.items() if k not in ("message","conversation_id")}}
 
     def _pi_next(self,rid,gate):
         with self.lock:
             run=self.pi_runs.get(rid)
             if not run or self.requests.cancelled(rid) or run["state"]!="running":raise APIError(409,"plan_cancelled")
-            if any(self._current(pid)["state"] in ("pending","submitting") for pid in self.proposals):
-                raise APIError(409,"approval_pending")
             # Never use model text or previous conversations to expand scope.
             messages=[{"role":"user","content":run["message"]}]
             target,action,scope,params=self._validate_pi_call(gate["action"],gate["target"],messages)
@@ -626,9 +693,9 @@ class Planner:
                    "scope":scope,"params":params,"expires_at":expiry}
             digest=hashlib.sha256(json.dumps(exact,sort_keys=True,separators=(",",":")).encode()).hexdigest()
             p=Proposal(pid,self.gateway.epoch,target,action,scope,json.dumps(params,sort_keys=True,separators=(",",":")),expiry,self.clock()+ttl,digest)
-            self.proposals[pid]=p;self.states[pid]="pending";self.plan_ids[pid]=rid
+            self.proposals[pid]=p;self.states[pid]="pending";self.plan_ids[pid]=rid;self.plan_conversations[pid]=run["conversation_id"]
             run["proposal_ids"].append(pid);run["state"]="awaiting_approval"
-            auto=action in READ_ONLY_ACTIONS and action in self.auto_approve_readonly
+            auto=self.snapshot()[0]["id"]==pid and action in READ_ONLY_ACTIONS and action in self.auto_approve_readonly
         self._notify()
         if auto:
             def auto_step2():
@@ -678,6 +745,7 @@ class Planner:
             run=self.pi_runs.get(rid)
             if not run or run["state"]=="cancelled":return
             run["state"]=state;run["text"]=text
+            self.active_providers.pop(rid,None)
         self._notify()
 
     def decide(self,proposal_id,data):
@@ -704,6 +772,10 @@ class Planner:
             if state!="pending":
                 self.requests.pop(rid,None)
                 raise APIError(409,"proposal_not_pending")
+            head=self.snapshot()
+            if not head or head[0]["id"]!=proposal_id:
+                self.requests.pop(rid,None)
+                raise APIError(409,"approval_queued")
             source_rid=self.plan_ids.get(proposal_id)
             if decision in ("reject","cancel"):
                 self.states[proposal_id]="rejected" if decision=="reject" else "cancelled"
@@ -780,8 +852,9 @@ class Planner:
             raise err
         finally:
             self._notify()
-            settled=getattr(self.provider,"settle_verified",None)
-            finish_provider=getattr(self.provider,"finish_request",None)
+            source_provider=self.active_providers.get(source_rid,self.provider)
+            settled=getattr(source_provider,"settle_verified",None)
+            finish_provider=getattr(source_provider,"finish_request",None)
             if source_rid and callable(settled):
                 with self.lock:
                     run=self.pi_runs.get(source_rid)
@@ -798,3 +871,5 @@ class Planner:
                             ended=lambda state,text:self._pi_ended(source_rid,state,text))
             elif source_rid and callable(finish_provider):
                 finish_provider(source_rid,allow=accepted)
+            if source_rid and not callable(settled):
+                with self.lock:self.active_providers.pop(source_rid,None)

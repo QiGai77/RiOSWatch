@@ -128,9 +128,9 @@ assert-page APPS
 tap 302 421
 snapshot launcher-5.png
 tap 145 165
-assert-page APP_DETAIL
-assert-app SETTINGS
-tap 89 91
+assert-page AGENT_SETTINGS
+snapshot native-agent-settings.png
+crown
 assert-page APPS
 tap 321 165
 assert-page APP_DETAIL
@@ -171,5 +171,19 @@ crown
 assert-app HEALTH
 tap 89 91
 tap 89 91
+assert-page HOME
+dispatch APPS
+turn 26
+crown
+assert-app BATTERY
+dispatch APPS
+turn 27
+crown
+assert-app AUTOMATIONS
+dispatch APPS
+turn 28
+crown
+assert-app ABOUT
+dispatch HOME
 assert-page HOME
 quit

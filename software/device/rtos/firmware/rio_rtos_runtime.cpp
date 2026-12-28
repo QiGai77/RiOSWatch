@@ -1,6 +1,7 @@
 #include "rio_rtos_runtime.h"
 #include "rio_aod.h"
 #ifdef ARDUINO_ARCH_ESP32
+#include "rio_svg_bridge.h"
 #include "rio_miniapps_esp.h"
 #endif
 #include "rio_fitness.h"
@@ -203,6 +204,9 @@ void input_dispatch(RioInputEvent e){
 void ui_main(void*){
  wait_start();if(!running.load()){ui_exited=true;vTaskDelete(nullptr);return;}
  original_touch=c.device.touch;c.device.touch=original_touch?runtime_touch:nullptr;
+ #ifdef ARDUINO_ARCH_ESP32
+ if(c.svg_asset_read&&rio_svg_native::asset_count){const auto&a=rio_svg_native::assets[rio_svg_native::asset_count-1];if(c.svg_asset_bytes==size_t(a.offset)+a.compressed_size)rio_svg_bridge::configure(c.svg_asset_read,c.svg_asset_ctx);}
+ #endif
  const bool ok=rio_device_init(&c.device);initialized.store(ok);
  if(!ok){running=false;shutting=true;ui_exited=true;vTaskDelete(nullptr);return;}
 #ifdef ARDUINO_ARCH_ESP32
@@ -212,6 +216,7 @@ void ui_main(void*){
  rio_esp_gateway_bind_voice(dispatch_voice,nullptr);
  if(boot_settings_valid&&!rio_app_set_daily_settings(boot_settings)){prefs_error=true;prefs_allowed=false;}
  ui_saved=rio_app_get_daily_settings();ui_saved_valid=true; // do not write defaults at boot
+ if(prefs_allowed.load()&&!rio_app_model()->onboarding_done)rio_app_dispatch(RIO_ACT_OPEN_ONBOARDING,0,nullptr);
  if(fitness_boot_valid&&!rio_app_fitness_restore(fitness_ui.record,sizeof fitness_ui.record)){fitness_allowed=false;fitness_error=true;}
  fitness_revision=rio_app_fitness_revision();
  rio_app_set_gps_sources(c.gps_sources);rio_app_fitness_storage_status(fitness_allowed.load(),fitness_error.load());

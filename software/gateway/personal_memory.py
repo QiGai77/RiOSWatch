@@ -98,6 +98,12 @@ class Memory:
     def records(self):
         with self.connection() as c:
             return [dict(zip(("id","text","updated","kind","revision"),row)) for row in c.execute("SELECT id,text,updated,kind,revision FROM memory ORDER BY id")]
+    def watch_summary(self):
+        """Bounded owner-session metadata; never project raw memory values onto a wrist."""
+        with self.connection() as c:
+            count=c.execute("SELECT COUNT(*) FROM memory").fetchone()[0]
+            rows=c.execute("SELECT id,kind,updated FROM memory ORDER BY updated DESC,id LIMIT 5").fetchall()
+        return {"available":True,"count":min(count,2147483647),"items":[{"key":r[0],"kind":r[1] or "memory","updated":r[2]} for r in rows]}
     def list(self):
         return [{k:r[k] for k in ("id","text","updated")} for r in self.records()]
     def select_records(self,ids):

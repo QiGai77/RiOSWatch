@@ -544,3 +544,34 @@ def local_provider(workspace, shared_budget, *, model_provider="deepseek", model
     provider=PiPlanProvider(rpc,model_provider=model_provider)
     provider.reserved_calls=reserved
     return provider
+
+
+def compatible_provider(workspace, candidate):
+    """Each explicitly configured profile gets an isolated actual Pi runtime.
+    No fallback to another model and no credentials in the gateway transcript.
+    """
+    import secrets
+    storage=Path(workspace)/("compatible-"+secrets.token_hex(12))
+    storage.mkdir(mode=0o700,parents=True)
+    node=shutil.which("node")
+    runner=Path(__file__).resolve().parent/"pi_agent"/"src"/"rpc.mjs"
+    if not node or not runner.is_file():raise ValueError("Pi runtime unavailable")
+    env={k:os.environ[k] for k in ("PATH","HOME","USERPROFILE","SYSTEMROOT","SystemRoot","TEMP","TMP","LANG","LC_ALL","SSL_CERT_FILE","SSL_CERT_DIR") if k in os.environ}
+    env.update(RIO_PI_STORAGE=str(storage),RIO_PI_ENABLE_LIVE="1",RIO_PI_PROVIDER="compatible",
+               RIO_PI_MODEL=candidate.model,RIO_PI_COMPAT_BASE=candidate.endpoint.removesuffix("/chat/completions"),
+               RIO_PI_COMPAT_KEY=candidate._key,RIO_PI_MAX_MODEL_CALLS="64")
+    rpc=SidecarRPC([node,str(runner)],env=env,cwd=runner.parents[1])
+    provider=PiPlanProvider(rpc,model_provider="compatible",plan_timeout=8)
+    provider.model=candidate.model
+    try:
+        if rpc.call("pending",scope="startup-check",timeout=10)!=[]:raise ValueError("unexpected reviews")
+        rpc.call("release",scope="startup-check")
+        # Test actual SDK streaming with a tiny owner-authorized connectivity
+        # prompt. A tool response from the probe is never dispatched.
+        check=provider.choose_scoped([{"role":"user","content":"Reply OK."}],cid="startup-probe",rid="startup-probe",epoch=1,cancelled=lambda:False)
+        if "text" not in check:raise ValueError("model did not return text")
+        provider.plan_timeout=PLAN_TIMEOUT
+    except (APIError,OSError,ValueError):
+        provider.close()
+        raise ValueError("Pi compatible model unavailable") from None
+    return provider

@@ -58,19 +58,20 @@ void open_panel(ChatView* h,bool style){
  const auto* m=rio_app_model();
  if(h->panel||m->chat_busy)return;
  keyboard_set(h,false);h->style=style;
- auto* panel=h->panel=box(h->root,0,0,466,561,0,0);
+ auto* panel=h->panel=box(h->root,0,0,466,466,0,0);
  lv_obj_set_style_bg_color(panel,col(0),0);lv_obj_set_style_bg_opa(panel,LV_OPA_COVER,0);
  lv_obj_add_flag(panel,LV_OBJ_FLAG_CLICKABLE);
+ text(panel,m->time,160,20,146,&font20,0xE7E7EE,LV_TEXT_ALIGN_CENTER);
  auto* back=box(panel,78,63,42,42,0x272830,21);
  lv_obj_add_flag(back,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(back,dismiss,LV_EVENT_CLICKED,h);
  text(back,LV_SYMBOL_LEFT,0,11,42,&font16,0xF1F2F6,LV_TEXT_ALIGN_CENTER);
- text(panel,style?"Personalize RIO":"Model settings",123,42,220,&font20,0xF1F2F6,LV_TEXT_ALIGN_CENTER);
- h->note=text(panel,style?"Tap to change":"OpenAI-compatible",121,74,225,&font16,0xA8C7FA,LV_TEXT_ALIGN_CENTER);
+ text(panel,style?"Personalize RIO":"Model settings",123,48,220,&font20,0xF1F2F6,LV_TEXT_ALIGN_CENTER);
+ h->note=text(panel,style?"Tap to change":"OpenAI-compatible",121,77,225,&font16,0xA8C7FA,LV_TEXT_ALIGN_CENTER);
  const char* labels[]={"Base URL","Model ID","API key"};
  const char* hints[]={"https://host/v1","Enter model name","Optional"};
  const char* names[]={"Persona","Tone","Voice"};
  for(int i=0;i<3;i++){
-  auto* row=box(panel,69,110+i*79,328,70,0x26272C,18);
+  auto* row=box(panel,69,110+i*79,328,70,0x18191D,28);
   text(row,style?names[i]:labels[i],18,8,286,&font14,0xB9BBC6);
   if(style){
    h->options[i]=0;
@@ -124,7 +125,7 @@ void fold_event(lv_event_t* e){
 }
 void pending_card(ChatView* h,const RioModel* m){
  h->expanded=false;
- auto* panel=h->pending=box(h->scroll,0,0,364,58,0x252830,21);
+ auto* panel=h->pending=box(h->scroll,0,0,342,58,0x202126,21);
  lv_obj_add_flag(panel,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(panel,fold_event,LV_EVENT_CLICKED,h);
  auto* spinner=lv_spinner_create(panel);lv_obj_set_pos(spinner,18,16);lv_obj_set_size(spinner,26,26);
  lv_obj_set_style_arc_color(spinner,col(0x42434A),LV_PART_MAIN);
@@ -132,11 +133,11 @@ void pending_card(ChatView* h,const RioModel* m){
  lv_obj_set_style_arc_color(spinner,col(0xA8C7FA),LV_PART_INDICATOR);
  auto* msg=m->chat_outgoing;
  bool review=strstr(msg,"review")||strstr(msg,"Review")||strstr(msg,"审查")||strstr(msg,"评审");
- text(panel,review?"Reviewing Code...":"Thinking...",58,16,253,&font20,0xF1F2F6);
- h->chevron=text(panel,LV_SYMBOL_DOWN,316,20,32,&font16,0xB1CCFF);
- h->details=box(panel,18,58,326,75,0x252830,0);
- text(h->details,LV_SYMBOL_OK "   Request sent",4,0,310,&font16,0x9FE6B8);
- text(h->details,"Waiting for a reply",4,24,310,&font16,0xE8E7ED);
- text(h->details,"Tap X to cancel",4,48,310,&font14,0xB9BBC6);
+ text(panel,review?"Reviewing Code...":"Thinking...",58,16,235,&font20,0xF1F2F6);
+ h->chevron=text(panel,LV_SYMBOL_DOWN,302,20,32,&font16,0xB1CCFF);
+ h->details=box(panel,18,58,306,75,0x202126,0);
+ text(h->details,LV_SYMBOL_OK "   Request sent",4,0,290,&font16,0x9FE6B8);
+ text(h->details,"Waiting for a reply",4,24,290,&font16,0xE8E7ED);
+ text(h->details,"Tap X to cancel",4,48,290,&font14,0xB9BBC6);
  show(h->details,false);
 }

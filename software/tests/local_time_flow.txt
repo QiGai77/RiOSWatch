@@ -10,7 +10,7 @@ dispatch HOME
 wait 2200
 assert-clock "07:00"
 assert-alarm-ringing 1
-tap 233 316
+tap 307 271
 assert-alarm-ringing 0
 assert-page HOME
 wait 2500
@@ -24,7 +24,7 @@ assert-clock "00:00"
 demo-utc 1798239598 480
 wait 2200
 assert-alarm-ringing 1
-tap 233 316
+tap 307 271
 assert-alarm-ringing 0
 # Timer independently accumulates partial seconds and continues on HOME.
 dispatch DETAIL 4
@@ -57,10 +57,10 @@ demo-utc 1798325998 480
 wait 2200
 assert-alarm-ringing 1
 assert-timer-ringing 1
-tap 233 316
+tap 307 271
 assert-alarm-ringing 0
 assert-timer-ringing 1
-tap 233 316
+tap 307 271
 assert-timer-ringing 0
 assert-page HOME
 # Stopwatch runs independently; pause/reset tested through app controller.

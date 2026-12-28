@@ -2,14 +2,14 @@
 assert-page HOME
 assert-tasks 3
 snapshot demo-home.png
-tap 233 430
+tap 160 373
 assert-page TASKS
 assert-task 0
 snapshot demo-task-list.png
-tap 233 180
+tap 233 123
 assert-task 101
 snapshot demo-task-detail.png
-tap 123 314
+dispatch SHOTS 101
 assert-page ATTACHMENTS
 assert-task 101
 snapshot demo-task-shots.png

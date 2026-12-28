@@ -29,11 +29,12 @@ extern "C" {
 bool rio_device_init(const RioDeviceConfig*){owner=std::this_thread::get_id();model={};model.brightness=80;model.volume=50;fitness.init();return true;}
 const RioModel* rio_app_model(){assert_ui();return &model;}
 RioDailySettings rio_app_get_daily_settings(){assert_ui();return settings;}
-bool rio_app_set_daily_settings(RioDailySettings s){assert_ui();settings=s;model.brightness=s.brightness;model.volume=s.volume;model.muted=s.muted;return true;}
+bool rio_app_set_daily_settings(RioDailySettings s){assert_ui();settings=s;model.brightness=s.brightness;model.volume=s.volume;model.muted=s.muted;model.onboarding_done=s.onboarding_done!=0;return true;}
 void rio_app_set_daily_capabilities(bool,bool,bool,bool err){assert_ui();model.prefs_storage_error=err;}
 void rio_app_set_local_sensors(const RioLocalSensors* s){assert_ui();assert(s->valid&RIO_SENSOR_BATTERY);assert(s->battery_pct==73);assert(!(s->valid&RIO_SENSOR_HEART));sensor_count++;}
 bool rio_app_set_utc_time(int64_t utc,int16_t offset){assert_ui();assert(utc>=1704067200);model.civil_time_valid=true;model.utc_seconds=utc;model.utc_offset_minutes=offset;clock_updates++;return true;}
 bool rio_device_poll(uint32_t){assert_ui();poll_count++;return true;}
+void rio_app_dispatch(RioAction a,uint32_t value,void*){assert_ui();assert(a==RIO_ACT_OPEN_ONBOARDING&&value==0);}
 void rio_app_input_crown_click(){assert_ui();crown_count++;}
 void rio_app_input_crown_turn(int){assert_ui();crown_count++;}
 void rio_app_input_plus(){assert_ui();settings.volume=65;model.volume=65;model.alarm_ringing=true;
