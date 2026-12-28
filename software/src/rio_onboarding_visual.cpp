@@ -237,7 +237,7 @@ static void models(State*s){
  nav(s,"Next");
 }
 static void voice_test(State*s){
- headline(s,"Talk to RIO","Hold the crown to speak");
+ headline(s,"Talk to RIO","Hold BOOT or mic to speak");
  seed(s,175,130,116,true);
  // Static idle microphone prompt, no synthetic recognition or waveform.
  auto*o=rect(s->root,208,255,50,50,accent(s),25);
@@ -247,8 +247,8 @@ static void voice_test(State*s){
 }
 static void gestures(State*s){
  headline(s,"Three moves","Designed for the wrist");
- card(s,126,57,"Hold crown","Push to talk",LV_SYMBOL_AUDIO,LILAC);
- card(s,188,57,"Turn crown","Scroll through items",LV_SYMBOL_REFRESH,BLUE);
+ card(s,126,57,"Hold BOOT","Push to talk",LV_SYMBOL_AUDIO,LILAC);
+ card(s,188,57,"Swipe screen","Scroll through items",LV_SYMBOL_REFRESH,BLUE);
  card(s,250,57,"Tap the island","Show details",LV_SYMBOL_LIST,MINT);
  nav(s,"Got it");
 }
@@ -276,7 +276,7 @@ static void voice(State*s){
 }
 static void wake(State*s){
  headline(s,"Talk to RIO","Actual capability depends on device");
- card(s,118,52,"Hold crown","Push to talk",LV_SYMBOL_AUDIO,BLUE);
+ card(s,118,52,"Hold BOOT","Push to talk",LV_SYMBOL_AUDIO,BLUE);
  card(s,176,52,"Hey RIO","Not available here",LV_SYMBOL_WIFI,LILAC);
  card(s,234,52,"Raise to talk","Not available here",LV_SYMBOL_BLUETOOTH,MINT);
  card(s,292,52,"Speak replies","Managed by gateway",LV_SYMBOL_VOLUME_MAX,GOLD);

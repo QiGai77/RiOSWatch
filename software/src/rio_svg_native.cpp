@@ -73,6 +73,7 @@ static LiveText live_label(const Screen&screen,const Node&n){
      return {t,rio_ui_fonts::text(26,true),55,356,n.y-1};
    }
    if(n.y>=296&&n.y<=305&&n.x>=100&&n.x<=200&&(!strcmp(t,"Hold the crown and talk to RIO")||!strcmp(t,"Working on your request")||!strcmp(t,"Tap to stop")||!strcmp(t,"Review in Tasks")||!strcmp(t,"Result is ready in Tasks"))){
+     if(!strcmp(t,"Hold the crown and talk to RIO"))t="Hold BOOT or the mic to talk";
      return {t,rio_ui_fonts::text(14),54,358,n.y};
    }
    if(n.y>=365&&n.y<=369&&n.x>=195&&n.x<250&&(!strcmp(t,"Tasks")||!strcmp(t,"Tasks 2")||!strcmp(t,"ReView")||!strcmp(t,"Open"))){

@@ -5,14 +5,16 @@
 <p align="center">
   <a href="https://github.com/QiGai77/RiOSWatch/raw/refs/heads/main/software/docs/launch/rioswatch-launch-720p.mp4"><b>▶ Watch the film 0:54</b></a> &nbsp;·&nbsp;
   <a href="software/README.en.md">Get started</a> &nbsp;·&nbsp;
-  <a href="hardware/README.md">Hardware</a> &nbsp;·&nbsp;
+  <a href="software/device/boards/waveshare_146/README.md">Hardware</a> &nbsp;·&nbsp;
   <a href="README.md">简体中文</a>
 </p>
+> **Hardware direction:** RiOS is now a software-first Agent watch for the off-the-shelf Waveshare ESP32-S3-Touch-LCD-1.46 (412 × 412 IPS). Custom PCB work is discontinued; previous designs remain in Git history. Hardware bring-up pending. [Board and build guide](software/device/boards/waveshare_146/README.md).
+
 
 <br>
 
 <p align="center"><img width="100%" src="software/docs/launch/showcase/voice.jpg" alt="Just say it"></p>
-<p align="center">Hold the crown and talk. RIO turns what you say into work for your authorized computer and private gateway,<br>then brings results, reminders and replies back to your wrist.</p>
+<p align="center">Hold BOOT or the on-screen mic and talk. RIO turns what you say into work for your authorized computer and private gateway,<br>then brings results, reminders and replies back to your wrist.</p>
 
 <br>
 
@@ -42,7 +44,7 @@
 
 | Wrist | Agent |
 | :-- | :-- |
-| 466 × 466 round AMOLED · ESP32-S3 | Pi Durable · private gateway · parallel tasks |
+| 412 × 412 IPS · Waveshare 1.46 · ESP32-S3 | Pi Durable · private gateway · parallel tasks |
 | Native LVGL · Smart Island · 28 apps | Step-by-step approval · stop · reconnect |
 | Alarm, timer, calendar, weather, music, calculator | Local memory, reminders, Skills, MCP |
 | Workout, health and sensor APIs | File preview, scoped workspace, Android companion |
@@ -61,7 +63,7 @@ bash scripts/build_host.sh
 
 The Linux / WSL host preview needs no model keys.
 
-[Software](software/README.en.md) · [Agent architecture](software/docs/0.1.0/AGENT-ARCHITECTURE.md) · [Gateway](software/gateway/README.md) · [Local voice](software/gateway/LOCAL_VOICE.md) · [Hardware](hardware/README.md)
+[Software](software/README.en.md) · [Agent architecture](software/docs/0.1.0/AGENT-ARCHITECTURE.md) · [Gateway](software/gateway/README.md) · [Local voice](software/gateway/LOCAL_VOICE.md) · [Hardware](software/device/boards/waveshare_146/README.md)
 
 <details>
 <summary><b>Status</b></summary>

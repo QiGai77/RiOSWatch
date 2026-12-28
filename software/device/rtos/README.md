@@ -1,3 +1,5 @@
+> 当前唯一硬件目标为 [微雪 ESP32-S3-Touch-LCD-1.46](../boards/waveshare_146/README.md)，真实 BSP 入口为 rio_waveshare_146.cpp。下文旧 R 系列板卡的说明仅为历史记录，不适用于新板。编译成功不代表实机通过。
+
 # RiOS FreeRTOS Runtime · ESP32-S3 integration
 
 本模块基于 RiOS-Watch 原生 LVGL 9.4。当前软件唯一维护的 ESP32-S3 编译入口，链接实际 FreeRTOS runtime 与应用。
@@ -52,6 +54,6 @@ Windows PowerShell 在同一软件目录运行 `.\scripts\build_esp32s3.ps1`。�
 
 该脚本只复制、编译，不下载、烧录或变更原工程；原 LVGL 必须是固定 9.4.0 commit。每次编译创建独立 run 目录；成功后才生成 target-build-evidence.json，包含完整实际输入 SHA-256、工具链和二进制 SHA-256。旧 target-source-hashes.json 是历史快照，不可代替当前编译证明。目标编译并通过后再测每个任务栈的 high-water mark、Wi-Fi TLS 延迟、CPU idle 与功耗、音频 I²S、实际 display DMA，并连接真实设备。
 
-生产板身份与阻断条件见 [R31/R29/R32 板件配置](../boards/rios_r31/README.md)。本轮仍无真机测试和生产放行。
+生产板身份与阻断条件见 [R31/R29/R32 板件配置](../boards/waveshare_146/README.md)。本轮仍无真机测试和生产放行。
 
 来源：RiOS-Watch / Oriole MIT，原有 LVGL 和 Arduino/ESP-IDF 各自许可证。整合保留原版权来源。

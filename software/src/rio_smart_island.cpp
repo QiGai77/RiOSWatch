@@ -67,7 +67,7 @@ void layout(RioSmartIsland&i){
  for(auto*o:{i.detailIcon,i.detailTitle,i.detailSub,i.detailValue,i.primary,i.secondary})visible(o,!i.list);
  if(i.list){snprintf(b,sizeof b,"PRIORITY ORDER · %u",i.count);text(i.heading,b);i.offset=(i.focus/4)*4;
   for(unsigned n=0;n<4&&i.offset+n<i.count;n++){auto&r=i.rows[n];auto&a=i.item[i.offset+n];visible(r.bg,true);bg(r.bg,i.offset+n==i.focus?0x25282F:0x1C1D22);bg(r.icon,a.color);text(r.glyph,symbol(a.kind));text(r.title,a.title);text(r.sub,a.sub);text(r.value,a.value);fg(r.value,a.color);}
-  pos(i.hint,96,390,274,22);text(i.hint,"Turn crown to pick · tap to open");
+  pos(i.hint,96,390,274,22);text(i.hint,"Swipe to pick · tap to open");
  }else{
   for(auto*l:{i.primaryText,i.secondaryText,i.middleText,i.detailText})lv_obj_set_style_text_font(l,&rio_google_sans_bold_16,0);
   lv_obj_set_style_radius(i.detailIcon,24,0);lv_obj_set_style_bg_grad_dir(i.detailIcon,LV_GRAD_DIR_NONE,0);pos(i.detailGlyph,0,13,48,26);

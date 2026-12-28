@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Stage and fingerprint the actual compile-only MCU inputs; never flash."""
+"""Stage and fingerprint the Waveshare firmware; never flash automatically."""
 import argparse
-import csv
 import hashlib
 import json
 from pathlib import Path
@@ -14,153 +13,33 @@ LVGL_PIN = "c016f72d4c125098287be5e83c0f1abed4706ee5"
 OTA_BYTES = 4 * 1024 * 1024
 CORE_VERSION = "3.3.11"
 FQBN = "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,FlashMode=qio,PartitionScheme=custom,USBMode=hwcdc,CDCOnBoot=cdc"
-PROFILE = "device/boards/rios_r31/profile.json"
+PROFILE = "device/boards/waveshare_146/profile.json"
 
 
 def relative_key(path, root):
     return path.relative_to(root).as_posix()
 
 
-def _sexpr_span(text, start):
-    depth, quote, escape = 0, False, False
-    for i in range(start, len(text)):
-        c = text[i]
-        if quote:
-            if escape:
-                escape = False
-            elif c == "\\":
-                escape = True
-            elif c == '"':
-                quote = False
-        elif c == '"':
-            quote = True
-        elif c == "(":
-            depth += 1
-        elif c == ")":
-            depth -= 1
-            if depth == 0:
-                return text[start:i + 1]
-    raise ValueError("Unbalanced KiCad expression")
-
-
-def _pcb_footprint(text, ref):
-    for footprint in re.finditer(r'\(footprint\s+"', text):
-        block = _sexpr_span(text, footprint.start())
-        if not re.search(r'\(property\s+"Reference"\s+"' + re.escape(ref) + r'"', block):
-            continue
-        return block
-    raise ValueError(f"Missing {ref} footprint")
-
-
-def _pcb_pads(text, ref):
-    block = _pcb_footprint(text, ref)
-    result = {}
-    for pad in re.finditer(r'\(pad\s+"([^"]*)"', block):
-        net = re.search(r'\(net\s+(?:\d+\s+)?"([^"]+)"\)', _sexpr_span(block, pad.start()))
-        if net and pad.group(1):
-            previous = result.setdefault(pad.group(1), net.group(1))
-            if previous != net.group(1):
-                raise ValueError(f"Conflicting duplicate {ref}.{pad.group(1)}")
-    return result
-
-
-def verify_pin_contract(root, profile):
-    contract = profile["pin_contract"]
-    header = (root / "device/rtos/firmware/rio_board_r33_map.h").read_text(encoding="utf-8-sig")
-    constants = {k: int(v, 0) for k, v in re.findall(r'\b([a-z][a-z0-9_]*)\s*=\s*(0x[0-9a-f]+|[0-9]+)\b', header)}
-    board = (root.parent / "hardware/kicad/mainboard/RiOS-Watch-R01.kicad_pcb").read_text(encoding="utf-8")
-    u1 = _pcb_pads(board, "U1")
-    # ESP32-S3-WROOM-1U module pad table, not the SoC QFN pad numbers.
-    pad_gpio = dict(zip((4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39),
-                        (4,5,6,7,15,16,17,18,8,19,20,3,46,9,10,11,12,13,14,21,47,48,45,0,35,36,37,38,39,40,41,42,44,43,2,1)))
-    soc = contract["soc"]
-    if len(soc)!=29 or len({v["gpio"] for v in soc.values()})!=29:
-        raise ValueError("Missing/duplicate R33 GPIO assignment")
-    for name, pin in soc.items():
-        if constants.get(name)!=pin["gpio"] or pad_gpio.get(int(pin["pad"]))!=pin["gpio"] or u1.get(pin["pad"])!=pin["net"]:
-            raise ValueError(f"R33 solder/firmware pin mismatch: {name}")
-    used = {v["pad"] for v in soc.values()}
-    live_nets = {p for p,n in u1.items() if n.startswith("/") and n not in {"/GND","/3V3","/CHIP_EN"}}
-    if live_nets!=used:
-        raise ValueError("R33 unaccounted physical GPIO net")
-    for ref, expected in contract["interfaces"].items():
-        actual = _pcb_pads(board, ref)
-        actual = {p:n for p,n in actual.items() if not n.startswith("unconnected-")}
-        if actual != expected:
-            raise ValueError(f"R33 interface mismatch: {ref}")
-    for rel, expected_refs in contract["daughter_interfaces"].items():
-        daughter = (root.parent / rel).read_text(encoding="utf-8")
-        for ref, expected in expected_refs.items():
-            actual = {p:n for p,n in _pcb_pads(daughter, ref).items() if not n.startswith("unconnected-")}
-            if actual != expected:
-                raise ValueError(f"R33 daughter interface mismatch: {rel} {ref}")
-    # Fingerprints can be refreshed. Keep the unpopulated links explicit as well.
-    hw = root.parent / "hardware"
-    schematic = (hw / "kicad/mainboard/RiOS-Watch-R01.kicad_sch").read_text(encoding="utf-8")
-    with (hw / "bom/mainboard.csv").open(encoding="utf-8-sig", newline="") as stream:
-        parts = list(csv.DictReader(stream))
-    placed = {ref for row in parts for ref in row["当前实装位号"].split()}
-    omitted = {ref for row in parts for ref in row["当前DNP位号"].split()}
-    symbols = {}
-    for match in re.finditer(r'\(symbol\s+\(lib_id\s+', schematic):
-        block = _sexpr_span(schematic, match.start())
-        ref = re.search(r'\(property\s+"Reference"\s+"([^"]+)"', block)
-        if ref:
-            symbols[ref.group(1)] = block
-    for ref in ("R7", "R10", "R29", "R30", "R32", "R48", "R49", "R50", "R51"):
-        attr = re.search(r'\(attr\s+([^)]*)\)', _pcb_footprint(board, ref))
-        if (not attr or "dnp" not in attr.group(1).split() or
-                not re.search(r'\(dnp\s+yes\)', symbols.get(ref, "")) or
-                ref in placed or ref not in omitted):
-            raise ValueError(f"R33 {ref} must remain DNP in PCB, schematic and BOM")
-    # G02's isolated RF path is a deliberate hardware safety gate.
-    gnss = (root.parent / "hardware/kicad/gnss/RiOS-GNSS.kicad_pcb").read_text(encoding="utf-8")
-    c3 = _pcb_footprint(gnss, "C3")
-    attr = re.search(r'\(attr\s+([^)]*)\)', c3)
-    if (not attr or "dnp" not in attr.group(1).split() or
-            _pcb_pads(gnss, "C3") != {"1":"/RF_IN", "2":"/RF_ANT"}):
-        raise ValueError("G02 isolated RF C3 must be DNP with distinct input and antenna nets")
-    for group in ("i2c_addresses","expander"):
-        if any(constants.get(k)!=v for k,v in contract[group].items()):
-            raise ValueError(f"R33 {group} mismatch")
-    if constants.get("gnss_uart")!=contract["gnss_uart"] or constants.get("gnss_baud")!=contract["gnss_baud"]:
-        raise ValueError("R33 GNSS UART mismatch")
-
 def verify_board(root):
     profile = json.loads((root / PROFILE).read_text(encoding="utf-8"))
-    if profile["release"] != "REVIEW-HOLD" or profile["flashable"] is not False:
-        raise ValueError("Board is on electrical/mechanical REVIEW-HOLD.")
-    for rel, expected in profile["git_blobs"].items():
-        p = Path(rel)
-        if p.is_absolute() or ".." in p.parts or p.parts[:1] != ("hardware",):
-            raise ValueError(f"Invalid board artifact path: {rel}")
-        data = (root.parent / p).read_bytes()
-        # Git text checkout may use CRLF on Windows; preserve binary archives.
-        def blob_hash(value):
-            return hashlib.sha1(f"blob {len(value)}\0".encode() + value).hexdigest()
-        actual = blob_hash(data)
-        if actual != expected and p.suffix != ".zip":
-            actual = blob_hash(data.replace(b"\r\n", b"\n"))
-        if actual != expected:
-            raise ValueError(f"Board artifact differs from reviewed identity: {rel}")
-    w = profile["wakeup"]
-    pins = w["gpio_map"]
-    candidates = set(w["rtc_ext1_candidates"])
-    if any(pin < 0 or pin > 21 or pin in {0, 3, 19, 20} for pin in candidates):
-        raise ValueError("Invalid ESP32-S3 EXT1 candidate")
-    expected = {"crown_a": 38, "crown_b": 5, "crown_push": 4, "plus": 39,
-                "minus": 40, "imu_int": 18, "touch_int": 1}
-    if (pins != expected or candidates != {4} or
-            set(w["not_rtc_wake"]) != {38, 39, 40} or
-            set(w["light_digital_candidates"]) != {4, 39, 40} or
-            set(w["rotary_static_phase_excluded"]) != {5, 38} or
-            set(w["isolated"]) != {1, 2}):
-        raise ValueError("Incorrect R33 paired-harness wake capability")
-    if set(w["qualified_wake_sources"]):
-        raise ValueError("No R33 wake source is physically qualified")
-    verify_pin_contract(root, profile)
+    if profile["board_id"] != "waveshare-esp32-s3-touch-lcd-1.46" or profile["flashable"] is not False:
+        raise ValueError("Only the Waveshare development target is supported; physical validation pending")
+    if profile["resolution"] != [412,412] or profile["logical_resolution"] != [466,466]:
+        raise ValueError("Unexpected display geometry")
+    header = (root / "device/rtos/firmware/rio_waveshare_146_map.h").read_text(encoding="utf-8")
+    constants = {k:int(v,0) for k,v in re.findall(r"\b([a-z][a-z0-9_]*)\s*=\s*(0x[0-9a-f]+|[0-9]+)\b", header)}
+    pins = profile["gpio"]
+    expected = {"lcd_d0":46,"lcd_d1":45,"lcd_d2":42,"lcd_d3":41,"lcd_sck":40,"lcd_cs":21,"lcd_te":18,"backlight":5,
+                "i2c_sda":11,"i2c_scl":10,"touch_int":4,"boot":0,"power_key":6,"power_hold":7,"battery_adc":8,
+                "mic_bclk":15,"mic_ws":2,"mic_data":39,"spk_bclk":48,"spk_ws":38,"spk_data":47,
+                "sd_miso":16,"sd_mosi":17,"sd_sck":14,"rtc_int":9}
+    if pins != expected or any(constants.get(k)!=v for k,v in pins.items()):
+        raise ValueError("Waveshare pin mismatch")
+    if any(constants.get(k)!=v for group in ("i2c","expander") for k,v in profile[group].items()):
+        raise ValueError("Waveshare expander/I2C mismatch")
+    if any(profile["capabilities"][k] for k in ("heart_rate","gnss","crown_encoder","haptic")):
+        raise ValueError("Unavailable hardware capability")
     return profile
-
 
 
 def sha(path):
@@ -178,6 +57,7 @@ def source_paths(root):
                  "device/rtos/compile_only/partitions.csv", "device/rio_device_port.cpp",
                  "lv_conf.h"):
         yield root / name
+    yield root / "assets/svg_design/rio_svg_assets.bin"
     for folder, suffixes in (
         ("src", {".cpp", ".c", ".h"}),
         ("include", {".h"}),
@@ -282,6 +162,7 @@ def certify(root, run, fqbn, cli_version, core_version):
         "fqbn": fqbn, "ota_slot_bytes": OTA_BYTES, "image_bytes": binary.stat().st_size,
         "source_manifest_sha256": sha(run / "target-source-hashes.json"),
         "staged_manifest_sha256": sha(run / "staged-source-hashes.json"),
+        "asset_pack": {"offset":"0x820000","size":(root / "assets/svg_design/rio_svg_assets.bin").stat().st_size,"sha256":sha(root / "assets/svg_design/rio_svg_assets.bin")},
         "artifacts": {p.name: sha(p) for p in (binary, elf)},
     })
 
@@ -337,7 +218,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     root = args.root.resolve()
     if args.action == "check-board":
-        print(verify_board(root)["board_id"] + " REVIEW-HOLD; not flashable")
+        print(verify_board(root)["board_id"] + " development target; physical validation pending")
     elif args.action == "build":
         if not args.run or not 1 <= args.jobs <= 64:
             parser.error("build requires an output directory and 1..64 jobs")

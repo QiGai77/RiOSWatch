@@ -541,7 +541,7 @@ void detail(AppView* a,const RioModel* m){
         a->service_controls[0]=button(a,a->main,"Ask RIO",157,359,152,45,RIO_ACT_CHAT,0,true).o;
         break;}
     case RIO_APP_CAMERA:show_pair(a,LV_SYMBOL_IMAGE,"Camera unavailable","Connect the RIO gateway.","No camera access");break;
-    default:show_pair(a,LV_SYMBOL_LIST,"RiOS Watch","LVGL 9.4  •  466 x 466","RiOS " RIO_VERSION);break;
+    default:show_pair(a,LV_SYMBOL_LIST,"RiOS Watch","LVGL 9.4  •  412 x 412","RiOS " RIO_VERSION);break;
     }
 }
 void clear_fields(AppView* a){

@@ -1,6 +1,8 @@
 <h1 align="center">RiOS Watch 0.1.0</h1>
 <p align="center">Your personal agent, within reach.</p>
 <p align="center"><a href="README.md">中文</a> · <a href="#quick-start">Quick start</a> · <a href="#roadmap">Roadmap</a> · <a href="LICENSE">MIT</a></p>
+> **Hardware direction:** RiOS is now a software-first Agent watch for the off-the-shelf Waveshare ESP32-S3-Touch-LCD-1.46 (412 × 412 IPS). Custom PCB work is discontinued; previous designs remain in Git history. Hardware bring-up pending. [Board and build guide](device/boards/waveshare_146/README.md).
+
 
 RiOS is an **agent-first round-watch software prototype**. Delegate work by voice, execute on an authorized PC or private gateway, then review approvals, progress, screenshots and files on your wrist. ESP32-S3 runs the native LVGL/FreeRTOS interface; Pi Durable runs on the trusted host.
 
@@ -60,7 +62,7 @@ Historical ESP32-S3 build used Arduino CLI 1.6.1, core 3.3.11. The earlier compi
 
 ## Current stability updates
 
-Lost-touch cancellation prevents erroneous taps; provider failures become terminal and reapproval is required for retries; revision-guarded owner memory prevents stale edits/deletes. Power and MAXM86161A drivers stay disabled until verified hardware is installed. [Hardware source](../hardware/README.md) is independent and remains REVIEW-HOLD.
+Lost-touch cancellation prevents erroneous taps; provider failures become terminal and reapproval is required for retries; revision-guarded owner memory prevents stale edits/deletes. Power and MAXM86161A drivers stay disabled until verified hardware is installed. [Hardware source](device/boards/waveshare_146/README.md) is the active development platform; actual board validation pending.
 
 ## Roadmap
 
