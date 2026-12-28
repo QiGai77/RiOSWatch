@@ -5,13 +5,13 @@ def validated(ssid,password,origin,token,ca):
     u=urllib.parse.urlsplit(origin)
     if not 1<=len(ssid.encode())<=32 or len(password.encode())>63:
         raise ValueError("invalid WiFi field length")
-    if u.scheme!="https" or not u.hostname or u.username or u.password or u.query or u.fragment or u.path not in ("","/"):
+    if u.scheme!="https" or not u.hostname or u.username or u.password or u.port==0 or u.query or u.fragment or u.path not in ("","/") or not origin.isascii():
         raise ValueError("gateway must be HTTPS origin, not a URL with path or credentials")
     if not token or len(token)>512 or any(ord(c)<33 or ord(c)>126 for c in token):
         raise ValueError("invalid gateway token")
     if "-----BEGIN CERTIFICATE-----" not in ca or "-----END CERTIFICATE-----" not in ca or len(ca)>16000:
         raise ValueError("CA must be a PEM certificate")
-    if any("\x00" in s or "\\n" in s or "\\r" in s for s in (ssid,password,origin,token)):
+    if any("\x00" in s or "\n" in s or "\r" in s for s in (ssid,password,origin,token)):
         raise ValueError("invalid input")
     return {"ssid":ssid,"wifi_pass":password,"origin":origin.rstrip("/"),"token":token,"ca":ca}
 def main():

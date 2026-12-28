@@ -95,6 +95,9 @@ def check_partitions(root):
     if bounds[-1][1] != 16 * 1024 * 1024 or any(start >= end for start, end in bounds) or any(
             end > next_start for (_, end), (next_start, _) in zip(bounds, bounds[1:])):
         raise ValueError("Invalid or overlapping 16 MiB target partitions.")
+    data = {entry[0]: (entry[2],int(entry[3],0),int(entry[4],0)) for entry in entries if entry[1]=="data"}
+    if data.get("rio_assets")!=("0x40",0x820000,0x7c0000) or data.get("rio_cfg")!=("nvs",0xfe0000,0x10000):
+        raise ValueError("Incorrect Waveshare asset/config partitions.")
     if [int(entry[3], 0) for entry in apps] != [0x10000, 0x410000]:
         raise ValueError("Unexpected OTA app locations.")
 
