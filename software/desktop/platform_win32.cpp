@@ -1,6 +1,8 @@
 // Windows control surface + the exact 466 x 466 LVGL core. No second UI renderer.
 #include "rio_host.h"
 #include "rio_app.h"
+#include "rio_documents.h"
+#include "rio_launcher.h"
 #include "rio_svg_host_assets.h"
 #include "rio_gateway_host.h"
 #include <windows.h>
@@ -10,6 +12,8 @@
 #include <bcrypt.h>
 #include <gdiplus.h>
 #include <cmath>
+#include <cwchar>
+#include <utility>
 #include "desktop_seed.h"
 #include <nlohmann/json.hpp>
 #include <atomic>
@@ -220,78 +224,10 @@ void progress(Graphics&g,float x,float y,float w,int value,Color accent){
  for(int j=0;j<7;++j){float ww=(w-24)/7;float px=x+j*(ww+4);panel(g,rect(px,y,ww,5),2.5,c(0x303239),c(0x282a30),c(0x303239,0));
  if(value>=0){float f=std::clamp((value/100.f*7-j),0.f,1.f);if(f>0)panel(g,rect(px,y,ww*f,5),2.5,accent,accent,c(0,0));}}
 }
-void render(Graphics&g){
- hot.clear();g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);g.Clear(c(0x0b0d10));
- g.TranslateTransform(ui_x,ui_y);g.ScaleTransform(ui_scale,ui_scale);
- LinearGradientBrush bgbrush(rect(0,0,DW,DH),c(0x101217),c(0x08090a),LinearGradientModeVertical);g.FillRectangle(&bgbrush,rect(0,0,DW,DH));
- glow(g,107,790,230,260,0x7961a8,38);glow(g,1280,663,280,350,0x39776c,36);glow(g,675,287,464,270,0x526683,18);
- const RioModel*m=rio_app_model();const auto&agent=m->watch_services.agent;bool online=running&&m->online;Color main=c(0xe1e3e9), muted=c(0x969ba6),faint=c(0x676d77),mint=c(0xa5e4cb),blue=c(0xa9c7f5);
- // Navigation glass column.
- panel(g,rect(12,12,200,936),26,c(0x1c1e23,218),c(0x111217,200),c(0x72757e,115));
- // Actual RIO icon from original seed asset downsampled into the native executable.
- Bitmap iconBmp(48,48,48*4,PixelFormat32bppARGB,reinterpret_cast<BYTE*>(desktop_seed));g.DrawImage(&iconBmp,rect(27,29,37,37));
- txt(g,L"RiOS Desktop",rect(72,28,130,39),16,main,true);
- const wchar_t* names[]={L"Overview",L"Watch Lab",L"Agent",L"Tasks",L"Remote Bridge",L"Settings"};
- for(int i=0;i<6;++i){RectF r=rect(22,94+i*45,180,42);if(nav==i||hover_id==NAV0+i)panel(g,r,21,c(nav==i?0x33363c:0x23262b),c(0x23252a),c(0x898d98,nav==i?115:40));icon(g,i,35,105+i*45,nav==i?blue:muted);txt(g,names[i],rect(65,94+i*45,126,42),15,nav==i?main:muted,nav==i);clickzone(r,NAV0+i);}
- panel(g,rect(28,884,168,47),16,c(0x282930,220),c(0x191a20,225),c(0x494b54,150));
- icon(g,10,38,897,blue);std::wstring ws=workspace_path.empty()?L"Workspace":fs::path(workspace_path).filename().wstring();
- txt(g,ws,rect(64,886,115,27),13,main);txt(g,L"Workspace  ⌄",rect(64,910,115,12),11,faint);clickzone(rect(28,884,168,47),WORK_PICK,!running&&!starting);
- // Status and mode selector: do not claim actual hardware mirroring if not connected.
- panel(g,rect(236,40,353,40),20,c(0x1a2727),c(0x141a1d),c(0x506961,150));glow(g,252,60,15,15,0xa2f7d8,75);
- disk(g,rect(248,56,8,8),online?mint:c(0xd89d75));txt(g,synthetic?L"Native Watch Lab  ·  Experiment":running?L"Native Watch Lab  ·  Live":starting?L"Starting native gateway…":L"Native Watch Lab  ·  Offline",rect(265,40,314,40),14,main);
- panel(g,rect(895,40,169,40),20,c(0x202126),c(0x17181c),c(0x484a52,130));
- if(running||starting){panel(g,rect(synthetic?957:899,44,synthetic?103:57,32),16,c(0x42454b),c(0x292c31),c(0x767a85,95));}
- txt(g,L"Live",rect(899,40,57,40),13,synthetic?muted:main,false,1);txt(g,L"Experiment",rect(957,40,103,40),13,synthetic?main:muted,false,1);
- clickzone(rect(899,40,57,40),SW_LIVE,!starting&&!stopping);clickzone(rect(957,40,103,40),SW_EXP,!starting&&!stopping);
- for(int i=0;i<3;++i){float x=1302+i*46;RectF rr=rect(x,0,42,42);if(hover_id==MINWINDOW+i)panel(g,rr,7,c(i==2?0x733b3f:0x2b2e34),c(0x22242a),c(0,0));if(i==0)line(g,x+17,22,x+26,22,muted);if(i==1){Pen p(muted,1);g.DrawRectangle(&p,rect(x+17,17,9,9));}if(i==2){line(g,x+17,17,x+27,27,muted);line(g,x+27,17,x+17,27,muted);}clickzone(rr,MINWINDOW+i);}
- frame(g);
- panel(g,rect(380,767,540,62),31,c(0x202227,220),c(0x121417,230),c(0x777a84,120));
- txt(g,L"−",rect(387,767,24,62),19,muted,false,1);clickzone(rect(383,767,31,62),MINUS);
- RectF knob=rect(415,776,44,44);LinearGradientBrush kb(knob,c(0x555b65),c(0x22252a),LinearGradientModeForwardDiagonal);g.FillEllipse(&kb,knob);ring(g,knob,c(0x868c96,150),1);
- for(int j=0;j<44;++j){float a=j*6.283185f/44;line(g,437+17*cosf(a),798+17*sinf(a),437+21*cosf(a),798+21*sinf(a),c(0xb9bec8,95),.8f);}
- line(g,437,784,437,790,blue,2);clickzone(knob,CROWN);txt(g,L"+",rect(462,767,28,62),18,muted,false,1);clickzone(rect(461,767,30,62),PLUS);
- line(g,502,783,502,813,c(0x494c54,160));
- icon(g,6,520,788,mint);txt(g,synthetic?L"78 %":L"—",rect(545,767,48,62),14,main);
- icon(g,7,595,788,c(0xea9b99));txt(g,synthetic?L"72 bpm":L"—",rect(620,767,66,62),14,main);
- icon(g,8,687,787,c(0xf2c78a));txt(g,synthetic?L"GPS sim":L"GPS —",rect(709,767,70,62),14,main);
- icon(g,9,778,788,blue);txt(g,online?L"Gateway":L"Offline",rect(800,767,111,62),14,main);
- txt(g,synthetic?L"Native LVGL · simulated sensors · wheel = crown · Space = talk gesture":L"Native LVGL · taps and crown go to the watch · Space = talk gesture",rect(244,836,812,28),13,muted,false,1);
- // Gateway / agent/ approval panel. Data comes from scoped native snapshots.
- panel(g,rect(1088,52,340,896),26,c(0x202329,230),c(0x101215,220),c(0x777b85,130));
- txt(g,L"G A T E W A Y",rect(1110,65,180,26),11,muted,true);
- disk(g,rect(1355,76,7,7),online?mint:c(0xe09f7d));txt(g,online?L"Online":L"Offline",rect(1364,65,43,26),12,online?mint:muted,false,2);
- if(agent.latency_valid&&online){
-  if(latency_history.empty()||latency_history.back()!=agent.gateway_latency_ms){latency_history.push_back(agent.gateway_latency_ms);if(latency_history.size()>15)latency_history.erase(latency_history.begin());}
-  txt(g,std::to_wstring(agent.gateway_latency_ms),rect(1110,94,82,48),34,main);txt(g,L"ms",rect(1181,115,34,24),12,muted);
- }else{txt(g,L"—",rect(1110,94,80,48),32,main);txt(g,L"ms",rect(1160,115,30,24),12,muted);}
- if(latency_history.size()>1){unsigned hi=std::max(1u,*std::max_element(latency_history.begin(),latency_history.end()));unsigned lo=*std::min_element(latency_history.begin(),latency_history.end());float lastx=1180,lasty=134;for(size_t j=0;j<latency_history.size();j++){float x=1180+185.f*j/(latency_history.size()-1),y=135-30.f*(latency_history[j]-lo)/std::max(1u,hi-lo);if(j)line(g,lastx,lasty,x,y,blue,1.7);lastx=x;lasty=y;}disk(g,rect(lastx-2.5,lasty-2.5,5,5),blue);}
- txt(g,remote_active?wide(origin):running?get(gateway_label):L"Gateway not connected",rect(1110,148,276,27),12,muted,false,0,true);
- button(g,rect(1110,181,296,34),remote_active?ENDREMOTE:REMOTE,remote_active?L"Disconnect remote":L"Connect remote",running&&!remote_busy&&!stopping);
- if(remote_active)button(g,rect(1110,221,296,31),COPY,L"Copy watch pairing",true);else txt(g,L"SSH relay · end-to-end HTTPS",rect(1110,217,296,24),11,faint);
- line(g,1110,257,1406,257,c(0x4b5059,100));
- txt(g,L"A G E N T",rect(1110,267,180,25),11,muted,true);txt(g,agent.model[0]?wide(agent.model):synthetic?L"Pi fixture":L"Model offline",rect(1260,267,146,25),12,muted,false,2);
- const RioTask*t=nullptr;int queued=0;for(unsigned i=0;i<m->task_count;++i){const auto&z=m->tasks[i];if(z.state==RIO_TASK_WAITING)++queued;if(!t||z.state==RIO_TASK_RUNNING&&t->state!=RIO_TASK_RUNNING)t=&z;}
- if(t){txt(g,wide(t->title),rect(1110,294,228,26),15,main,true);txt(g,t->progress>=0?std::to_wstring(t->progress)+L"%":task_state(*t),rect(1340,294,66,26),13,task_color(*t),false,2);progress(g,1110,326,296,t->progress,task_color(*t));txt(g,wide(t->subtitle),rect(1110,336,205,25),11,muted);txt(g,std::to_wstring(queued)+L" queued",rect(1316,336,90,25),11,muted,false,2);}
- else {txt(g,online?L"Ready for your request":L"No active session",rect(1110,295,296,31),16,main,true);progress(g,1110,334,296,-1,blue);txt(g,running?L"Pi Durable · local gateway":L"Start an experiment or live session",rect(1110,346,296,24),12,muted);}
- // Contextual controls without replacing the watch surface.
- if(nav==3){txt(g,L"TASKS",rect(1110,382,296,27),12,muted,true);for(unsigned i=0;i<std::min<unsigned>(m->task_count,4);++i){const auto&task=m->tasks[i];RectF rr=rect(1110,414+i*52,296,46);panel(g,rr,14,c(0x25282e),c(0x1a1c20),c(0x444950,110));disk(g,rect(1121,430+i*52,9,9),task_color(task));txt(g,wide(task.title),rect(1140,417+i*52,190,22),13,main,true);txt(g,task_state(task),rect(1140,439+i*52,190,15),11,muted);clickzone(rr,300+i);}if(!m->task_count)txt(g,L"No tasks yet",rect(1110,416,296,44),14,muted);}
- else if(nav==4){txt(g,L"REMOTE BRIDGE",rect(1110,385,296,28),12,muted,true);txt(g,remote_active?L"Verified public TLS":L"Owner-controlled SSH relay",rect(1110,422,296,28),14,main);button(g,rect(1110,460,296,38),CFG,L"Edit relay configuration");button(g,rect(1110,506,296,38),COPY,L"Copy watch pairing data",remote_active);}
- else if(nav==2){txt(g,L"AGENT CONTROL",rect(1110,385,296,28),12,muted,true);txt(g,synthetic?L"Local Pi fixture · no paid calls":agent.provider_ready?L"Provider ready":L"Provider not ready",rect(1110,422,296,28),14,main);button(g,rect(1110,460,296,38),OPEN_CHAT,L"Open native conversation");button(g,rect(1110,506,296,38),OPEN_WATCH_SETTINGS,L"Agent settings on watch");}
- else if(nav==5){txt(g,L"SETTINGS",rect(1110,385,296,28),12,muted,true);button(g,rect(1110,421,296,38),OPEN_WATCH_SETTINGS,L"Native watch settings");button(g,rect(1110,467,296,38),WORK_PICK,L"Select workspace",!running&&!starting);button(g,rect(1110,513,296,38),STOP_GATEWAY,L"Stop gateway",running&&!stopping);}
- else if(nav==0){txt(g,L"DEVICE OVERVIEW",rect(1110,385,296,28),12,muted,true);txt(g,L"466 × 466  ·  native LVGL",rect(1110,422,296,27),14,main);txt(g,std::to_wstring(m->task_count)+L" tasks  ·  "+(synthetic?L"simulated peripherals":L"live gateway"),rect(1110,450,296,25),12,muted);button(g,rect(1110,490,296,38),OPEN_APPS,L"Open watch applications");}
- // Approval card: exact operations still independently reviewed by real native UI.
- bool pc=pending_review.is_object(),watch=m->approval_valid;
- RectF ar=rect(1100,675,316,260);
- panel(g,ar,22,c(pc||watch?0x302c25:0x1d2425,230),c(0x171a1b,220),c(pc||watch?0xb7996b:0x4b6560,140));
- txt(g,pc?L"P C   A P P R O V A L":watch?L"W A T C H   A P P R O V A L":L"A P P R O V A L S",rect(1118,688,262,26),11,c(pc||watch?0xe6bd85:0xa3c7b9),true);
- if(watch&&!pc){txt(g,std::to_wstring((m->approval.expires_in_ms+999)/1000)+L" s",rect(1350,688,49,26),12,c(0xf1cb95),false,2);txt(g,wide(m->approval.action),rect(1118,716,280,32),17,main,true);txt(g,wide(m->approval.scope),rect(1118,757,280,28),12,muted,false,0,true);txt(g,L"Review the full scope on the watch.",rect(1118,793,280,24),12,muted);button(g,rect(1118,840,280,35),OPEN_WATCH_REVIEW,L"Review on watch",true,1);txt(g,L"Exact approval is handled by native UI",rect(1118,885,280,33),12,muted,false,1);}
- else if(pc){txt(g,L"PC operation needs your review",rect(1118,716,280,32),16,main,true);txt(g,L"Independent of watch approval",rect(1118,752,280,25),12,muted);txt(g,L"Open exact scope before approving",rect(1118,780,280,24),12,muted);button(g,rect(1118,839,280,35),REVIEW,L"Review & approve",true,1);button(g,rect(1118,884,280,35),REJECT,L"Reject",true,2);}
- else{disk(g,rect(1118,730,42,42),c(0x2c403a));line(g,1129,751,1136,758,mint,2);line(g,1136,758,1149,742,mint,2);txt(g,L"You're all caught up",rect(1170,730,224,42),17,main,true);txt(g,L"No operation is waiting for approval.",rect(1118,785,280,28),13,muted);txt(g,L"Watch and PC consent remain separate.",rect(1118,816,280,28),12,faint);button(g,rect(1118,884,280,35),STOP_GATEWAY,L"Stop gateway",running&&!stopping);}
- if(remote_busy)txt(g,L"Verifying SSH / HTTPS…",rect(1110,590,296,32),12,blue);else if(!backend_error.empty())txt(g,backend_error,rect(1110,590,296,65),12,c(0xf0a996));
-}
+#include "dashboard_layout.h"
 void measure(HWND w){RECT r{};GetClientRect(w,&r);ui_scale=std::max(.1f,std::min((r.right-r.left)/DW,(r.bottom-r.top)/DH));ui_x=(r.right-DW*ui_scale)/2;ui_y=(r.bottom-DH*ui_scale)/2;}
 int hit(int x,int y){float xx=(x-ui_x)/ui_scale,yy=(y-ui_y)/ui_scale;for(auto i=hot.rbegin();i!=hot.rend();++i)if(i->enabled&&i->rect.Contains(xx,yy))return i->id;return 0;}
-void touch(int x,int y,bool pressed){mx=std::clamp(int((x-ui_x)/ui_scale)-WATCH_X,0,WATCH-1);my=std::clamp(int((y-ui_y)/ui_scale)-WATCH_Y,0,WATCH-1);rio_host::set_pointer(mx,my,pressed);}
+void touch(int x,int y,bool pressed){mx=std::clamp(int(std::lround((x-ui_x)/ui_scale))-watchX,0,WATCH-1);my=std::clamp(int(std::lround((y-ui_y)/ui_scale))-watchY,0,WATCH-1);rio_host::set_pointer(mx,my,pressed);}
 void switch_surface(bool live){
  if(starting||stopping)return;
  if(!running){begin(live);return;}
@@ -300,9 +236,19 @@ void switch_surface(bool live){
  requested_mode=live;mode_change=true;command(STOP);
 }
 void shell_action(int id){
- if(id>=NAV0&&id<=NAV5){nav=id-NAV0;return;}
+ if(id>=NAV0&&id<=NAV5){nav=id-NAV0;if(nav==0)rio_app_dispatch(RIO_ACT_HOME,0,nullptr);if(nav==2)rio_app_dispatch(RIO_ACT_AGENT_SETTINGS,0,nullptr);if(nav==3)rio_app_dispatch(RIO_ACT_TASKS,0,nullptr);return;}
+ if(id>=TOGGLE_BASE&&id<TOGGLE_BASE+DC_COUNT){cards^=1u<<(id-TOGGLE_BASE);save_cards();return;}
+ if(id>=GEST_TAP&&id<=GEST_VOICE){gesture=id-GEST_TAP;return;}
  if(id>=300&&id<300+RIO_MAX_TASKS){auto*m=rio_app_model();if(unsigned(id-300)<m->task_count){rio_app_dispatch(RIO_ACT_TASKS,0,nullptr);rio_app_dispatch(RIO_ACT_SELECT_TASK,m->tasks[id-300].id,nullptr);}return;}
  switch(id){
+ case CUSTOMIZE:customize=true;break;case CLOSE_CUSTOM:customize=false;save_cards();break;case RESET_CARDS:cards=ALL_CARDS;save_cards();break;
+ case ALLTEST:launch_alltest();break;
+ case OPEN_REPORT:if(!alltest_proc&&fs::is_regular_file(alltest_root/L"alltest.txt"))ShellExecuteW(hwnd,L"open",(alltest_root/L"alltest.txt").c_str(),nullptr,nullptr,SW_SHOWNORMAL);break;
+ case SCREENSHOT:{auto dir=data_root/L"captures";fs::create_directories(dir);auto path=dir/(L"watch-"+std::to_wstring(GetTickCount64())+L".png");if(rio_host::snapshot(path.u8string())){note(L"capture",L"Native framebuffer saved");ShellExecuteW(hwnd,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL);}break;}
+ case OPEN_RESULT_FILES:{auto*m=rio_app_model();const RioTask*t=nullptr;for(unsigned i=0;i<m->task_count;++i)if(m->tasks[i].id==m->selected_task&&(m->tasks[i].files||m->tasks[i].shots))t=&m->tasks[i];if(!t)for(unsigned i=0;i<m->task_count;++i)if(m->tasks[i].files||m->tasks[i].shots){t=&m->tasks[i];break;}if(t){auto id=t->id;bool files=t->files>0;rio_app_dispatch(RIO_ACT_TASKS,0,nullptr);rio_app_dispatch(RIO_ACT_SELECT_TASK,id,nullptr);rio_app_dispatch(files?RIO_ACT_FILES:RIO_ACT_SHOTS,id,nullptr);note(L"files",L"Opened native attachment view");}break;}
+ case BAT_DOWN:exp_battery=std::max(0,exp_battery-5);last_sensor=0;break;case BAT_UP:exp_battery=std::min(100,exp_battery+5);last_sensor=0;break;
+ case HR_DOWN:exp_heart=std::max(20,exp_heart-5);last_sensor=0;break;case HR_UP:exp_heart=std::min(250,exp_heart+5);last_sensor=0;break;
+ case GPS_TOGGLE:if(synthetic){exp_gps=!exp_gps;rio_app_set_gps_sources(exp_gps?RIO_GPS_LOCAL:0);}break;
  case SW_LIVE:switch_surface(true);break;case SW_EXP:switch_surface(false);break;
  case OPEN_WATCH_REVIEW:if(rio_app_model()->approval_valid){rio_app_dispatch(RIO_ACT_TASKS,0,nullptr);rio_app_dispatch(RIO_ACT_APPROVAL_VIEW,rio_app_model()->approval.id,nullptr);}break;
  case OPEN_CHAT:rio_app_dispatch(RIO_ACT_CHAT,0,nullptr);break;case OPEN_APPS:rio_app_dispatch(RIO_ACT_APPS,0,nullptr);break;
@@ -322,12 +268,12 @@ LRESULT CALLBACK wndproc(HWND w,UINT m,WPARAM a,LPARAM b){
  case WM_ERASEBKGND:return 1;
  case RESPONSE:{std::unique_ptr<std::string> s(reinterpret_cast<std::string*>(b));response(*s);if(mode_change&&!running&&!stopping&&!starting){mode_change=false;begin(requested_mode);}InvalidateRect(w,nullptr,FALSE);return 0;}
  case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);RECT r;GetClientRect(w,&r);if(r.right>0&&r.bottom>0){HDC mem=CreateCompatibleDC(dc);HBITMAP bmp=CreateCompatibleBitmap(dc,r.right,r.bottom);auto old=SelectObject(mem,bmp);{Graphics g(mem);render(g);}BitBlt(dc,0,0,r.right,r.bottom,mem,0,0,SRCCOPY);SelectObject(mem,old);DeleteObject(bmp);DeleteDC(mem);}EndPaint(w,&ps);return 0;}
- case WM_LBUTTONDOWN:{int x=GET_X_LPARAM(b),y=GET_Y_LPARAM(b);float xx=(x-ui_x)/ui_scale-WATCH_X-WATCH/2,yy=(y-ui_y)/ui_scale-WATCH_Y-WATCH/2;if(xx*xx+yy*yy<=WATCH*WATCH/4){SetFocus(w);SetCapture(w);down=true;touch(x,y,true);}else if(int id=hit(x,y))shell_action(id);InvalidateRect(w,nullptr,FALSE);return 0;}
+ case WM_LBUTTONDOWN:{int x=GET_X_LPARAM(b),y=GET_Y_LPARAM(b);float xx=(x-ui_x)/ui_scale-watchX-WATCH/2,yy=(y-ui_y)/ui_scale-watchY-WATCH/2;if(!customize&&xx*xx+yy*yy<=WATCH*WATCH/4){SetFocus(w);SetCapture(w);down=true;touch(x,y,true);}else if(int id=hit(x,y)){if(id==GEST_VOICE){gesture=3;SetFocus(w);SetCapture(w);if(!ptt){ptt=true;rio_app_input_talk(true);}}else shell_action(id);}InvalidateRect(w,nullptr,FALSE);return 0;}
  case WM_MOUSEMOVE:if(down)touch(GET_X_LPARAM(b),GET_Y_LPARAM(b),true);else {int id=hit(GET_X_LPARAM(b),GET_Y_LPARAM(b));if(id!=hover_id){hover_id=id;SetCursor(LoadCursor(nullptr,id?IDC_HAND:IDC_ARROW));InvalidateRect(w,nullptr,FALSE);}}return 0;
- case WM_LBUTTONUP:if(down){touch(GET_X_LPARAM(b),GET_Y_LPARAM(b),false);down=false;ReleaseCapture();}return 0;
+ case WM_LBUTTONUP:if(down){touch(GET_X_LPARAM(b),GET_Y_LPARAM(b),false);down=false;ReleaseCapture();}else if(ptt&&gesture==3){ptt=false;rio_app_input_talk(false);ReleaseCapture();}return 0;
  case WM_CAPTURECHANGED:case WM_KILLFOCUS:release_pointer();return 0;
  case WM_MOUSEWHEEL:rio_app_input_crown_turn(GET_WHEEL_DELTA_WPARAM(a)>0?-1:1);return 0;
- case WM_KEYDOWN:if(a==VK_SPACE&&!ptt){ptt=true;rio_app_input_talk(true);}else if(a==VK_RETURN)rio_app_input_crown_click();else if(a==VK_LEFT||a==VK_UP)rio_app_input_crown_turn(-1);else if(a==VK_RIGHT||a==VK_DOWN)rio_app_input_crown_turn(1);return 0;
+ case WM_KEYDOWN:if(a==VK_ESCAPE&&customize){customize=false;save_cards();InvalidateRect(w,nullptr,FALSE);return 0;}if(a=='K'&&(GetKeyState(VK_CONTROL)&0x8000)){customize=!customize;InvalidateRect(w,nullptr,FALSE);return 0;}if(a==VK_SPACE&&!ptt){ptt=true;rio_app_input_talk(true);}else if(a==VK_RETURN)rio_app_input_crown_click();else if(a==VK_LEFT||a==VK_UP)rio_app_input_crown_turn(-1);else if(a==VK_RIGHT||a==VK_DOWN)rio_app_input_crown_turn(1);return 0;
  case WM_KEYUP:if(a==VK_SPACE&&ptt){ptt=false;rio_app_input_talk(false);}return 0;
  case WM_CLOSE:alive=false;return 0;case WM_DESTROY:PostQuitMessage(0);return 0;
  }
@@ -351,35 +297,47 @@ void save_prefs(){
 void tick(uint32_t dt){if(gateway)gateway->pump();rio_app_tick(dt);
  if(synthetic&&GetTickCount64()-last_sensor>=1000){
   last_sensor=GetTickCount64();RioLocalSensors s{};s.valid=RIO_SENSOR_BATTERY|RIO_SENSOR_CHARGING|RIO_SENSOR_ACCEL|RIO_SENSOR_NOISE|RIO_SENSOR_HEART|RIO_SENSOR_SPO2|RIO_SENSOR_STEPS;
-  s.battery_pct=78;s.charging=false;s.accel_z_g=1;s.noise_dbfs=-24;s.heart_bpm=72;s.spo2_pct=98;s.steps_today=1234;rio_app_set_local_sensors(&s);
+  s.battery_pct=exp_battery;s.charging=false;s.accel_z_g=1;s.noise_dbfs=-24;s.heart_bpm=exp_heart;s.spo2_pct=98;s.steps_today=1234;rio_app_set_local_sensors(&s);
   auto gen=rio_app_fitness_requested_generation();
-  if(rio_app_fitness_requested_gps()==RIO_GPS_LOCAL&&gen){if(gen!=last_gps_generation){last_gps_generation=gen;gps_index=0;}
+  if(exp_gps&&rio_app_fitness_requested_gps()==RIO_GPS_LOCAL&&gen){if(gen!=last_gps_generation){last_gps_generation=gen;gps_index=0;}
    RioGpsFix f{1000000+gps_index*12,1000000+gps_index*3,int64_t(std::time(nullptr)),100,200,8,true};
    if(rio_app_submit_gps_fix_scoped(RIO_GPS_LOCAL,gen,&f))++gps_index;
   }
  }
 }
+#include "dashboard_alltest.h"
 void self_test(){
  if(smoke_dir.empty())return;auto now=std::chrono::steady_clock::now();
- if(now-smoke_start>std::chrono::seconds(50)){exit_code=2;alive=false;return;}
+ auto timeout=alltest_mode?std::chrono::seconds(135):std::chrono::seconds(50);
+ if(now-smoke_start>timeout){if(alltest_mode){record_test("Native gateway pipeline",false,"Timeout at stage "+std::to_string(smoke_step));run_backend_alltests();write_alltest_report();}else{exit_code=2;alive=false;}return;}
  if(smoke_step==0&&gateway&&rio_app_model()->online){
-   rio_host::snapshot((smoke_dir/L"native-home.png").u8string());rio_app_dispatch(RIO_ACT_CHAT,0,nullptr);rio_host::advance(80,tick);rio_app_set_chat_draft("hash report.txt");rio_app_chat_send();smoke_step=1;
+   rio_host::snapshot((smoke_dir/L"native-home.png").u8string());
+   if(alltest_mode){record_test("Authenticated local gateway",true,"Pi fixture session connected");app_nav_test();}
+   rio_app_dispatch(RIO_ACT_CHAT,0,nullptr);rio_host::advance(80,tick);rio_app_set_chat_draft("hash report.txt");rio_app_chat_send();smoke_step=1;
  }else if(smoke_step==1&&rio_app_model()->approval_valid){
    auto p=rio_app_model()->approval.id;rio_app_dispatch(RIO_ACT_TASKS,0,nullptr);rio_app_dispatch(RIO_ACT_APPROVAL_VIEW,p,nullptr);rio_host::advance(200,tick);rio_host::snapshot((smoke_dir/L"native-review.png").u8string());
-   // Actual touch event forwarded to the same native approval surface.
-   rio_host::set_pointer(233,258,true);rio_host::advance(80,tick);rio_host::set_pointer(233,258,false);rio_host::advance(120,tick);smoke_step=2;
+   if(alltest_mode){record_test("Pi planner → exact watch approval",rio_app_model()->page==RIO_APPROVAL_DETAIL);physical_tap(233,258);}
+   else{rio_host::set_pointer(233,258,true);rio_host::advance(80,tick);rio_host::set_pointer(233,258,false);rio_host::advance(120,tick);}
+   smoke_step=2;
  }else if(smoke_step==2){
-   const auto*m=rio_app_model();bool done=false;for(unsigned i=0;i<m->task_count;++i)if(m->tasks[i].state==RIO_TASK_DONE)done=true;
-   if(done){rio_host::snapshot((smoke_dir/L"native-task.png").u8string());std::ofstream f(smoke_dir/L"selftest.json");f<<"{\"native_lvgl\":true,\"gateway\":true,\"pi_fixture\":true,\"approved_hash_completed\":true}\n";alive=false;}
+   const auto*m=rio_app_model();uint32_t done=0;for(unsigned i=0;i<m->task_count;++i)if(m->tasks[i].state==RIO_TASK_DONE)done=m->tasks[i].id;
+   if(done){rio_host::snapshot((smoke_dir/L"native-task.png").u8string());std::ofstream f(smoke_dir/L"selftest.json");f<<"{\"native_lvgl\":true,\"gateway\":true,\"pi_fixture\":true,\"approved_hash_completed\":true}\n";
+   if(!alltest_mode){alive=false;return;}record_test("Approval tap → real executor → completed result",true);test_task=done;rio_app_dispatch(RIO_ACT_TASKS,0,nullptr);rio_app_dispatch(RIO_ACT_SELECT_TASK,done,nullptr);rio_app_dispatch(RIO_ACT_FILES,done,nullptr);app_advance(140);smoke_step=3;}
+ }else if(smoke_step==3){
+   RioAttachment entries[4]{};unsigned n=rio_app_copy_task_attachments(uint32_t(test_task),entries,4);
+   if(n&&rio_app_model()->page==RIO_ATTACHMENTS){record_test("Authenticated result attachment metadata",true,entries[0].name);rio_app_dispatch(RIO_ACT_OPEN_ATTACHMENT,entries[0].id,nullptr);app_advance(160);smoke_step=4;}
+ }else if(smoke_step==4){
+   auto d=rio_documents_status();if(d.document&&d.ready&&!d.waiting){record_test("Actual document preview from gateway",true,"pages="+std::to_string(d.pages));rio_host::snapshot((smoke_dir/L"native-file.png").u8string());run_backend_alltests();write_alltest_report();}
  }
 }
+
 }
 int WINAPI WinMain(HINSTANCE h,HINSTANCE,LPSTR,int){
  try{
   wchar_t exe[32768];GetModuleFileNameW(nullptr,exe,32768);appdir=fs::path(exe).parent_path();
   PWSTR lp=nullptr;if(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&lp)!=S_OK)throw std::runtime_error("LocalAppData unavailable");data_root=fs::path(lp)/L"RiOSDesktop";CoTaskMemFree(lp);
   int n=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&n);
-  if(n==3&&std::wstring(argv[1])==L"--self-test"){smoke_dir=fs::absolute(argv[2]);fs::create_directories(smoke_dir);data_root=smoke_dir/L"data";}LocalFree(argv);
+  if(n==3&&(std::wstring(argv[1])==L"--self-test"||std::wstring(argv[1])==L"--all-test")){alltest_mode=std::wstring(argv[1])==L"--all-test";smoke_dir=fs::absolute(argv[2]);fs::create_directories(smoke_dir);data_root=smoke_dir/L"data";}LocalFree(argv);
   fs::create_directories(data_root/L"Workspace");fs::create_directories(data_root);config_path=(data_root/L"remote.json").wstring();
   if(!rio_host::init()||!pack.open((appdir/L"rio_svg_assets.bin").u8string()))throw std::runtime_error("Missing native asset pack");
   rio_app_init(false);load_prefs();set_clock();rio_host::advance(250,tick);rio_host::refresh();
@@ -390,17 +348,17 @@ int WINAPI WinMain(HINSTANCE h,HINSTANCE,LPSTR,int){
   WNDCLASSEXW wc{};wc.cbSize=sizeof wc;wc.hInstance=h;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"RiOSDesktopNative";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hbrBackground=bg;RegisterClassExW(&wc);
   RECT wa{};SystemParametersInfoW(SPI_GETWORKAREA,0,&wa,0);int ww=std::min(1440L,wa.right-wa.left-32),hh=std::min(960L,wa.bottom-wa.top-32);
   hwnd=CreateWindowExW(0,wc.lpszClassName,L"RiOS Desktop",WS_POPUP|WS_THICKFRAME|WS_SYSMENU|WS_MINIMIZEBOX|WS_MAXIMIZEBOX,wa.left+(wa.right-wa.left-ww)/2,wa.top+(wa.bottom-wa.top-hh)/2,ww,hh,nullptr,nullptr,h,nullptr);
-  if(!hwnd)throw std::runtime_error("Window creation failed");init_controls();workspace_path=get(workspace_box);measure(hwnd);ShowWindow(hwnd,SW_SHOW);UpdateWindow(hwnd);
+  if(!hwnd)throw std::runtime_error("Window creation failed");init_controls();workspace_path=get(workspace_box);load_cards();measure(hwnd);ShowWindow(hwnd,alltest_mode?SW_HIDE:SW_SHOW);UpdateWindow(hwnd);
   if(!launch_backend())throw std::runtime_error("Bundled gateway runtime failed to start");
   smoke_start=last_tick=last_poll=std::chrono::steady_clock::now();
   begin(false);
   while(alive){MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT){alive=false;break;}TranslateMessage(&msg);DispatchMessageW(&msg);}
    auto now=std::chrono::steady_clock::now();auto dt=std::chrono::duration_cast<std::chrono::milliseconds>(now-last_tick).count();
-   if(dt>=8){last_tick=now;rio_host::advance(uint32_t(std::min<int64_t>(dt,50)),tick);static ULONGLONG redraw=0;auto paintNow=GetTickCount64();if(paintNow-redraw>=32&&rio_host::flush_count()!=last_frame){redraw=paintNow;InvalidateRect(hwnd,nullptr,FALSE);}self_test();}
+   if(dt>=8){last_tick=now;rio_host::advance(uint32_t(std::min<int64_t>(dt,50)),tick);static ULONGLONG redraw=0;auto paintNow=GetTickCount64();if(paintNow-redraw>=32&&rio_host::flush_count()!=last_frame){redraw=paintNow;InvalidateRect(hwnd,nullptr,FALSE);}self_test();observe();}
    if(!starting&&!stopping&&!status_pending&&now-last_poll>std::chrono::seconds(1)){last_poll=now;status_pending=write_line({{"op","status"}});}
    Sleep(5);
   }
-  save_prefs();shutdown_backend();DestroyWindow(hwnd);rio_host::shutdown();
+  save_prefs();save_cards();if(alltest_proc){CloseHandle(alltest_proc);alltest_proc=nullptr;}shutdown_backend();DestroyWindow(hwnd);rio_host::shutdown();
   for(auto f:{font,font_small,font_title})if(f)DeleteObject(f);DeleteObject(bg);DeleteObject(card);return exit_code;
  }catch(const std::exception&e){shutdown_backend();if(!smoke_dir.empty()){std::ofstream f(smoke_dir/L"error.txt");f<<e.what();}else MessageBoxW(hwnd,wide(e.what()).c_str(),L"RiOS Desktop",MB_ICONERROR);return 1;}
 }

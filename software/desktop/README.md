@@ -24,3 +24,36 @@ Configure the generated local remote.json with an owner-controlled SSH relay, ve
 
 ## Validation
 `RiOSDesktop.exe --self-test <empty-output-directory>` exercises native watch, actual local gateway, the pinned Pi fixture, watch approval via real pointer event and verified hash output. It creates separate state, not the owner's live workspace. `python -m unittest desktop.test_bridge_backend -v` from software performs localhost gateway and bridge tests (install the test dependency asyncssh). Physical watch, external model accounts, microphone and real Internet relay remain unverified.
+
+## Customizable workbench and ALLTEST
+
+The dashboard is a native Win32/GDI+ shell with individual cards, not a static
+watch mockup. **Customize cards** (or Ctrl+K) toggles the pairing, gateway,
+devices, Agent, queue, approval, experimental controls, task progress, file
+and operation-log cards. The bottom and right groups reflow, and selections
+persist in an independent local layout file. A pending exact approval cannot
+be hidden by a preference. Files are opened through the native attachment
+controller, and operation log entries reflect observed session/task changes.
+
+Mouse down/move/up are delivered to the original LVGL pointer; wheel and
+chassis controls call the original crown and physical button handlers.
+Battery, heart rate and GPS toggles are **experiment inputs** only. A connected
+local gateway does not imply a connected physical watch or phone.
+
+**ALLTEST** launches an isolated copy of the desktop, with an isolated SQLite
+gateway and deterministic real Pi SDK fixture, no configured paid credentials.
+It exercises launch/render of every native application using crown detents,
+actual pointer controls, real synthetic sensor bindings, persistent dashboard
+layout, actual planner → approval → task → attachment/preview, plus discovered
+backend concurrency, exact approval, cancellation and local TLS bridge tests.
+Individual test results and omissions are recorded in `alltest.txt` and
+`alltest.json` with real native screenshots. The UI reports pass/fail/skip;
+opening a route does not certify its external hardware/service.
+
+For a portable deployment include `desktop/alltest_backend.py`,
+`desktop/test_bridge_backend.py`, `gateway/test_pi_bridge.py`,
+`gateway/test_agent_parallel_models.py` and `gateway/test_async_limits.py`.
+The optional actual reverse SSH fixture requires asyncssh. The isolated native
+test can be invoked directly with `RiOSDesktop.exe --all-test <empty-directory>`.
+A WAN relay, external model account, physical microphone/sensors/calls and
+Windows mini-app installation are explicitly reported unverified.
