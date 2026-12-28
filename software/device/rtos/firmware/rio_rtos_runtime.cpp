@@ -3,6 +3,7 @@
 #ifdef ARDUINO_ARCH_ESP32
 #include "rio_svg_bridge.h"
 #include "rio_miniapps_esp.h"
+#include <esp_wifi.h>
 #endif
 #include "rio_fitness.h"
 #include "freertos/FreeRTOS.h"
@@ -45,7 +46,7 @@ RioGpsSource requested_gps=RIO_GPS_NONE;
 std::atomic<uint32_t> gps_command{0},gps_fixes{0},fitness_writes{0};
 std::atomic<bool> fitness_allowed{false},fitness_error{false},fitness_dirty{false};
 bool fitness_boot_valid=false;FitnessFrame fitness_ui{},fitness_worker{};
-bool applied_panel=false,last_panel_awake=true,alert_applied=false,last_vibration=false,last_sound=false;
+bool applied_panel=false,last_panel_awake=true,alert_applied=false,last_vibration=false,last_sound=false,last_screen_off=false;
 uint8_t last_brightness=0;
 std::atomic<uint32_t> ticks{0},overruns{0},drops{0},voice_count{0},sensors{0},ui_free{0},voice_free{0},sensor_free{0};
 QueueHandle_t inputq=nullptr,voiceq=nullptr,sensorq=nullptr,clockq=nullptr,settingsq=nullptr,gpsq=nullptr,fitnessq=nullptr;
@@ -176,6 +177,14 @@ void update_outputs(uint32_t now){
  if(panel_available.load()&&(!applied_panel||awake!=last_panel_awake||brightness!=last_brightness)){
   applied_panel=true;last_panel_awake=awake;last_brightness=brightness;
   if(!c.panel_output(c.board_ctx,awake,brightness)){panel_available=false;rio_aod_update(false,nullptr,0,nullptr,nullptr);}
+ }
+ const bool screen_off=c.enable_power_policy&&power.mode==RioDisplayMode::Off;
+ if(screen_off!=last_screen_off){
+  last_screen_off=screen_off;
+  if(gateway_started.load())rio_esp_gateway_set_idle_mode(screen_off);
+#ifdef ARDUINO_ARCH_ESP32
+  (void)esp_wifi_set_ps(screen_off?WIFI_PS_MAX_MODEM:WIFI_PS_MIN_MODEM);
+#endif
  }
  if(alert_available.load()&&(!alert_applied||alert!=last_vibration||sound!=last_sound)){
   alert_applied=true;last_vibration=alert;last_sound=sound;

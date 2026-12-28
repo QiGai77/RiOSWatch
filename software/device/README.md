@@ -69,10 +69,8 @@ The hardware input event loop calls `rio_app_input_crown_click()`, `rio_app_inpu
 
 ## Supported target and build entry
 
-The single maintained target is the [RTOS compile-only fixture](rtos/README.md).
-Its hardware identity is pinned to [R31 main, R29 PPG, R32 crown](boards/rios_r31/README.md).
-It is not a flashable board BSP. Older `device/esp32s3_compile_only` and
-`device/esp32_gateway` examples are historical source, not alternative build targets.
+The single maintained target is the [Waveshare ESP32-S3-Touch-AMOLED-1.43C](boards/waveshare_amoled_143c/README.md) firmware in [device/rtos/waveshare_143c](rtos/waveshare_143c/waveshare_143c.ino).
+Older `device/esp32s3_compile_only` and `device/esp32_gateway` examples are historical source, not alternative build targets.
 
 From `software/`:
 
@@ -84,8 +82,5 @@ bash device/rtos/build-rtos.sh . build-rtos
 .\scripts\build_esp32s3.ps1
 ```
 
-Both wrappers use the same verified source staging, checkout pin, ESP32 core
-3.3.11, 16 MiB flash/QIO/OPI PSRAM and 4 MiB custom OTA slots. They produce
-fresh input and build evidence when compilation succeeds. Do not upload the
-resulting ELF or BIN to hardware. The simulator and host tests are not MCU
-runtime measurements.
+Both wrappers use the same verified source staging, LVGL 9.4.0 checkout pin, ESP32 core
+3.3.11, 8 MiB flash/QIO/OPI PSRAM and 3.5 MiB custom OTA slots (`waveshare_143c/partitions.csv`).

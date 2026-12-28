@@ -35,6 +35,18 @@ void drain(lv_display_t* d) {
  lv_display_flush_ready(d);
 }
 void wait_cb(lv_display_t* d) { drain(d); }
+#ifdef ARDUINO_ARCH_ESP32
+void rounder_cb(lv_event_t* e) {
+ lv_area_t* a = static_cast<lv_area_t*>(lv_event_get_param(e));
+ if (!a) return;
+ a->x1 &= ~1;
+ a->y1 &= ~1;
+ a->x2 |= 1;
+ a->y2 |= 1;
+ if (a->x2 >= RIO_W) a->x2 = RIO_W - 1;
+ if (a->y2 >= RIO_H) a->y2 = RIO_H - 1;
+}
+#endif
 void flush_cb(lv_display_t* d,const lv_area_t* area,uint8_t* pixels) {
  // Guard against accidental second transfer; LVGL's wait_cb normally drains first.
  if(pending){drain(d);count(false);return;}
@@ -99,6 +111,9 @@ bool rio_device_init(const RioDeviceConfig* cfg) {
  lv_display_set_color_format(display,LV_COLOR_FORMAT_RGB565);
  lv_display_set_buffers(display,c.draw_a,c.draw_b,c.draw_bytes_each,LV_DISPLAY_RENDER_MODE_PARTIAL);
  lv_display_set_flush_cb(display,flush_cb);
+#ifdef ARDUINO_ARCH_ESP32
+ lv_display_add_event_cb(display,rounder_cb,LV_EVENT_INVALIDATE_AREA,nullptr);
+#endif
  if(c.wait)lv_display_set_flush_wait_cb(display,wait_cb);
  if(c.touch){
   pointer=lv_indev_create();

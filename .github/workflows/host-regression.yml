@@ -96,7 +96,7 @@ jobs:
           url=https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index --additional-urls "$url"
           arduino-cli core install esp32:esp32@3.3.11 --additional-urls "$url"
-      - name: Compile current source without flashing
+      - name: Compile Waveshare 1.43C firmware
         run: |
           export RIO_LVGL_DIR="$(bash scripts/bootstrap_lvgl.sh)"
           bash device/rtos/build-rtos.sh . build-rtos-ci

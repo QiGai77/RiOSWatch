@@ -7,8 +7,11 @@ class TLSGatewayTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t);cert=p/"cert.pem";key=p/"key.pem";token=secrets.token_urlsafe(32)
             subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-keyout",str(key),"-out",str(cert),"-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1,DNS:localhost"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            for bad in ("0.0.0.0","8.8.8.8","224.0.0.1"):
+            for bad in ("0.0.0.0","8.8.8.8","224.0.0.1","100.128.0.1"):
                 with self.assertRaises(ValueError):serve_tls(p/"work",token,bad,cert,key,port=0)
+            # Tailscale/WireGuard CGNAT (100.64.0.0/10) must pass IP validation before bind
+            with self.assertRaises(OSError):
+                serve_tls(p/"work",token,"100.64.0.1",cert,key,port=0,provider=Provider())
             server=serve_tls(p/"work",token,"127.0.0.1",cert,key,port=0,provider=Provider())
             worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
             try:

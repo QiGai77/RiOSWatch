@@ -42,16 +42,14 @@ bash test-host.sh
 
 实际 C++ runtime 编译并运行，主机 std::thread/队列 shim 模拟 API；调用真实 RioVoice core 和注入的 ASR/plan fixture。断言唯一 UI owner、拥堵输入队列下安全取消、PTT 收尾、语音网络阻塞期间 UI 继续刷新、传感器 mailbox、合作退出后 drained。**这是 host 调度合同测试，不是 FreeRTOS kernel 模拟器，不是 ESP32 目标编译或真机测量。**
 
-唯一维护的编译目标为 **ESP32-S3 compile-only**。安装 Arduino CLI、ESP32 Arduino core 3.3.11、Python 3、Git，将 LVGL 固定 checkout 放至 `software/third_party/lvgl`，从软件目录运行：
+唯一维护的编译目标为 **Waveshare ESP32-S3-Touch-AMOLED-1.43C**（`device/rtos/waveshare_143c`）。安装 Arduino CLI、ESP32 Arduino core 3.3.11、Python 3、Git，将 LVGL 固定 checkout 放至 `software/third_party/lvgl`，从软件目录运行：
 
 ```bash
 bash device/rtos/build-rtos.sh . build-rtos
 ```
 
-Windows PowerShell 在同一软件目录运行 `.\scripts\build_esp32s3.ps1`。两个入口调用同一份 Python staging/compile/certify 实现，使用 16 MiB flash、QIO、OPI PSRAM、4 MiB custom OTA slots。输出的镜像不是可刷固件；默认 setup 不启动驱动或 mock runtime。历史 `device/esp32s3_compile_only` 不再作为构建入口。
+Windows PowerShell 在同一软件目录运行 `.\scripts\build_esp32s3.ps1`。两个入口调用同一份 Python staging/compile/certify 实现，使用 **8 MiB flash、QIO、OPI PSRAM、3.5 MiB custom OTA slots**。
 
-该脚本只复制、编译，不下载、烧录或变更原工程；原 LVGL 必须是固定 9.4.0 commit。每次编译创建独立 run 目录；成功后才生成 target-build-evidence.json，包含完整实际输入 SHA-256、工具链和二进制 SHA-256。旧 target-source-hashes.json 是历史快照，不可代替当前编译证明。目标编译并通过后再测每个任务栈的 high-water mark、Wi-Fi TLS 延迟、CPU idle 与功耗、音频 I²S、实际 display DMA，并连接真实设备。
-
-生产板身份与阻断条件见 [R31/R29/R32 板件配置](../boards/rios_r31/README.md)。本轮仍无真机测试和生产放行。
+该脚本只复制、编译，不自动烧录；原 LVGL 必须是固定 9.4.0 commit。每次编译创建独立 run 目录；成功后生成 `target-build-evidence.json`，包含完整实际输入 SHA-256、工具链和二进制 SHA-256。板级引脚合同见 [Waveshare 1.43C 板件配置](../boards/waveshare_amoled_143c/README.md)。
 
 来源：RiOS-Watch / Oriole MIT，原有 LVGL 和 Arduino/ESP-IDF 各自许可证。整合保留原版权来源。

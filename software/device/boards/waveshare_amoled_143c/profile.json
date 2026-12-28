@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "board_id": "waveshare-esp32s3-touch-amoled-143c",
+  "release": "DEVKIT-PROTOTYPE",
+  "flashable": true,
+  "mcu": "ESP32-S3-PICO-1-N8R8",
+  "flash_mib": 8,
+  "psram_mib": 8,
+  "fqbn": "esp32:esp32:esp32s3:FlashSize=8M,PSRAM=opi,FlashMode=qio,PartitionScheme=custom,USBMode=hwcdc,CDCOnBoot=cdc",
+  "schematic_url": "https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.43C/blob/main/hardware/schematic/ESP32-S3-Touch-AMOLED-1.43C-Schematic.pdf",
+  "wakeup": {
+    "implementation": "BOOT (GPIO0) RTC EXT1/digital wake; TP_INT (GPIO17) RTC wake candidate",
+    "rtc_ext1_candidates": [
+      0,
+      17
+    ],
+    "gpio_map": {
+      "boot_btn": 0,
+      "tp_int": 17
+    }
+  },
+  "pin_contract": {
+    "soc": {
+      "boot_btn": { "gpio": 0, "net": "GP0" },
+      "bat_adc": { "gpio": 4, "net": "BAT_ADC" },
+      "chg_led": { "gpio": 5, "net": "GP5" },
+      "chg_stat": { "gpio": 7, "net": "GP7" },
+      "lcd_te": { "gpio": 8, "net": "LCD_TE" },
+      "lcd_d0": { "gpio": 9, "net": "LCD_SIO0" },
+      "lcd_d1": { "gpio": 10, "net": "LCD_SIO1" },
+      "lcd_d2": { "gpio": 11, "net": "LCD_SIO2" },
+      "lcd_d3": { "gpio": 12, "net": "LCD_SIO3" },
+      "lcd_rst": { "gpio": 13, "net": "LCD_RESET" },
+      "lcd_clk": { "gpio": 14, "net": "LCD_CLK" },
+      "lcd_cs": { "gpio": 15, "net": "LCD_CS" },
+      "tp_rst": { "gpio": 16, "net": "TP_RESET" },
+      "tp_int": { "gpio": 17, "net": "TP_INT" },
+      "codec_en": { "gpio": 18, "net": "CODEC_EN" },
+      "usb_dm": { "gpio": 19, "net": "ESP_USB_N" },
+      "usb_dp": { "gpio": 20, "net": "ESP_USB_P" },
+      "i2s_mclk": { "gpio": 38, "net": "GP38" },
+      "i2s_sclk": { "gpio": 39, "net": "GP39" },
+      "i2s_lrck": { "gpio": 40, "net": "GP40" },
+      "i2s_dout": { "gpio": 41, "net": "GP41" },
+      "i2s_din": { "gpio": 42, "net": "I2S_DSOUT" },
+      "pa_ctrl": { "gpio": 46, "net": "AUDIOCTR" },
+      "i2c_sda": { "gpio": 47, "net": "AUDIO_SDA" },
+      "i2c_scl": { "gpio": 48, "net": "AUDIO_SCL" }
+    },
+    "i2c_addresses": {
+      "touch_address": 21,
+      "codec_dac_address": 24,
+      "codec_adc_address": 64
+    },
+    "display": {
+      "controller": "CO5300",
+      "width": 466,
+      "height": 466,
+      "col_offset": 8,
+      "bus": "QSPI",
+      "te_gpio": 8
+    },
+    "absent_peripherals": [
+      "rotary_encoder",
+      "imu",
+      "ppg",
+      "gnss",
+      "haptic_motor",
+      "external_rtc"
+    ]
+  }
+}

@@ -176,6 +176,14 @@ int main(){
  gateway_up=true;manual_request=true;until([&]{return model.online&&ui_epoch>before_failure;},2200);assert(!manual_request.load());
  const auto after_recovery=snapshots.load();until([&]{return snapshots>after_recovery;},1500);
  std::puts("PASS explicit reconnect wakes backoff and restores authenticated healthy poll cadence");
+ // Test screen-off idle mode transitions & immediate wake on screen-on
+ rio_esp_gateway_set_idle_mode(true);
+ const auto idle_snaps=snapshots.load();
+ vTaskDelay(300);
+ rio_esp_gateway_set_idle_mode(false);
+ until([&]{return snapshots>idle_snaps;},1200);
+ assert(g_http_reuse_enabled_calls.load()>0 && g_http_reuse_disabled_calls.load()==0);
+ std::printf("PASS HTTP/1.1 Keep-Alive reuse verified (%u calls) + screen-off idle wake\n",g_http_reuse_enabled_calls.load());
  rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
  {
   rio_wire::Snap parsed{};

@@ -69,6 +69,7 @@ void rio_esp_gateway_poll(){assert_ui();}
 void rio_esp_gateway_stop(){assert_ui();}
 bool rio_esp_gateway_worker_active(){return false;}
 bool rio_esp_gateway_cancel_plan(uint32_t remote,const char* rid){assert_ui();assert(remote==77&&rid&&strstr(rid,"-plan"));return true;}
+void rio_esp_gateway_set_idle_mode(bool){assert_ui();}
 bool begin(void*,uint32_t rate){assert(std::this_thread::get_id()!=owner);assert(rate==16000);voice_begin++;return true;}
 int capture(void*,int16_t* p,size_t n){assert(std::this_thread::get_id()!=owner);for(size_t i=0;i<n;i++)p[i]=i%2?11:-11;return (int)n;}
 void end(void*){assert(std::this_thread::get_id()!=owner);voice_end++;}

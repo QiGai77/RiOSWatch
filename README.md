@@ -67,10 +67,10 @@ Linux / WSL 主机预览不需要模型密钥。
 <summary><b>开发状态</b></summary>
 <br>
 
-RiOS Watch 目前是开发原型。宣传片和白底产品图是外观概念示意，表盘画面来自原生 LVGL 实际渲染，并非实物拍摄；部分界面使用示例数据。
+RiOS Watch 当前以 **微雪 Waveshare ESP32-S3-Touch-AMOLED-1.43C**（466×466 CO5300 AMOLED · CST820 · ES8311/ES7210 · 8 MiB Flash / 8 MiB PSRAM）作为唯一标准硬件目标。宣传片和白底产品图是外观概念示意，表盘画面来自原生 LVGL 实际渲染；部分界面使用示例数据。
 
-- 已通过：本地网关、任务审批、停止、附件、重启恢复的集成测试；主机回归与 ESP32-S3 目标编译。
-- 待验证：真实模型账户、传感器、实体手表、手机配对、续航与 PCB 量产放行。
+- 已完成：本地网关、任务审批、停止、附件、重启恢复集成测试；主机回归；Waveshare 1.43C 真实 BSP 驱动（CO5300 QSPI+TE / CST820 / ES8311+ES7210 / 电量与 SNTP）、HTTP/1.1 TLS Keep-Alive 长连接复用、非破坏性息屏省电、Tailscale CGNAT (`100.64.0.0/10`) 网关绑定支持，以及 [Blender 4.5 3D 打印表壳模型与渲染图](hardware/README.md#blender-45-手表外壳与-3d-打印件)。
+- 待实物验收：Waveshare 1.43C 真机烧录点亮、实测音频 AEC 与续航、手机配对及户外实测。
 
 [GitHub Actions](https://github.com/QiGai77/RiOSWatch/actions) · [实机验收计划](software/docs/0.1.0/ROADMAP-FIELD-ACCEPTANCE.md) · [早期原生实录](software/docs/launch/film.mp4) · [FLOW 整机概念](software/docs/launch/flow-interaction.mp4)
 

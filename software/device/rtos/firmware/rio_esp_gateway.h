@@ -25,3 +25,6 @@ bool rio_esp_gateway_worker_active();
 
 // Worker-safe coalesced wake after a voice/typed plan returns. No UI or TLS inline.
 void rio_esp_gateway_refresh();
+
+// Notify gateway worker of display power state (screen-off slows polling to 5s).
+void rio_esp_gateway_set_idle_mode(bool screen_off);

@@ -820,6 +820,7 @@ def preview_rgb565(raw):
         raise APIError(400,"invalid_png") from None
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version="HTTP/1.1"
     server_version="RiOSGateway/0.1.0"
     sys_version=""
     def setup(self):
@@ -830,9 +831,13 @@ class Handler(BaseHTTPRequestHandler):
     def send_json(self,status,value):
         self.send_payload(status,json.dumps(value,ensure_ascii=False,separators=(",",":")).encode(),"application/json")
     def send_payload(self,status,body,ctype,headers=None):
+        wants_ka=(self.headers.get("Connection","").lower()=="keep-alive") and status<400
+        if not wants_ka:
+            self.close_connection=True
         self.send_response(status)
         self.send_header("Content-Type",ctype)
         self.send_header("Content-Length",str(len(body)))
+        self.send_header("Connection","keep-alive" if wants_ka else "close")
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
         for k,v in (headers or {}).items():
@@ -1092,12 +1097,12 @@ class RiOSTLSServer(RiOSServer):
         finally:self.slots.release()
 
 def serve_tls(workspace,token,address,certfile,keyfile,port=8765,provider=None,step_delay=.12,planner_provider=None,companion=None):
-    """Explicit owner-operated private LAN TLS listener. No public/any-address bind.
+    """Explicit owner-operated private LAN / Tailscale CGNAT TLS listener.
     Owner must provision a CA/SAN matching the selected host; clients must verify it."""
     try: addr=ipaddress.IPv4Address(address)
     except ValueError: raise ValueError("TLS bind requires explicit IPv4 address") from None
-    allowed=addr.is_loopback or any(addr in ipaddress.IPv4Network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
-    if not allowed: raise ValueError("TLS bind requires explicit private LAN or loopback address")
+    allowed=addr.is_loopback or any(addr in ipaddress.IPv4Network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","100.64.0.0/10"))
+    if not allowed: raise ValueError("TLS bind requires explicit private LAN, Tailscale CGNAT, or loopback address")
     if not certfile or not keyfile:raise ValueError("TLS certificate and private key are required")
     if len(token)<32:raise ValueError("Private LAN TLS requires a strong (at least 32-character) paired token")
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.minimum_version=ssl.TLSVersion.TLSv1_2

@@ -8,7 +8,7 @@
 namespace {
 bool mask_safe(uint64_t m){
  for(int i=0;i<64;i++)if(m&(1ull<<i)){
-  if(i>21||i==0||i==3||i==19||i==20||!GPIO_IS_VALID_GPIO(i)||!esp_sleep_is_valid_wakeup_gpio((gpio_num_t)i))return false;
+  if(i>21||i==3||i==19||i==20||!GPIO_IS_VALID_GPIO(i)||!esp_sleep_is_valid_wakeup_gpio((gpio_num_t)i))return false;
  }
  return true;
 }
@@ -24,7 +24,7 @@ bool rio_esp_sleep(bool confirm,bool deep,const RioEspSleepConfig& c){
  if(!c.peripherals_quiescent||!c.network_disconnected||!c.alarm_wake_checked||(!c.wake_gpio_mask&&!c.timer_us))return false;
  const bool digital=c.candidate_harness&&!deep;
  if(c.candidate_harness){
-  if(!rio_wake_candidate::key_mask_allowed(deep,c.active_low,c.wake_gpio_mask)||
+  if(!rio_ws143c_wake::key_mask_allowed(deep,c.active_low,c.wake_gpio_mask)||
      !c.candidate_wake_qualified||(!deep&&!c.resume_after_light_sleep))return false;
 #if defined(CONFIG_PM_POWER_DOWN_PERIPHERAL_IN_LIGHT_SLEEP) && CONFIG_PM_POWER_DOWN_PERIPHERAL_IN_LIGHT_SLEEP
   if(digital)return false;

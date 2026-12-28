@@ -128,8 +128,7 @@ bash device/rtos/build-rtos.sh . build-rtos
 - 触控读取失败或坐标异常时取消手势，防止误触任务审批及停止。
 - Agent 模型响应异常、搜索断流进入终态，保留已完成结果，重试须重新审核。
 - 私人记忆使用精确 revision 保护，防止并发覆盖和同名记录误删。
-- R30 电源接口与 MAXM86161A 采样、质量门控，默认禁用未验证硬件。
-- [独立硬件工程](../hardware/README.md) 的 Gerber 仍为 REVIEW-HOLD。
+- R30 电源接口与 MAXM86161A 相关旧板卡代码已移除，硬件目标切换为 [Waveshare ESP32-S3-Touch-AMOLED-1.43C](../hardware/README.md) 真实可烧录 BSP。
 
 ## 开发状态
 

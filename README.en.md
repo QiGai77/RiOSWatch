@@ -67,10 +67,10 @@ The Linux / WSL host preview needs no model keys.
 <summary><b>Status</b></summary>
 <br>
 
-RiOS Watch is a development prototype. The film and white product images are design concepts; the watch faces are real native LVGL renders, not photos of hardware, and some screens use sample data.
+RiOS Watch now targets the **Waveshare ESP32-S3-Touch-AMOLED-1.43C** (466×466 CO5300 AMOLED · CST820 · ES8311/ES7210 · 8 MiB Flash / 8 MiB PSRAM) as its canonical hardware platform. The film and white product images are design concepts; the watch faces are real native LVGL renders, and some screens use sample data.
 
-- Passing: integration tests for the local gateway, approvals, stop, attachments and restart recovery; host regression and ESP32-S3 target build.
-- Not yet verified: real model accounts, sensors, a physical watch, phone pairing, battery life and PCB production release.
+- Done: local gateway, approvals, stop, attachments and restart recovery integration tests; host regression; Waveshare 1.43C BSP drivers (CO5300 QSPI+TE / CST820 / ES8311+ES7210 / battery & SNTP), HTTP/1.1 TLS Keep-Alive reuse, non-destructive screen-off power saving, Tailscale CGNAT (`100.64.0.0/10`) gateway bind support, and [Blender 4.5 3D-printable watch cradle STL & renders](hardware/README.md).
+- Pending physical verification: flashing and bring-up on Waveshare 1.43C hardware, measured audio AEC and battery life, phone pairing and field testing.
 
 [GitHub Actions](https://github.com/QiGai77/RiOSWatch/actions) · [Field acceptance plan](software/docs/0.1.0/ROADMAP-FIELD-ACCEPTANCE.md) · [Early native recording](software/docs/launch/film.mp4) · [FLOW concept](software/docs/launch/flow-interaction.mp4)
 

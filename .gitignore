@@ -26,3 +26,4 @@ software/docs/native-home-check.png
 build-final.log
 esp32-compile.log
 /software/services/document_preview/test-output/
+rios_local_secrets.h
