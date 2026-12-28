@@ -819,6 +819,59 @@ def preview_rgb565(raw):
     except (ValueError,OSError):
         raise APIError(400,"invalid_png") from None
 
+def read_request_payload(handler, content_type, minimum, maximum, required_error):
+    """Read precisely one unambiguous length-delimited request body.
+
+    All mutations (including approval decisions) must see the same complete
+    payload as the sender. Reject duplicate lengths/content types and any
+    Transfer-Encoding header, even an empty one, before reading a body.
+    """
+    types=handler.headers.get_all("Content-Type", [])
+    if (handler.headers.get_all("Transfer-Encoding") is not None or
+        len(types)!=1 or types[0].split(";",1)[0].strip().lower()!=content_type):
+        raise APIError(415,required_error)
+    lengths=handler.headers.get_all("Content-Length", [])
+    if len(lengths)!=1 or not re.fullmatch(r"[0-9]+", lengths[0].strip()):
+        raise APIError(400,"bad_length")
+    # Bound conversion as well as payload. Leading zeroes are legal.
+    digits=lengths[0].strip().lstrip("0") or "0"
+    if len(digits)>len(str(maximum)):
+        raise APIError(413,"body_limit")
+    length=int(digits)
+    if not minimum<=length<=maximum:
+        raise APIError(413,"body_limit")
+    raw=handler.rfile.read(length)
+    if len(raw)!=length:
+        raise APIError(400,"bad_length")
+    return raw
+
+def decode_request_json(handler):
+    """Strict UTF-8 JSON for every gateway mutation, including v1 and v2."""
+    raw=read_request_payload(handler,"application/json",1,MAX_BODY,"json_required")
+    def object_pairs(pairs):
+        out={}
+        for key,value in pairs:
+            if key in out:raise ValueError("duplicate JSON key")
+            out[key]=value
+        return out
+    def no_constant(_value):
+        raise ValueError("nonfinite JSON number")
+    try:
+        data=json.loads(raw.decode("utf-8"),object_pairs_hook=object_pairs,parse_constant=no_constant)
+        if type(data) is not dict:
+            raise ValueError("expected object")
+        # Reject escaped unpaired surrogates and float overflow (1e999), not
+        # just literal NaN/Infinity. This prevents malformed provider payloads
+        # and avoids a later response-encoding failure after state mutation.
+        json.dumps(data,ensure_ascii=False,allow_nan=False).encode("utf-8")
+    except UnicodeEncodeError:
+        # Preserve the existing v1 chat/TTS text-validation error contract.
+        code={"/v1/chat":"bad_message","/v1/tts":"bad_voice"}.get(handler.path,"bad_json")
+        raise APIError(400,code) from None
+    except (ValueError,UnicodeError,RecursionError):
+        raise APIError(400,"bad_json") from None
+    return data
+
 class Handler(BaseHTTPRequestHandler):
     server_version="RiOSGateway/0.1.0"
     sys_version=""
@@ -840,29 +893,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def data(self):
-        if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Type","").split(";")[0].lower()!="application/json":
-            raise APIError(415,"json_required")
-        try:
-            length=int(self.headers.get("Content-Length",""))
-        except ValueError:
-            raise APIError(400,"bad_length") from None
-        if not 0<length<=MAX_BODY:
-            raise APIError(413,"body_limit")
-        try:
-            data=json.loads(self.rfile.read(length))
-        except (ValueError,UnicodeError):
-            raise APIError(400,"bad_json") from None
-        if not isinstance(data,dict):
-            raise APIError(400,"bad_json")
-        return data
+        return decode_request_json(self)
     def wav_data(self):
-        if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Type","").split(";")[0].lower()!="audio/wav":
-            raise APIError(415,"wav_required")
-        try: length=int(self.headers.get("Content-Length",""))
-        except ValueError: raise APIError(400,"bad_length") from None
-        if not 44<=length<=MAX_ASR: raise APIError(413,"body_limit")
-        raw=self.rfile.read(length)
-        if len(raw)!=length: raise APIError(400,"bad_length")
+        raw=read_request_payload(self,"audio/wav",44,MAX_ASR,"wav_required")
         wav_duration(raw)
         return raw
     def route(self,method):

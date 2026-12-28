@@ -168,3 +168,7 @@ backed by scoped request fingerprints: expired replay bodies fail closed
 with `replay_expired` and cannot trigger a second model call, proposal, or job.
 A retry still requires a new exact approval; an already approved retry cannot
 be proposed again merely because the earlier records became archived.
+
+### Approval lifetime and reconnect safety
+
+A v2 proposal expires after 180 seconds of monotonic elapsed time, independent of wall-clock adjustments. The signed wall-clock expiry remains display/audit metadata. Replaying a proposal/retry request returns its current authoritative state and original job identity, without a new provider call or approval. Pending permissions do not survive gateway epochs.

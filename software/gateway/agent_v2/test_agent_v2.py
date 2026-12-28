@@ -53,6 +53,55 @@ class TestRealHTTP(unittest.TestCase):
         return self.c.direct({"title":title,"steps":steps})["proposal"]
     def approve(self,proposal):
         return self.c.decide(proposal["proposal_id"],proposal["digest"],"approve")["job_id"]
+    def test_approval_expiry_fences_wall_clock_adjustments(self):
+        # Two independently controlled clocks, no sleeping or real clock changes.
+        mono=[100.0];wall=[1000.0]
+        self.engine.clock=lambda:mono[0];self.engine.wall=lambda:wall[0]
+        steps=[{"op":"text","text":"isolated test"},{"op":"emit","input":0,"name":"audit.txt"}]
+        request={"request_id":"clock-expiry","session_epoch":self.c.epoch,"workflow":{"title":"Clock check","steps":steps}}
+        p=self.c.request("/v2/agent/propose",request)["proposal"]
+        self.assertEqual(p["expires_at"],1180)
+        self.assertNotIn("_deadline",p)
+        # Wall clock rollback cannot extend the 180-second authorization.
+        mono[0]+=181;wall[0]-=100
+        with self.assertRaisesRegex(ValueError,"proposal_not_pending"):
+            self.approve(p)
+        self.assertEqual(self.c.request("/v2/agent/proposals/"+p["proposal_id"])["proposal"]["state"],"expired")
+        self.assertFalse(self.c.request("/v1/snapshot")["tasks"])
+        self.assertEqual(self.c.request("/v2/agent/propose",request)["proposal"]["state"],"expired")
+        # A wall-clock jump forward does not expire a still-valid proposal.
+        q=self.propose(steps);mono[0]+=60;wall[0]+=10000
+        self.assertEqual(self.c.request("/v2/agent/proposals/"+q["proposal_id"])["proposal"]["state"],"pending")
+        self.assertEqual(self.c.decide(q["proposal_id"],q["digest"],"reject")["state"],"rejected")
+        self.assertFalse(self.c.request("/v1/snapshot")["tasks"])
+    def test_proposal_replay_projects_current_terminal_state(self):
+        workflow={"title":"Review state","steps":[{"op":"text","text":"fixture"},{"op":"emit","input":0,"name":"audit.txt"}]}
+        body={"request_id":"replay-proposal","session_epoch":self.c.epoch,"workflow":workflow}
+        p=self.c.request("/v2/agent/propose",body)["proposal"]
+        self.c.decide(p["proposal_id"],p["digest"],"reject")
+        replay=self.c.request("/v2/agent/propose",body)["proposal"]
+        self.assertEqual(replay["proposal_id"],p["proposal_id"])
+        self.assertEqual(replay["digest"],p["digest"])
+        self.assertEqual(replay["state"],"rejected")
+        self.assertFalse(self.c.request("/v1/snapshot")["tasks"])
+        # An approved proposal retains its original job identity in a replay.
+        body["request_id"]="replay-approved"
+        q=self.c.request("/v2/agent/propose",body)["proposal"]
+        task=self.approve(q)
+        self.assertEqual(self.wait(task)["task"]["state"],"completed")
+        result=self.c.request("/v2/agent/propose",body)["proposal"]
+        self.assertEqual((result["state"],result["job_id"]),("approved",task))
+        self.assertEqual(len(self.c.request("/v1/snapshot")["tasks"]),1)
+    def test_v2_rejects_nonfinite_and_duplicate_json(self):
+        path=self.url+"/v2/agent/propose"
+        headers={"Authorization":"Bearer "+TOKEN,"X-RIO-Session":str(self.c.epoch),"Content-Type":"application/json"}
+        for body in (b'{"x":{"a":1,"a":2}}',b'{"x":1e999}',b'{"x":"\\ud800"}'):
+            with self.subTest(body=body),self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(urllib.request.Request(path,data=body,headers=headers),timeout=3)
+            self.assertEqual(ctx.exception.code,400)
+            self.assertEqual(json.loads(ctx.exception.read())["error"],"bad_json")
+        self.assertFalse(self.engine.proposals)
+        self.assertFalse(self.model.calls)
     def test_actual_docx_and_v1_attachment(self):
         p=self.propose([{"op":"text","text":"RiOS 实际文档\nSecond paragraph"},{"op":"emit","input":0,"name":"report.docx"}])
         self.assertEqual(self.c.request("/v1/snapshot")["tasks"],[])
@@ -95,10 +144,13 @@ class TestRealHTTP(unittest.TestCase):
         self.model.fail=True
         tid=self.approve(p);j=self.wait(tid);self.assertEqual(j["task"]["state"],"failed");self.assertEqual(j["completed_step_count"],1)
         self.model.fail=False
-        r=self.c.post("/v2/agent/retry",job_id=tid)["proposal"]
+        retry_body={"request_id":"retry-state","session_epoch":self.c.epoch,"job_id":tid}
+        r=self.c.request("/v2/agent/retry",retry_body)["proposal"]
         self.assertEqual(r["start_index"],1)
         self.assertEqual(len(self.opener.calls),1)
         tid2=self.approve(r);self.assertEqual(self.wait(tid2)["task"]["state"],"completed")
+        replay=self.c.request("/v2/agent/retry",retry_body)["proposal"]
+        self.assertEqual((replay["state"],replay["job_id"]),("approved",tid2))
         self.assertEqual(len(self.opener.calls),1)
     def test_pause_cancel_and_parallel_using_v1_actions(self):
         self.model.gate=threading.Event()

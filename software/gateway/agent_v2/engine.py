@@ -13,6 +13,7 @@ from ..rio_gateway import APIError, MAX_TASKS, MAX_ACTIVE, STATES, checked_name,
 from ..lifecycle import RequestLedger
 from ..personal_memory import Memory, MEMORY_ID
 
+PROPOSAL_TTL_SECONDS=180
 MAX_STEPS=6
 MAX_PROPOSALS=64
 MAX_JOB_RESULTS=32768
@@ -210,8 +211,8 @@ def make_docx(value):
 
 class Engine:
     """Shares gateway task IDs, lifecycle, attachments and authentication."""
-    def __init__(self,gateway,model=None,search=None,clock=time.time):
-        self.g=gateway;self.model=model or Model(gateway.provider);self.search=search or BraveSearch();self.clock=clock
+    def __init__(self,gateway,model=None,search=None,clock=time.monotonic,wall=time.time):
+        self.g=gateway;self.model=model or Model(gateway.provider);self.search=search or BraveSearch();self.clock=clock;self.wall=wall
         root=gateway.run.parent/"agent-v2"
         root.mkdir(mode=0o700,exist_ok=True)
         if root.is_symlink() or not root.is_dir():raise ValueError("invalid agent workspace")
@@ -236,9 +237,19 @@ class Engine:
         self._record(rid,sig,{"ok":False,"error":e.code,"status":e.status})
     def _public(self,p):
         out={k:p[k] for k in ("proposal_id","digest","plan","expires_at","state","retry_from","start_index","data_flows")}
-        if out["state"]=="pending" and self.clock()>=p["expires_at"]:p["state"]="expired";out["state"]="expired"
+        # expires_at is a display/audit wall timestamp, NOT an authorization clock.
+        # Pending approvals exist only in this gateway epoch. Missing deadlines
+        # must fail closed rather than revive a legacy/persisted pending record.
+        if out["state"]=="pending" and self.clock()>=p.get("_deadline",float("-inf")):
+            p["state"]="expired";out["state"]="expired"
         out["job_id"]=p.get("job_id")
         return copy.deepcopy(out)
+    def _proposal_replay(self,prior):
+        # Request identity stays immutable; the referenced proposal state does
+        # not. A reconnect must not resurrect a stale "pending" review card.
+        if prior.get("ok") is True and isinstance(prior.get("proposal"),dict):
+            prior["proposal"]=self._public(self.proposal(prior["proposal"]["proposal_id"]))
+        return prior
     def _new_proposal(self,plan,retry=None,start_index=0):
         while len(self.proposals)>=MAX_PROPOSALS:
             old=next((pid for pid,p in self.proposals.items() if self._public(p)["state"]!="pending"),None)
@@ -251,7 +262,8 @@ class Engine:
             self.proposals.pop(old)
         if any(s["op"]=="search" for s in plan["steps"][start_index:]) and not self.search.available:err("search_not_configured",503)
         if any(s["op"]=="compose" for s in plan["steps"][start_index:]) and not self.model.available:err("model_not_configured",503)
-        pid=secrets.token_hex(12);ends=int(self.clock())+180
+        pid=secrets.token_hex(12);ends=int(self.wall())+PROPOSAL_TTL_SECONDS
+        deadline=self.clock()+PROPOSAL_TTL_SECONDS
         data_flows=[]
         for i,s in enumerate(plan["steps"]):
             if i<start_index:continue
@@ -261,7 +273,7 @@ class Engine:
             elif s["op"]=="emit":data_flows.append({"step":i,"local_artifact":s["name"]})
         frozen={"proposal_id":pid,"session_epoch":self.g.epoch,"plan":plan,"expires_at":ends,"retry_from":retry,"start_index":start_index,"data_flows":data_flows}
         # Freeze caller-owned objects: later changes cannot alter approved execution.
-        encoded=canonical(frozen);p={**json.loads(encoded),"digest":sha(encoded),"state":"pending"}
+        encoded=canonical(frozen);p={**json.loads(encoded),"digest":sha(encoded),"state":"pending","_deadline":deadline}
         self.proposals[pid]=p
         return {"ok":True,"proposal":self._public(p)}
     def proposal(self,pid):
@@ -307,7 +319,7 @@ class Engine:
             mem=self.memory.select(data["memory_ids"])
         with self.g.cv:
             sig,prior=self._begin("propose",rid,data)
-            if prior is not None:return prior
+            if prior is not None:return self._proposal_replay(prior)
         try:
             plan=validate_plan(data["workflow"]) if direct else self.model.plan(data["request"],mem,self.search.available)
             with self.g.cv:
@@ -379,7 +391,7 @@ class Engine:
         if type(tid) is not int:err("bad_job_id")
         with self.g.cv:
             sig,prior=self._begin("retry",rid,data)
-            if prior is not None:return prior
+            if prior is not None:return self._proposal_replay(prior)
             try:
                 job=self._job(tid)
                 if self.g.task_record(tid)["state"]!="failed" or job["failed_step"] is None or job["retry_count"]>=2:err("retry_not_available",409)

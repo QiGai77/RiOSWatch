@@ -1,4 +1,6 @@
 import hashlib
+import http.client
+import socket
 import io
 import wave
 import subprocess
@@ -35,6 +37,47 @@ class GatewayTest(unittest.TestCase):
                 b=resp.read(); return resp.status, (json.loads(b) if resp.headers["Content-Type"]=="application/json" else b), resp.headers
         except urllib.error.HTTPError as e:
             return e.code,json.loads(e.read()),e.headers
+    def raw_post(self,path,raw,headers=(),declared=None):
+        # Use a real TCP connection, ending the request body explicitly. This
+        # also exercises short bodies and duplicate framing headers.
+        length=len(raw) if declared is None else declared
+        sock=socket.create_connection(("127.0.0.1",self.s.server_port),timeout=3)
+        try:
+            request=(f"POST {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n"
+                     f"Authorization: Bearer {TOKEN}\r\nX-RIO-Session: {self.s.gateway.epoch}\r\n"
+                     f"Content-Type: application/json\r\nContent-Length: {length}\r\n"
+                     +"".join(f"{k}: {v}\r\n" for k,v in headers)+"\r\n")
+            sock.sendall(request.encode("ascii")+raw);sock.shutdown(socket.SHUT_WR)
+            response=http.client.HTTPResponse(sock);response.begin()
+            return response.status,json.loads(response.read())
+        finally:sock.close()
+    def test_reject_ambiguous_approval_json(self):
+        class Fixture:
+            endpoint="fixture-only"
+            def choose(self,messages):
+                return {"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}}
+        self.s.gateway.planner.provider=Fixture()
+        proposal=self.req("/v1/plan",dict(request_id="plan-safe",session_epoch=self.s.gateway.epoch,message="Generate audit.txt"))[1]["proposal"]
+        data=dict(request_id="decision-safe",session_epoch=self.s.gateway.epoch,digest=proposal["digest"],decision="reject")
+        ambiguous=json.dumps(data).encode()[:-1]+b',"decision":"approve"}'
+        path=f"/v1/proposals/{proposal['id']}/decision"
+        self.assertEqual(self.raw_post(path,ambiguous),(400,{"ok":False,"error":"bad_json"}))
+        self.assertFalse(self.s.gateway.tasks)
+        self.assertEqual(self.s.gateway.planner.get(proposal["id"],self.s.gateway.epoch)["proposal"]["state"],"pending")
+        self.assertEqual(self.req(path,data)[1]["proposal"]["state"],"rejected")
+    def test_reject_short_and_ambiguous_framing(self):
+        raw=json.dumps(dict(request_id="framing",kind="generate",name="audit.txt",steps=1)).encode()
+        for headers,declared in [([],len(raw)+7),([("Content-Length",str(len(raw)))],None),([("Transfer-Encoding","")],None)]:
+            with self.subTest(headers=headers,declared=declared):
+                status,_=self.raw_post("/v1/tasks",raw,headers,declared)
+                self.assertIn(status,(400,415))
+        self.assertFalse(self.s.gateway.tasks)
+        self.assertEqual(self.req("/v1/tasks",json.loads(raw))[0],201)
+    def test_reject_malformed_json_everywhere(self):
+        for raw in (b'{"x":{"a":1,"a":2}}',b'{"x":NaN}',b'{"x":1e999}',b'{"x":"\\ud800"}',b'['+b'['*1100+b']'*1101):
+            with self.subTest(raw=raw[:40]):
+                self.assertEqual(self.raw_post("/v1/tasks",raw),(400,{"ok":False,"error":"bad_json"}))
+        self.assertFalse(self.s.gateway.tasks)
     def submit(self,name,rid,steps=20,kind="generate"):
         c,b,_=self.req("/v1/tasks",dict(name=name,kind=kind,steps=steps,request_id=rid))
         self.assertEqual(c,201); return b["task_id"]
