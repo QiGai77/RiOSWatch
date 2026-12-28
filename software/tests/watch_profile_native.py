@@ -1,10 +1,15 @@
 """Capture the actual LVGL host against a local Chat Completions protocol fixture."""
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json, os, secrets, subprocess, sys, tempfile, threading, time
+import json, os, secrets, subprocess, sys, tempfile, threading, time, shutil
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gateway.rio_gateway import serve
+
+# Custom models now require the actual optional Pi runtime, even for chat.
+if not shutil.which("node") or not (Path(__file__).resolve().parents[1]/"gateway/pi_agent/node_modules/@earendil-works/pi-durable").exists():
+    print("SKIP: install pinned gateway/pi_agent dependencies for the native model integration")
+    sys.exit(77)
 
 calls = []
 class Inference(BaseHTTPRequestHandler):
@@ -13,12 +18,19 @@ class Inference(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         calls.append(data)
         answer = "OK"
-        if len(data["messages"][-1]["content"]) > 12:
+        content=data["messages"][-1]["content"]
+        if isinstance(content,list):content=" ".join(x.get("text","") for x in content)
+        if len(content) > 12:
             time.sleep(2.0)
             answer = "Check the selected task ID before cancelling a job."
-        raw = json.dumps({"choices":[{"message":{"role":"assistant","content":answer}}]}).encode()
+        chunks=[]
+        for delta,reason in [({"role":"assistant"},None),({"content":answer},None),({},"stop")]:
+            chunk={"id":"native-profile-fixture","object":"chat.completion.chunk","created":1,
+                   "model":data["model"],"choices":[{"index":0,"delta":delta,"finish_reason":reason}]}
+            chunks.append("data: "+json.dumps(chunk)+"\n\n")
+        raw=("".join(chunks)+"data: [DONE]\n\n").encode()
         self.send_response(200)
-        self.send_header("Content-Type","application/json")
+        self.send_header("Content-Type","text/event-stream")
         self.send_header("Content-Length",str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -57,8 +69,12 @@ def capture(host, out, light):
                                   cwd=out,env=dict(os.environ,RIO_GATEWAY_TOKEN=token),text=True,capture_output=True,timeout=40)
             print(result.stdout[-400:],result.stderr)
             result.check_returncode()
-            assert calls[-1]["model"]=="Coder-Pro" and "Code reviewer" in calls[-1]["messages"][-1]["content"]
-            assert "Warm" in calls[-1]["messages"][-1]["content"] and gateway.gateway.watch_voice=="tide"
+            last=calls[-1]
+            content=last["messages"][-1]["content"]
+            if isinstance(content,list):content=" ".join(x.get("text","") for x in content)
+            assert last["model"]=="Coder-Pro" and "Code reviewer" in content
+            assert "Warm" in content and gateway.gateway.watch_voice=="tide"
+            assert last.get("stream") and last.get("tools"),"must use actual Pi tool schema"
             assert "Design review" in result.stdout
         finally:
             for server in (gateway,api):

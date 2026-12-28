@@ -29,7 +29,9 @@ class ModelPlanFixture:
     endpoint="injected-protocol-test"
     def choose(self,messages):
         content=messages[-1]["content"]
-        if "hello chat" in content:return {"text":"Hello from the local fixture gateway. Your RiOS plan is ready."}
+        if "hello chat" in content:
+            time.sleep(.3)
+            return {"text":"Hello from the local fixture gateway. Your RiOS plan is ready."}
         if "context check" in content:
             assert any(m.get("role")=="user" and "hello chat" in m.get("content","") for m in messages[:-1]),messages
             return {"text":"Context retained"}

@@ -61,6 +61,9 @@ struct RioRtosConfig {
  const char* mini_public_key=nullptr;
  const uint8_t* mini_package=nullptr;
  size_t mini_package_bytes=0;
+ bool (*svg_asset_read)(uint32_t,uint8_t*,size_t,void*)=nullptr; // board-provisioned read-only pack
+ void* svg_asset_ctx=nullptr;
+ size_t svg_asset_bytes=0;
 
 };
 struct RioRtosStats {

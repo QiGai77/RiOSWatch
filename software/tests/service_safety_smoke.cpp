@@ -2,6 +2,7 @@
 #include "rio_app.h"
 #include "rio_chat_text.h"
 #include "rio_approval_review.h"
+#include "rio_svg_bridge.h"
 #include <iostream>
 #include <vector>
 #include <cstdio>
@@ -75,6 +76,11 @@ int main(int argc,char**argv){
  action(RIO_ACT_CONTINUE,11);CHECK(task(11)->pending==1);request=calls.back().request;CHECK(rio_app_task_action_result(1,11,request,true));
  CHECK(rio_app_replace_tasks_scoped(1,4,ts,2));CHECK(task(11)->pending==1);
  ts[1].state=RIO_TASK_RUNNING;ts[1].can_resume=false;CHECK(rio_app_replace_tasks_scoped(1,5,ts,2));CHECK(task(11)->pending==0);calls.clear();
+ // Source-skin mode runs the same adversarial review/expiry tests at new touch targets.
+ FILE* assets=argc>2?std::fopen(argv[2],"rb"):nullptr;CHECK(argc<=2||assets);
+ if(assets)rio_svg_bridge::configure([](uint32_t o,uint8_t*d,size_t n,void*c){auto*f=static_cast<FILE*>(c);return std::fseek(f,o,SEEK_SET)==0&&std::fread(d,1,n,f)==n;},assets);
+ auto touch_approve=[&](){if(assets)tap(233,find_label(lv_screen_active(),"Exact scope")?330:258,tick);else tap(313,373,tick);};
+ auto touch_reject=[&](){if(assets)tap(233,316,tick);else tap(153,373,tick);};
  // Structured approval: no implicit approval, wrong id, expired, stale/replay.
  auto p=proposal(1,11);CHECK(!rio_app_set_approval_scoped(2,&p));CHECK(rio_app_set_approval_scoped(1,&p));advance(30,tick);
  CHECK(rio_app_model()->page==RIO_APPROVAL_DETAIL&&rio_app_model()->approval_valid);
@@ -85,10 +91,10 @@ int main(int argc,char**argv){
  action(RIO_ACT_APPROVAL_VIEW,2);CHECK(rio_app_model()->page==RIO_TASKS&&calls.empty());
  action(RIO_ACT_APPROVAL_VIEW,1);CHECK(rio_app_model()->page==RIO_APPROVAL_DETAIL&&calls.empty());
  action(RIO_ACT_APPROVE,2);CHECK(calls.empty());CHECK(!rio_app_approval_result(1,1,true));
- tap(313,373,tick);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_APPROVE&&calls.back().id==1&&rio_app_model()->approval_decision_pending);
+ touch_approve();CHECK(calls.size()==1&&calls.back().action==RIO_ACT_APPROVE&&calls.back().id==1&&rio_app_model()->approval_decision_pending);
  action(RIO_ACT_APPROVE,1);CHECK(calls.size()==1);CHECK(!rio_app_approval_result(2,1,true));CHECK(rio_app_approval_result(1,1,true));CHECK(!rio_app_model()->approval_valid);CHECK(!rio_app_set_approval_scoped(1,&p));calls.clear();
  p=proposal(2,11,10);CHECK(rio_app_set_approval_scoped(1,&p));rio_app_dispatch(RIO_ACT_APPROVE,2,nullptr);advance(20,tick);CHECK(calls.empty()&&!rio_app_model()->approval_valid);
- p=proposal(3,11);p.scope[0]='\n';CHECK(!rio_app_set_approval_scoped(1,&p));p=proposal(3,11);CHECK(rio_app_set_approval_scoped(1,&p));advance(30,tick);tap(153,373,tick);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_REJECT&&calls.back().id==3);CHECK(rio_app_approval_result(1,3,true));calls.clear();
+ p=proposal(3,11);p.scope[0]='\n';CHECK(!rio_app_set_approval_scoped(1,&p));p=proposal(3,11);CHECK(rio_app_set_approval_scoped(1,&p));advance(30,tick);touch_reject();CHECK(calls.size()==1&&calls.back().action==RIO_ACT_REJECT&&calls.back().id==3);CHECK(rio_app_approval_result(1,3,true));calls.clear();
  p=proposal(4,11);std::snprintf(p.scope,sizeof p.scope,"%s","Fixture 😀");CHECK(rio_app_set_approval_scoped(1,&p));advance(30,tick);action(RIO_ACT_APPROVE,4);CHECK(calls.empty());action(RIO_ACT_REJECT,4);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_REJECT);CHECK(rio_app_approval_result(1,4,true));calls.clear();
  // Two sequential hashes must emphasize the reviewed file, not just the operation.
  p=proposal(5,11);p.agent_step=1;std::snprintf(p.action,sizeof p.action,"hash");std::snprintf(p.scope,sizeof p.scope,"Gateway inbox: first.txt; SHA-256");
@@ -109,14 +115,14 @@ int main(int argc,char**argv){
  // Leaving and re-opening resets the reviewed page, including a same-tick back/reopen.
  rio_app_dispatch(RIO_ACT_BACK,0,nullptr);rio_app_dispatch(RIO_ACT_APPROVAL_VIEW,7,nullptr);
  rio_app_dispatch(RIO_ACT_APPROVE,7,nullptr);advance(30,tick);CHECK(calls.empty()&&find_label(lv_screen_active(),"Full scope"));
- tap(313,373,tick);CHECK(calls.empty()&&find_label(lv_screen_active(),p.scope));
+ touch_approve();CHECK(calls.empty()&&find_label(lv_screen_active(),p.scope));
  action(RIO_ACT_APPROVE,7);CHECK(calls.size()==1&&calls.back().id==7);CHECK(rio_app_approval_result(1,7,true));calls.clear();
  // Risky remote input requires a distinct confirmation action, not repeated approval.
  p=proposal(8,11);std::snprintf(p.action,sizeof p.action,"windows.client_click");std::snprintf(p.scope,sizeof p.scope,"Configured visible foreground window; click x=200,y=150");
  CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,8);action(RIO_ACT_APPROVE_CONFIRM,8);CHECK(calls.empty());
  action(RIO_ACT_APPROVE,8);CHECK(calls.empty()&&!rio_app_model()->approval_decision_pending);CHECK(snapshot((dir/"approval-confirm.png").string()));
  action(RIO_ACT_APPROVE,8);CHECK(calls.empty());action(RIO_ACT_BACK);action(RIO_ACT_APPROVAL_VIEW,8);action(RIO_ACT_APPROVE_CONFIRM,8);CHECK(calls.empty());
- tap(313,373,tick);CHECK(calls.empty());tap(313,373,tick);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_APPROVE&&calls.back().id==8);CHECK(rio_app_approval_result(1,8,true));calls.clear();
+ touch_approve();CHECK(calls.empty());touch_approve();CHECK(calls.size()==1&&calls.back().action==RIO_ACT_APPROVE&&calls.back().id==8);CHECK(rio_app_approval_result(1,8,true));calls.clear();
  // Build review retains exact terminal scope while making the profile prominent.
  p=proposal(9,0);std::snprintf(p.action,sizeof p.action,"build.project");std::snprintf(p.scope,sizeof p.scope,"Build firmware ninja -C /workspace/rios/firmware/build");
  CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,9);
@@ -127,11 +133,13 @@ int main(int argc,char**argv){
  std::snprintf(p.scope,sizeof p.scope,"Authorized Android app; package com.example.documentviewer; tap x=200,y=150 foreground only");
  CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,10);CHECK(find_label(lv_screen_active(),"Full scope"));
  action(RIO_ACT_APPROVE_CONFIRM,10);CHECK(calls.empty());
- tap(313,373,tick);CHECK(find_label(lv_screen_active(),p.scope)&&calls.empty());
+ touch_approve();CHECK(find_label(lv_screen_active(),p.scope)&&calls.empty());
  rio_app_dispatch(RIO_ACT_APPROVE,10,nullptr);rio_app_dispatch(RIO_ACT_APPROVE_CONFIRM,10,nullptr);advance(30,tick);
  CHECK(calls.empty()&&find_label(lv_screen_active(),"Confirm"));
- tap(313,373,tick);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_APPROVE&&calls.back().id==10);
+ touch_approve();CHECK(calls.size()==1&&calls.back().action==RIO_ACT_APPROVE&&calls.back().id==10);
  CHECK(rio_app_approval_result(1,10,true));calls.clear();
+ if(assets){p=proposal(11,11);std::snprintf(p.action,sizeof p.action,"mcp.call");std::snprintf(p.scope,sizeof p.scope,"Tool: fixture.read; resource local report");CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,11);CHECK(find_label(lv_screen_active(),p.scope));CHECK(snapshot((dir/"approval-mcp.png").string()));tap(233,320,tick);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_REJECT&&calls.back().id==11);CHECK(rio_app_approval_result(1,11,true));calls.clear();}
+ if(assets){rio_svg_bridge::configure(nullptr,nullptr);std::fclose(assets);}
  // Real metadata: 4 image entries and one file entry, explicit current task/id only.
  RioAttachment entries[5]{};for(unsigned i=0;i<5;++i){entries[i].id=100+i;entries[i].task_id=11;entries[i].is_image=i<4;entries[i].size_bytes=12800;std::snprintf(entries[i].name,sizeof entries[i].name,"fixture-%u.%s",i,i<4?"png":"pdf");std::snprintf(entries[i].mime,sizeof entries[i].mime,"%s",i<4?"image/png":"application/pdf");}
  CHECK(!rio_app_set_attachments_scoped(2,1,entries,5));CHECK(rio_app_set_attachments_scoped(1,1,entries,5));CHECK(!rio_app_set_attachments_scoped(1,1,entries,5));

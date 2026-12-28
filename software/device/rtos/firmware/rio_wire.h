@@ -210,6 +210,10 @@ public:
       size_t len=t[i].end-t[i].begin;if(!len||len>=48)return false;
       char b[48];memcpy(b,p+t[i].begin,len);b[len]=0;char* e=nullptr;float f=strtof(b,&e);if(!e||*e||!isfinite(f)||f<lo||f>hi)return false;dst=f;return true;
    };
+   int overview=field(0,"agent_ui");if(overview>=0){RioAgentOverview a{};bool ok=boolean(field(overview,"available"),a.available)&&boolean(field(overview,"provider_ready"),a.provider_ready)&&u32(overview,"provider_calls",a.provider_calls)&&u32(overview,"local_calls",a.local_calls)&&u32(overview,"token_reports",a.token_reports)&&u32(overview,"reported_tokens",a.reported_tokens)&&u32(overview,"last_provider_ms",a.last_provider_ms)&&u32(overview,"readonly_auto_count",a.readonly_auto_count)&&display(field(overview,"model"),a.model,sizeof a.model,false)&&display(field(overview,"voice"),a.voice,sizeof a.voice,false);
+    int m=field(overview,"memory");if(ok&&boolean(field(m,"available"),a.memory_available)&&a.memory_available){ok=u32(m,"count",a.memory_count);int xs=field(m,"items");if(xs>=0&&t[xs].type=='[')for(int i=xs+1;ok&&i<t[xs].next&&a.memory_rows<RIO_AGENT_MEMORY_ROWS;i=t[i].next){auto&r=a.memory[a.memory_rows];ok=display(field(i,"key"),r.key,sizeof r.key,true)&&display(field(i,"kind"),r.kind,sizeof r.kind,false);if(ok)++a.memory_rows;}}
+    int xs=field(overview,"schedules");if(xs>=0&&t[xs].type=='[')for(int i=xs+1;ok&&i<t[xs].next&&a.schedule_rows<RIO_AGENT_SCHEDULE_ROWS;i=t[i].next){auto&r=a.schedules[a.schedule_rows];ok=display(field(i,"title"),r.title,sizeof r.title,true)&&display(field(i,"kind"),r.kind,sizeof r.kind,false)&&boolean(field(i,"enabled"),r.enabled)&&num(field(i,"due"),r.due);if(ok)++a.schedule_rows;}int q=field(overview,"quiet");int64_t st,en,tz;bool enabled;if(q>=0&&boolean(field(q,"enabled"),enabled)&&num(field(q,"start_min"),st)&&num(field(q,"end_min"),en)&&num(field(q,"utc_offset_min"),tz)&&st>=0&&st<1440&&en>=0&&en<1440&&tz>=-840&&tz<=840){a.quiet_available=true;a.quiet_enabled=enabled;a.quiet_start=st;a.quiet_end=en;a.quiet_offset=tz;}if(ok)w.agent=a;
+   }
    int weather=field(0,"weather"),notice=field(0,"notifications"),music=field(0,"music"),dev=field(0,"device");
    if(!status(weather,w.weather.status)||!status(notice,w.notifications_status)||!status(music,w.music_status))return false;
    if(w.weather.status==RIO_DATA_AVAILABLE){
@@ -218,6 +222,10 @@ public:
        !real(field(current,"temperature_c"),w.weather.temperature_c,-100,100)||!num(field(current,"weather_code"),code)||code< -32768||code>32767||
        !display(field(current,"description"),w.weather.description,sizeof(w.weather.description),false))return false;
      w.weather.weather_code=int16_t(code);
+     int64_t tz;if(num(field(weather,"utc_offset_minutes"),tz)&&tz>=-840&&tz<=840){w.weather.offset_valid=true;w.weather.local_offset_minutes=int16_t(tz);}
+     const int hourly=field(weather,"hourly");if(hourly>=0&&t[hourly].type=='[')for(int i=hourly+1;i<t[hourly].next&&w.weather.hourly_count<RIO_WEATHER_HOURS;i=t[i].next){RioWeatherHour h{};int64_t c;if(!num(field(i,"time"),h.utc_seconds)||h.utc_seconds<1577836800LL||h.utc_seconds>4102444800LL||!real(field(i,"temperature_c"),h.temperature_c,-100,100)||!num(field(i,"weather_code"),c)||c<0||c>99||(w.weather.hourly_count&&h.utc_seconds<=w.weather.hourly[w.weather.hourly_count-1].utc_seconds))continue;h.weather_code=int16_t(c);w.weather.hourly[w.weather.hourly_count++]=h;}
+     int64_t rise,set;if(num(field(weather,"sunrise_at"),rise)&&num(field(weather,"sunset_at"),set)&&rise>=1577836800LL&&set>rise&&set<=4102444800LL){w.weather.sunrise_at=rise;w.weather.sunset_at=set;}
+
    }
    uint32_t unread;if(!u32(notice,"unread",unread)||unread>65535)return false;w.unread=unread;
    int items=field(notice,"items");if(items<0||t[items].type!='[')return false;

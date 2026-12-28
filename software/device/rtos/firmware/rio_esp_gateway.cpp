@@ -44,6 +44,7 @@ rio_wire::RemoteID visible[RIO_MAX_NOTIFICATIONS+RIO_MAX_TRACKS+1]{};
 uint8_t visible_count=0;uint32_t service_seq=0;bool music_paused=false;
 template<class T> void drain(QueueHandle_t queue){if(!queue)return;T* p=nullptr;while(xQueueReceive(queue,&p,0)==pdPASS)heap_caps_free(p);}
 template<class T> void publish(QueueHandle_t queue,T* p){drain<T>(queue);if(xQueueSend(queue,&p,0)!=pdPASS)heap_caps_free(p);}
+std::atomic<bool> manual_retry{false};
 std::atomic<bool> live{false},worker_running{false},chat_worker_running{false};
 std::atomic<uint32_t> generation{0},chat_active_turn{0},transport_generation{0};
 uint32_t local_epoch=0,remote_epoch=0,applied_seq=0,seen_generation=0,retained_remote_epoch=0;
@@ -138,7 +139,7 @@ void run_chat_job(const ChatJob& j){
   size_t n=json_escape(j.text,esc,sizeof esc);
   int need=n?snprintf(body.get(),1400,"{\"request_id\":\"%s\",\"session_epoch\":%lu,\"conversation_id\":\"watch-%08lx-%08lx\",\"message\":\"%s\"}",rid,(unsigned long)j.remote,(unsigned long)request_tag,(unsigned long)j.local,esc):0;
   size_t got=0;int status=0;
-  bool sent=need>0&&need<1400&&http(j.profile?"/v1/watch/profile":"/v1/plan",body.get(),reply,got,status,j.remote,rio_wire::MAX_BODY,false,nullptr,24000,true,&j);
+  bool sent=need>0&&need<1400&&http(j.profile?(!strncmp(j.text,"action\n",7)?"/v1/watch/action":"/v1/watch/profile"):"/v1/plan",body.get(),reply,got,status,j.remote,rio_wire::MAX_BODY,false,nullptr,24000,true,&j);
   char err[48]{};
   auto parser=sent?make_parser(reply,got):ParserPtr{};
   bool parsed=parser&&parser->chat_reply(r.ok,r.text,sizeof r.text,err,sizeof err,r.status,sizeof r.status);
@@ -183,10 +184,10 @@ void worker(void*){
  if(body){
     WiFi.persistent(false);WiFi.mode(WIFI_STA);WiFi.begin(cfg.ssid,cfg.password);last_wifi=millis();
     while(live.load()){
-      if(WiFi.status()!=WL_CONNECTED){retry_ms=900;if(online){transport_epoch=epoch;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(true);if(!push(r))transport_epoch=0;xQueueReset(events);}
+      if(WiFi.status()!=WL_CONNECTED){retry_ms=900;manual_retry.store(false);if(online){transport_epoch=epoch;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(true);if(!push(r))transport_epoch=0;xQueueReset(events);}
          if(millis()-last_wifi>=10000){WiFi.begin(cfg.ssid,cfg.password);last_wifi=millis();}
          vTaskDelay(pdMS_TO_TICKS(200));continue;}
-      if(time(nullptr)<1704067200){retry_ms=900;if(online||transport_epoch){transport_epoch=0;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(false);push(r);xQueueReset(events);}vTaskDelay(pdMS_TO_TICKS(500));continue;}
+      if(time(nullptr)<1704067200){retry_ms=900;manual_retry.store(false);if(online||transport_epoch){transport_epoch=0;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(false);push(r);xQueueReset(events);}vTaskDelay(pdMS_TO_TICKS(500));continue;}
       if(online)cancel_plans(epoch,body.get());
       Event e{};while(live.load()&&xQueueReceive(events,&e,0)==pdPASS){
          if(online)cancel_plans(epoch,body.get());
@@ -283,13 +284,16 @@ void worker(void*){
       if(!online){
          const uint32_t started=millis();
          while(live.load()&&WiFi.status()==WL_CONNECTED){
-            uint32_t elapsed=uint32_t(millis()-started);if(elapsed>=retry_ms)break;
-            wait_gateway(retry_ms-elapsed);
+            uint32_t elapsed=uint32_t(millis()-started);if(elapsed>=retry_ms||(elapsed>=900&&manual_retry.exchange(false)))break;
+            // A manual request arriving before the minimum retry interval must
+            // wake at that minimum, not sleep the remaining exponential backoff.
+            uint32_t wait_ms=retry_ms-elapsed;if(manual_retry.load()&&elapsed<900)wait_ms=std::min<uint32_t>(wait_ms,900-elapsed);
+            wait_gateway(wait_ms);
          }
          retry_ms=retry_ms<2000?retry_ms*2:4000;
          continue;
       }
-      retry_ms=900;
+      retry_ms=900;manual_retry.store(false);
       bool active=snap.has_proposal||chat_active_turn.load()!=0;
       if(online)for(unsigned i=0;i<snap.count;++i)active|=snap.tasks[i].can_stop;
       // Short burst bridges the gap between a completed step and the next
@@ -304,10 +308,10 @@ void worker(void*){
          if(r&&watch_seq<UINT32_MAX){
             r->generation=current;r->epoch=epoch;r->seq=++watch_seq;
             r->value.model.music_position_ms=-1;r->value.model.music_volume=255;
-            size_t got=0;int code=0;
+            size_t got=0;int code=0;uint32_t started=millis();
             if(http("/v1/watch/snapshot",nullptr,service_body,got,code,epoch,rio_wire::MAX_BODY,false,nullptr,1500)){
                  auto p=make_parser(service_body,got);
-                 if(!p||!p->watch(r->value,*map)){memset(&r->value,0,sizeof(r->value));r->value.model.music_position_ms=-1;r->value.model.music_volume=255;}
+                 if(!p||!p->watch(r->value,*map)){memset(&r->value,0,sizeof(r->value));r->value.model.music_position_ms=-1;r->value.model.music_volume=255;}else{r->value.model.agent.gateway_latency_ms=uint32_t(millis()-started);r->value.model.agent.latency_valid=true;}
             }
             if(live.load()&&current==generation.load())publish(watches,r);else heap_caps_free(r);
          }else if(r)heap_caps_free(r);
@@ -421,6 +425,7 @@ bool rio_esp_gateway_start(const RioEspGatewayConfig& input){
 }
 void rio_esp_gateway_poll(){
  if(!running)return;
+ if(rio_app_take_reconnect_request()){manual_retry.store(true);wake_gateway();}
  const uint32_t current=generation.load();
  if(current!=seen_generation){unlink_ui(current==transport_generation.load());seen_generation=current;}
  Result r{};

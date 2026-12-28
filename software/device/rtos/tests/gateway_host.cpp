@@ -26,7 +26,7 @@ unsigned ui_replies=0,ui_actions=0,transport_detaches=0,transport_rebinds=0,offl
 std::string latest_reply;
 std::atomic<uint32_t> remote_epoch{77},snapshots{0},watch_polls{0};
 std::atomic<unsigned> cancel_calls{0};
-std::atomic<bool> gateway_up{true};
+std::atomic<bool> gateway_up{true},manual_request{false};
 std::mutex failed_lock;std::vector<uint32_t> failed_snapshots;
 std::mutex request_lock;std::condition_variable request_cv;
 struct Request {std::string id,conversation;uint32_t remote;};
@@ -85,6 +85,7 @@ FixtureReply fixture_request(const std::string& url,const std::string& method,co
 }
 extern "C" {
 const RioModel* rio_app_model(){ui();return &model;}
+bool rio_app_take_reconnect_request(){ui();return manual_request.exchange(false);}
 bool rio_app_set_service_session(RioServiceHook h,void* c,bool connected,uint32_t epoch){
  ui();ui_hook=h;ui_context=c;model.online=connected;ui_epoch=connected?epoch:0;model.chat_busy=false;model.chat_turn=0;ui_turn=0;return true;
 }
@@ -172,9 +173,9 @@ int main(){
    assert(failed_snapshots[2]-failed_snapshots[1]>=1750);
    std::printf("PASS failed snapshots back off %u ms then %u ms; current session cleared\n",failed_snapshots[1]-failed_snapshots[0],failed_snapshots[2]-failed_snapshots[1]);
  }
- gateway_up=true;until([&]{return model.online&&ui_epoch>before_failure;},5000);
+ gateway_up=true;manual_request=true;until([&]{return model.online&&ui_epoch>before_failure;},2200);assert(!manual_request.load());
  const auto after_recovery=snapshots.load();until([&]{return snapshots>after_recovery;},1500);
- std::puts("PASS authenticated reconnect restores the healthy poll cadence");
+ std::puts("PASS explicit reconnect wakes backoff and restores authenticated healthy poll cadence");
  rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
  {
   rio_wire::Snap parsed{};

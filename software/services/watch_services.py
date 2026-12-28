@@ -159,7 +159,7 @@ class OpenMeteo:
 
     def _forecast_selected(self,latitude,longitude,label,serial):
         # Coordinates must be explicitly selected by the caller; no automatic city choice.
-        raw=self._request(self.FORECAST, {'latitude':latitude,'longitude':longitude,'current':'temperature_2m,weather_code,relative_humidity_2m,wind_speed_10m','hourly':'temperature_2m,weather_code','forecast_hours':12,'temperature_unit':'celsius','wind_speed_unit':'kmh','timezone':'auto','timeformat':'unixtime'})
+        raw=self._request(self.FORECAST, {'latitude':latitude,'longitude':longitude,'current':'temperature_2m,weather_code,relative_humidity_2m,wind_speed_10m','hourly':'temperature_2m,weather_code','forecast_hours':12,'daily':'sunrise,sunset','forecast_days':1,'temperature_unit':'celsius','wind_speed_unit':'kmh','timezone':'auto','timeformat':'unixtime'})
         try:
             c=raw['current']; h=raw['hourly']; units=raw['current_units']
             if units.get('temperature_2m')!='°C' or units.get('wind_speed_10m')!='km/h' or units.get('relative_humidity_2m')!='%': raise ValueError('units')
@@ -172,6 +172,15 @@ class OpenMeteo:
                 hourly.append({'time':integer(t,0,4102444800),'temperature_c':number(temp,-100,100),'weather_code':integer(code,0,99)})
             if not hourly: raise ValueError('hourly')
             value={'status':'available','source':'Open-Meteo','attribution':'Open-Meteo weather model data (CC BY 4.0)','location':label or 'Selected coordinates','timezone':string(raw['timezone'],80),'fetched_at':int(self.clock()),'current':current,'hourly':hourly[:12]}
+            # Optional daylight and local-time metadata: never invent times when omitted by the provider.
+            offset=raw.get('utc_offset_seconds')
+            if type(offset) is int and -50400<=offset<=50400 and offset%60==0:value['utc_offset_minutes']=offset//60
+            daily=raw.get('daily')
+            if isinstance(daily,dict):
+                rise=daily.get('sunrise',[]); setting=daily.get('sunset',[])
+                if isinstance(rise,list) and isinstance(setting,list) and rise and setting and type(rise[0]) is int and type(setting[0]) is int and 1577836800<=rise[0]<setting[0]<=4102444800:
+                    value['sunrise_at']=rise[0];value['sunset_at']=setting[0]
+
         except (KeyError,ValueError,TypeError,ServiceError,AttributeError): fail('weather_provider_invalid',502)
         with self.lock:
             if serial==self.request_serial:self.last=value

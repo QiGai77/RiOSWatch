@@ -1,3 +1,4 @@
+#include "rio_svg_bridge.h"
 #include "rio_host.h"
 #include <algorithm>
 #include <array>
@@ -164,6 +165,7 @@ uint32_t tick_ms(){return elapsed;}
 #include <cstdlib>
 #endif
 #include "../native/rio_host_time.h"
+#include "../native/rio_svg_host_assets.h"
 #include "../native/rio_fitness_store.h"
 
 namespace {
@@ -191,7 +193,7 @@ void advance_app(uint32_t ms){advance(ms,gateway_tick);}
 void assert_true(bool test,const std::string& message){if(!test)throw std::runtime_error("assertion failed: "+message);}
 void state_log() {
   const auto*m=rio_app_model();
-  std::cout<<"STATE "<<(m->page==RIO_MINI_APPS?"MINI_APPS":m->page==RIO_DOCUMENTS?"DOCUMENTS":m->page==RIO_TYPE?"TYPE":pages[m->page])<<" "<<states[m->state]<<" app="<<(m->app==RIO_APP_MINI_APPS?"MINI_APPS":m->app==RIO_APP_PHONE?"PHONE":m->app==RIO_APP_FILES?"FILES":(unsigned(m->app)<sizeof(apps)/sizeof(*apps)?apps[m->app]:"OTHER"))<<" task="<<m->selected_task
+  std::cout<<"STATE "<<(m->page==RIO_MINI_APPS?"MINI_APPS":m->page==RIO_DOCUMENTS?"DOCUMENTS":m->page==RIO_TYPE?"TYPE":m->page==RIO_ISLAND_SETTINGS?"ISLAND_SETTINGS":m->page==RIO_AGENT_SETTINGS?"AGENT_SETTINGS":m->page==RIO_ONBOARDING?"ONBOARDING":pages[m->page])<<" "<<states[m->state]<<" app="<<(m->app==RIO_APP_MINI_APPS?"MINI_APPS":m->app==RIO_APP_PHONE?"PHONE":m->app==RIO_APP_FILES?"FILES":(unsigned(m->app)<sizeof(apps)/sizeof(*apps)?apps[m->app]:"OTHER"))<<" task="<<m->selected_task
            <<" tasks="<<int(m->task_count)<<" volume="<<int(m->volume)<<" demo="<<m->demo<<" online="<<m->online
            <<" chat_count="<<int(m->chat_count)<<" chat_busy="<<m->chat_busy<<" chat_last_role="<<int(m->chat_count?m->chat[m->chat_count-1].role:-1)<<" chat_last="<<std::quoted(m->chat_count?m->chat[m->chat_count-1].text:"")
            <<" timer="<<m->timer_seconds<<" stopwatch="<<m->stopwatch_seconds<<" speech="<<m->speech_active
@@ -214,7 +216,7 @@ int run_line(const std::string& line,bool demo){
   else if(op=="minus"){rio_app_input_minus();advance_app(120);}
   else if(op=="talk"){std::string mode=arg<std::string>(in);if(mode!="down"&&mode!="up")throw std::runtime_error("talk down|up");rio_app_input_talk(mode=="down");advance_app(120);}
   else if(op=="dispatch"){
-    std::string name=arg<std::string>(in);int a=index_of(actions,name);uint32_t value=0;
+    std::string name=arg<std::string>(in);int a=name=="AGENT_SETTINGS"?int(RIO_ACT_AGENT_SETTINGS):name=="ONBOARDING"?int(RIO_ACT_OPEN_ONBOARDING):name=="ISLAND_CONTROL"?int(RIO_ACT_ISLAND_CONTROL):name=="ONBOARDING_PREF"?int(RIO_ACT_ONBOARDING_PREF):name=="ONBOARDING_DONE"?int(RIO_ACT_ONBOARDING_DONE):index_of(actions,name);uint32_t value=0;
     if(in>>std::ws&&!in.eof()){value=arg<uint32_t>(in);}
     rio_app_dispatch(RioAction(a),value,nullptr);advance_app(120);
   }
@@ -279,7 +281,7 @@ int run_line(const std::string& line,bool demo){
   else if(op=="assert-mini-apps"){assert_true(rio_miniapps_count()==arg<unsigned>(in),"installed mini apps");}
   else if(op=="assert-mini-counter"){auto id=arg<std::string>(in);uint32_t got=0;auto want=arg<uint32_t>(in);assert_true(rio_miniapps_counter(id.c_str(),&got)&&got==want,"mini counter state");}
   else if(op=="assert-doc"){auto mode=arg<std::string>(in);auto page=arg<unsigned>(in);auto d=rio_documents_status();assert_true(d.active&&!d.waiting&&(mode=="document"?d.document&&d.ready:!d.document)&&d.page==page,"document view ready");}
-  else if(op=="assert-page"){auto v=arg<std::string>(in);assert_true(rio_app_model()->page==(v=="MINI_APPS"?int(RIO_MINI_APPS):v=="DOCUMENTS"?int(RIO_DOCUMENTS):v=="TYPE"?int(RIO_TYPE):index_of(pages,v)),v);}
+  else if(op=="assert-page"){auto v=arg<std::string>(in);assert_true(rio_app_model()->page==(v=="MINI_APPS"?int(RIO_MINI_APPS):v=="DOCUMENTS"?int(RIO_DOCUMENTS):v=="TYPE"?int(RIO_TYPE):v=="ISLAND_SETTINGS"?int(RIO_ISLAND_SETTINGS):v=="AGENT_SETTINGS"?int(RIO_AGENT_SETTINGS):v=="ONBOARDING"?int(RIO_ONBOARDING):index_of(pages,v)),v);}
   else if(op=="assert-state"){auto v=arg<std::string>(in);assert_true(rio_app_model()->state==index_of(states,v),v);}
   else if(op=="assert-app"){auto v=arg<std::string>(in);assert_true(rio_app_model()->app==(v=="MINI_APPS"?int(RIO_APP_MINI_APPS):v=="PHONE"?int(RIO_APP_PHONE):v=="FILES"?int(RIO_APP_FILES):index_of(apps,v)),v);}
   else if(op=="assert-task"){auto id=arg<uint32_t>(in);assert_true(rio_app_model()->selected_task==id,"task "+std::to_string(id));}
@@ -290,9 +292,12 @@ int run_line(const std::string& line,bool demo){
     assert_true(ok,state+" task "+std::to_string(id));
   }
   else if(op=="assert-tasks"){int n=arg<int>(in);assert_true(rio_app_model()->task_count==n,"task count");}
+  else if(op=="assert-profile"){auto s=rio_app_get_daily_settings();auto l=arg<unsigned>(in),n=arg<unsigned>(in),p=arg<unsigned>(in),t=arg<unsigned>(in),v=arg<unsigned>(in);assert_true(s.profile_configured&&s.language==l&&s.name_choice==n&&s.persona==p&&s.tone==t&&s.voice==v,"persistent profile");}
+  else if(op=="assert-stopwatch-laps"){assert_true(rio_app_model()->stopwatch_lap_count==arg<unsigned>(in),"recorded laps");}
   else if(op=="assert-appearance"){int n=arg<int>(in);assert_true(rio_app_get_daily_settings().appearance==n,"appearance");}
   else if(op=="assert-volume"){int n=arg<int>(in);assert_true(rio_app_model()->volume==n,"volume");}
   else if(op=="assert-speech"){int n=arg<int>(in);assert_true(rio_app_model()->speech_active==(n!=0),"speech");}
+  else if(op=="assert-calc"){auto v=strarg(in);assert_true(v==rio_app_model()->calc.display,"calculator display");}
   else if(op=="assert-timer"){int n=arg<int>(in);assert_true(rio_app_model()->timer_seconds==n,"timer");}
   else if(op=="assert-clock"){auto v=strarg(in);assert_true(v==rio_app_model()->time,"clock "+v);}
   else if(op=="assert-date"){auto v=strarg(in);assert_true(v==rio_app_model()->date,"date "+v);}
@@ -313,7 +318,8 @@ void run_stream(std::istream& in,bool demo,rio_host_time::FitnessStore& fitness)
 }
 }
 int main(int argc,char**argv){
-  bool demo=false,interactive=false,initialized=false;std::string output,script;
+  bool demo=false,interactive=false,initialized=false,legacy_ui=false;std::string output,script,svg_asset_path;
+  rio_host_assets::Pack svg_pack;
   uint32_t wait_ms=250;std::string settings_path,gateway_endpoint,fitness_path,app_pubkey,app_store,app_import;
   try{
     for(int i=1;i<argc;++i){
@@ -324,6 +330,8 @@ int main(int argc,char**argv){
       else if(a=="--gateway")gateway_endpoint=next();
 #endif
       else if(a=="--output")output=next();
+      else if(a=="--svg-assets")svg_asset_path=next();
+      else if(a=="--legacy-ui")legacy_ui=true;
       else if(a=="--settings")settings_path=next();
       else if(a=="--fitness-file")fitness_path=next();
 #ifdef RIO_ENABLE_MINI_APPS
@@ -331,7 +339,7 @@ int main(int argc,char**argv){
 #endif
       else if(a=="--script")script=next();
       else if(a=="--wait"){auto v=std::stoul(next());if(v>300000)throw std::runtime_error("wait out of range");wait_ms=uint32_t(v);}
-      else if(a=="--help"){std::cout<<"rios_watch [--demo] [--output path.png|.ppm] [--script commands.txt] [--interactive] [--wait ms] [--settings path] [--fitness-file owner-path]\n";
+      else if(a=="--help"){std::cout<<"rios_watch [--demo] [--output path.png|.ppm] [--script commands.txt] [--interactive] [--wait ms] [--settings path] [--fitness-file owner-path] [--svg-assets asset-pack]\n";
 #ifdef RIO_ENABLE_GATEWAY
       std::cout<<"Optional --gateway http://127.0.0.1:8765 (token in RIO_GATEWAY_TOKEN)\n";
 #endif
@@ -339,6 +347,7 @@ int main(int argc,char**argv){
       else throw std::runtime_error("unknown option "+a);
     }
     if(!init())throw std::runtime_error("LVGL init failed");initialized=true;
+    svg_pack.open(svg_asset_path,legacy_ui);
     rio_app_init(demo);
 #ifdef RIO_ENABLE_MINI_APPS
     std::unique_ptr<RioMiniHost> mini;
@@ -374,4 +383,3 @@ int main(int argc,char**argv){
   }catch(const std::exception&e){std::cerr<<"ERROR: "<<e.what()<<'\n';if(initialized)shutdown();return 1;}
 }
 #endif
-

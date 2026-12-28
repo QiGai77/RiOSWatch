@@ -48,8 +48,8 @@ with tempfile.TemporaryDirectory(prefix="rios-doc-native-") as t:
         code,extract,_=req(summary_path);assert code==200 and extract["sha256"]==m["sha256"] and extract["handoff_recommended"] and extract["snippet"]
         assert req(summary_path,auth="bad")[0]==401
         run(["assert-online 1","dispatch APPS","dispatch DETAIL 19",*sync(),"assert-page DOCUMENTS","assert-doc directory 0","snapshot native-files.png",
-             "tap 232 135",*sync(2),"assert-doc directory 0","snapshot native-nested.png","tap 232 429",*sync(2),"assert-doc directory 0",
-             "tap 232 196",*sync(4),"assert-doc document 0","snapshot native-pdf-page1.png",
+             "tap 233 236",*sync(2),"assert-doc directory 0","snapshot native-nested.png","tap 232 429",*sync(2),"assert-doc directory 0",
+             "turn 1","tap 233 236",*sync(4),"assert-doc document 0","snapshot native-pdf-page1.png",
              "tap 278 382",*sync(3),"assert-doc-summary 1","snapshot native-pdf-summary.png","tap 233 420","assert-doc-summary 0","assert-doc document 0",
              "turn 1",*sync(2),"assert-doc document 1","snapshot native-pdf-page2.png",
              "tap 175 382",*sync(2),"assert-doc document 1","snapshot native-pdf-zoom.png",
@@ -67,9 +67,10 @@ with tempfile.TemporaryDirectory(prefix="rios-doc-native-") as t:
         # Long title is single-line: native framebuffer has a clear black gap
         # between ellipsized filename and page/zoom metadata.
         with Image.open(out/"native-pdf-page1.png").convert("RGB") as frame:
-            gap=frame.crop((104,69,362,74))
-            assert gap.getbbox() is None,"long filename overlaps metadata"
-            assert frame.crop((104,98,362,101)).getbbox() is None,"page metadata overlaps preview"
+            assert frame.crop((104,47,362,75)).getbbox() is not None,"filename disappeared"
+            assert frame.crop((104,77,362,82)).getbbox() is None,"long filename overlaps metadata"
+            assert frame.crop((104,82,362,97)).getbbox() is not None,"page/zoom metadata disappeared"
+            assert frame.crop((104,98,362,102)).getbbox() is None,"page metadata overlaps preview"
 
         # Resource browsing explicitly disabled; task attachment preview remains available.
         with routes.lock:routes.explorer=None

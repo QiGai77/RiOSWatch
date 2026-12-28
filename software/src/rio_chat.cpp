@@ -1,15 +1,17 @@
 #include "rio_app.h"
-LV_FONT_DECLARE(rio_roboto_14)
-LV_FONT_DECLARE(rio_roboto_16)
-LV_FONT_DECLARE(rio_roboto_18)
-LV_FONT_DECLARE(rio_roboto_20)
+LV_FONT_DECLARE(rio_google_sans_14)
+LV_FONT_DECLARE(rio_google_sans_16)
+LV_FONT_DECLARE(rio_google_sans_18)
+LV_FONT_DECLARE(rio_google_sans_20)
 #include "rio_theme.h"
+#include "rio_glass.h"
 #include "rio_chat_text.h"
 #include "rio_pinyin_dict.h"
 #include "rio_font_cjk.h"
 #include <cstdio>
 #include <cstring>
 #include <new>
+#include <algorithm>
 
 namespace {
 lv_font_t font14,font16,font18,font20;
@@ -17,17 +19,17 @@ bool fonts_ready=false;
 void init_fonts(){
  if(fonts_ready)return;fonts_ready=true;
  static lv_font_t symbols14=lv_font_montserrat_14;symbols14.fallback=&rio_font_cjk;
- font14=rio_roboto_14;font14.fallback=&symbols14;
+ font14=rio_google_sans_14;font14.fallback=&symbols14;
  static lv_font_t symbols16=lv_font_montserrat_16;symbols16.fallback=&rio_font_cjk;
- font16=rio_roboto_16;font16.fallback=&symbols16;
+ font16=rio_google_sans_16;font16.fallback=&symbols16;
  static lv_font_t symbols18=lv_font_montserrat_18;symbols18.fallback=&rio_font_cjk;
- font18=rio_roboto_18;font18.fallback=&symbols18;
+ font18=rio_google_sans_18;font18.fallback=&symbols18;
  static lv_font_t symbols20=lv_font_montserrat_20;symbols20.fallback=&rio_font_cjk;
- font20=rio_roboto_20;font20.fallback=&symbols20;
+ font20=rio_google_sans_20;font20.fallback=&symbols20;
 }
 lv_color_t col(uint32_t c){return rio_theme::color(c);}
 struct ChatView {
- lv_obj_t *root{},*scroll{},*bar{},*input{},*plus{},*mic{},*send{},*send_label{},*status{},*avatar_status{},*keyboard{},*prompts{},*busy_dot{};
+ lv_obj_t *root{},*scroll{},*bar{},*input{},*plus{},*mic{},*send{},*send_label{},*status{},*avatar_status{},*keyboard{},*prompts{},*busy_dot{},*clock{};
  RioCallbacks cb{};bool brief_enabled=false,keyboard_open=false,prompts_open=false,chat_pressed=false,updating_input=false;
  uint32_t signature=0,session_revision=0;
  lv_obj_t *ime_row{},*lang{},*lang_label{},*pinyin_label{},*prev{},*next{},*candidate[4]{},*candidate_label[4]{};
@@ -106,10 +108,10 @@ void keyboard_set(ChatView* h,bool open){
  if(open){
   show(h->prompts,false);h->prompts_open=false;
   lv_obj_set_pos(h->bar,66,208);lv_obj_set_size(h->bar,334,54);
-  lv_obj_set_pos(h->scroll,42,108);lv_obj_set_size(h->scroll,382,94);
+  lv_obj_set_pos(h->scroll,62,110);lv_obj_set_size(h->scroll,342,92);
  }else{
-  lv_obj_set_pos(h->bar,66,364);lv_obj_set_size(h->bar,334,58);
-  lv_obj_set_pos(h->scroll,42,108);lv_obj_set_size(h->scroll,382,246);
+  lv_obj_set_pos(h->bar,66,349);lv_obj_set_size(h->bar,334,58);
+  lv_obj_set_pos(h->scroll,62,110);lv_obj_set_size(h->scroll,342,230);
  }
  lv_obj_scroll_to_y(h->scroll,100000,LV_ANIM_OFF);
 }
@@ -178,21 +180,23 @@ void approval_event(lv_event_t* e){send(static_cast<ChatView*>(lv_event_get_user
 #include "rio_chat_panel.h"
 void cleanup(lv_event_t* e){delete static_cast<ChatView*>(lv_event_get_user_data(e));}
 void add_bubble(ChatView* h,RioChatRole role,const char* body){
- const int pad=14,w=320;
- // Measure wrapped height with the real label before sizing the pill.
- auto* probe=lv_label_create(h->scroll);lv_obj_set_width(probe,w-2*pad);lv_label_set_long_mode(probe,LV_LABEL_LONG_WRAP);
- lv_obj_set_style_text_font(probe,&font16,0);lv_label_set_text(probe,body?body:"");lv_obj_update_layout(probe);
- int th=lv_obj_get_height(probe);int bh=th+2*pad+18;if(bh<64)bh=64;
+ const int pad=14;
+ const bool user=role==RIO_CHAT_USER;
+ const bool notice=role==RIO_CHAT_NOTICE;
+ const char* message=body?body:"";
+ auto* probe=lv_label_create(h->scroll);
+ lv_obj_set_style_text_font(probe,&font16,0);lv_label_set_text(probe,message);
+ lv_obj_update_layout(probe);
+ int w=std::clamp<int>(int(lv_obj_get_width(probe))+2*pad,68,288);
+ lv_obj_set_width(probe,w-2*pad);lv_label_set_long_mode(probe,LV_LABEL_LONG_WRAP);
+ lv_obj_update_layout(probe);int th=lv_obj_get_height(probe),bh=std::max(th+22,38);
  lv_obj_delete(probe);
- uint32_t bg=role==RIO_CHAT_USER?0xA8C7FA:role==RIO_CHAT_NOTICE?0x2B2520:0x2C2D32;
- uint32_t fg=role==RIO_CHAT_USER?0x0B2036:role==RIO_CHAT_NOTICE?0xF0C987:0xF1F2F6;
- int x=role==RIO_CHAT_USER?62:0;
- // The column's flex flow overrides a child's x position. An explicit
- // full-width holder preserves opposite alignment and role labels.
- auto* holder=box(h->scroll,0,0,382,bh,0,0);
- auto* row=box(holder,x,0,w,bh,bg,22);lv_obj_set_style_pad_all(row,0,0);
- text(row,role==RIO_CHAT_USER?"You":role==RIO_CHAT_NOTICE?"Status":"RIO",pad,8,w-2*pad,&font14,fg);
- auto* l=text(row,body?body:"",pad,pad+18,w-2*pad,&font16,fg);lv_obj_set_height(l,bh-2*pad-18);lv_obj_set_width(l,w-2*pad);
+ uint32_t bg=user?0xA8C7FA:notice?0x2B2520:0x202126;
+ uint32_t fg=user?0x102541:notice?0xFFD5A0:0xE7E8EF;
+ auto* holder=box(h->scroll,0,0,342,bh,0,0);
+ auto* row=box(holder,user?342-w:0,0,w,bh,bg,22);
+ lv_obj_set_style_pad_all(row,0,0);
+ auto* l=text(row,message,pad,11,w-2*pad,&font16,fg);lv_obj_set_height(l,th);
 }
 const RioTask* chosen_task(const RioModel* m){
  if(!m->task_count)return nullptr;
@@ -217,7 +221,7 @@ void inbox_event(lv_event_t* e){
  send(static_cast<ChatView*>(lv_event_get_user_data(e)),RIO_ACT_DETAIL,RIO_APP_NOTIFICATIONS);
 }
 void shortcuts(ChatView* h,const RioModel* m){
- auto* row=box(h->scroll,0,0,380,110,0,0);
+ auto* row=box(h->scroll,0,0,342,110,0,0);
  auto button=[&](int x,int y,int w,const char* title,uint32_t bg,uint32_t fg,lv_event_cb_t cb){
   auto* b=box(row,x,y,w,50,bg,25);
   lv_obj_add_flag(b,LV_OBJ_FLAG_CLICKABLE);
@@ -225,35 +229,35 @@ void shortcuts(ChatView* h,const RioModel* m){
   text(b,title,0,14,w,&font18,fg,LV_TEXT_ALIGN_CENTER);
  };
  if(m->online&&!m->demo)
-  button(26,0,328,LV_SYMBOL_LIST "   Catch me up",0xB1CCFF,0x102745,brief_event);
+  button(10,0,322,LV_SYMBOL_LIST "   Catch me up",0xB1CCFF,0x102745,brief_event);
  else
-  button(26,0,328,LV_SYMBOL_LIST "   My tasks",0xB1CCFF,0x102745,tasks_event);
- button(26,59,159,LV_SYMBOL_ENVELOPE "  Inbox",0x1D2F2B,0xA8E9C8,inbox_event);
- button(195,59,159,LV_SYMBOL_IMAGE "  Weather",0x29253B,0xD8C9FF,weather_event);
+  button(10,0,322,LV_SYMBOL_LIST "   My tasks",0xB1CCFF,0x102745,tasks_event);
+ button(10,59,156,LV_SYMBOL_ENVELOPE "  Inbox",0x1D2F2B,0xA8E9C8,inbox_event);
+ button(176,59,156,LV_SYMBOL_IMAGE "  Weather",0x29253B,0xD8C9FF,weather_event);
 }
 void add_card(ChatView* h,const RioModel* m){
  if(m->approval_valid){
-  auto* card=box(h->scroll,18,0,366,124,0x2A2825,24);lv_obj_add_flag(card,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(card,approval_event,LV_EVENT_CLICKED,h);
-  text(card,"Approval required",18,13,326,&font16,0xF1CF97);
-  auto* title=text(card,m->approval.action[0]?m->approval.action:"Review action",18,38,326,&font18,0xFFFFFF);lv_label_set_long_mode(title,LV_LABEL_LONG_DOT);
-  auto* sub=text(card,m->approval.scope,18,65,326,&font14,0xC6C6C6);lv_label_set_long_mode(sub,LV_LABEL_LONG_DOT);
+  auto* card=box(h->scroll,0,0,342,124,0x2A2825,24);lv_obj_add_flag(card,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(card,approval_event,LV_EVENT_CLICKED,h);
+  text(card,"Approval required",18,13,304,&font16,0xF1CF97);
+  auto* title=text(card,m->approval.action[0]?m->approval.action:"Review action",18,38,304,&font18,0xFFFFFF);lv_label_set_long_mode(title,LV_LABEL_LONG_DOT);
+  auto* sub=text(card,m->approval.scope,18,65,304,&font14,0xC6C6C6);lv_label_set_long_mode(sub,LV_LABEL_LONG_DOT);
  text(card,LV_SYMBOL_FILE "  Review on watch",18,94,260,&font14,0xA8C7FA);
-  text(card,LV_SYMBOL_RIGHT,318,92,26,&font18,0xA8C7FA,LV_TEXT_ALIGN_RIGHT);
+  text(card,LV_SYMBOL_RIGHT,298,92,26,&font18,0xA8C7FA,LV_TEXT_ALIGN_RIGHT);
   return;
  }
  if(const auto* chosen=chosen_task(m)){
-  auto* card=box(h->scroll,18,0,366,120,0x252830,24);lv_obj_add_flag(card,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(card,tasks_event,LV_EVENT_CLICKED,h);
+  auto* card=box(h->scroll,0,0,342,120,0x252830,24);lv_obj_add_flag(card,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(card,tasks_event,LV_EVENT_CLICKED,h);
   text(card,task_status(chosen->state),18,11,190,&font14,0xA8C7FA);
   if(chosen->progress>=0&&chosen->progress<=100&&chosen->state==RIO_TASK_RUNNING){
-   auto* track=box(card,185,17,102,6,0x444958,3);
+   auto* track=box(card,166,17,102,6,0x444958,3);
    if(chosen->progress)box(track,0,0,102*chosen->progress/100,6,0x94E2BC,3);
    char pct[8];std::snprintf(pct,sizeof pct,"%d%%",chosen->progress);
-   text(card,pct,292,10,50,&font14,0x94E2BC,LV_TEXT_ALIGN_RIGHT);
+   text(card,pct,278,10,46,&font14,0x94E2BC,LV_TEXT_ALIGN_RIGHT);
   }
-  auto* title=text(card,chosen->title,18,31,326,&font18,0xFFFFFF);lv_label_set_long_mode(title,LV_LABEL_LONG_DOT);
-  auto* sub=text(card,chosen->subtitle,18,56,326,&font14,0xB8BBC4);lv_label_set_long_mode(sub,LV_LABEL_LONG_DOT);
+  auto* title=text(card,chosen->title,18,31,304,&font18,0xFFFFFF);lv_label_set_long_mode(title,LV_LABEL_LONG_DOT);
+  auto* sub=text(card,chosen->subtitle,18,56,304,&font14,0xB8BBC4);lv_label_set_long_mode(sub,LV_LABEL_LONG_DOT);
   text(card,LV_SYMBOL_FILE "  Open in Tasks",18,86,260,&font14,0xA8C7FA);
-  text(card,LV_SYMBOL_RIGHT,318,84,26,&font18,0xA8C7FA,LV_TEXT_ALIGN_RIGHT);
+  text(card,LV_SYMBOL_RIGHT,298,84,26,&font18,0xA8C7FA,LV_TEXT_ALIGN_RIGHT);
  }
 }
 uint32_t signature(const RioModel* m){
@@ -271,35 +275,36 @@ extern "C" lv_obj_t* rio_chat_create(lv_obj_t* parent,const RioModel* model,RioC
  init_fonts();auto* h=new(std::nothrow) ChatView;if(!h)return nullptr;h->cb=callbacks;
  h->root=box(parent,0,0,RIO_W,RIO_H,0x000000,0);lv_obj_set_user_data(h->root,h);lv_obj_add_event_cb(h->root,cleanup,LV_EVENT_DELETE,h);
 
- auto* back=box(h->root,82,55,42,42,0x222328,21);lv_obj_add_flag(back,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(back,back_event,LV_EVENT_CLICKED,h);
- text(back,LV_SYMBOL_LEFT,0,11,42,&font16,0xE8E7ED,LV_TEXT_ALIGN_CENTER);
-
- auto* avatar_box=box(h->root,130,37,52,52,0,0);lv_obj_t* av=lv_image_create(avatar_box);lv_image_set_src(av,rio_seed_image_src());lv_image_set_pivot(av,0,0);lv_image_set_scale(av,56);lv_obj_set_pos(av,2,2);lv_obj_remove_flag(av,LV_OBJ_FLAG_CLICKABLE);
- box(avatar_box,21,23,5,7,0x171622,3);box(avatar_box,33,22,5,7,0x171622,3);
- text(h->root,"RIO",190,40,105,&font20,0xF5F5F7);
- h->status=text(h->root,"Gateway",190,67,113,&font18,0xA8C7FA);lv_label_set_long_mode(h->status,LV_LABEL_LONG_DOT);
- text(h->root,LV_SYMBOL_DOWN,303,72,24,&font14,0xA8C7FA);
- h->avatar_status=box(h->root,239,47,11,11,0x9FE6B8,6);
- auto* model_button=box(h->root,183,38,143,60,0,0);
- lv_obj_set_style_bg_opa(model_button,LV_OPA_TRANSP,0);lv_obj_add_flag(model_button,LV_OBJ_FLAG_CLICKABLE);
- lv_obj_add_event_cb(model_button,profile_event,LV_EVENT_CLICKED,h);
- auto* more=box(h->root,331,54,52,46,0,0);
- lv_obj_set_style_bg_opa(more,LV_OPA_TRANSP,0);lv_obj_add_flag(more,LV_OBJ_FLAG_CLICKABLE);
- for(int i=0;i<3;i++)box(h->root,342+i*10,74,6,6,0xB9BBC6,3);
+ h->clock=text(h->root,model?model->time:"--:--",160,20,146,&font20,0xE7E7EE,LV_TEXT_ALIGN_CENTER);
+ auto* header=box(h->root,116,52,260,50,0x17181D,25);
+ rio_glass::install(header,true);rio_glass::panel(header,0x17181D,0x33343A,true);
+ auto* back=box(h->root,74,58,36,36,0x17181D,18);lv_obj_add_flag(back,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(back,back_event,LV_EVENT_CLICKED,h);
+ text(back,LV_SYMBOL_LEFT,0,9,36,&font14,0xE8E7ED,LV_TEXT_ALIGN_CENTER);
+ auto* avatar_box=box(header,6,5,42,42,0,0);lv_obj_t* av=lv_image_create(avatar_box);lv_image_set_src(av,rio_seed_image_src());lv_image_set_pivot(av,0,0);lv_image_set_scale(av,45);lv_obj_set_pos(av,2,2);lv_obj_remove_flag(av,LV_OBJ_FLAG_CLICKABLE);
+ box(avatar_box,17,19,4,6,0x171622,2);box(avatar_box,27,19,4,6,0x171622,2);
+ text(header,"RIO",50,5,105,&font16,0xF5F5F7);
+ h->status=text(header,"Gateway",50,24,146,&font14,0xA8C7FA);lv_label_set_long_mode(h->status,LV_LABEL_LONG_DOT);
+ text(header,LV_SYMBOL_RIGHT,197,16,20,&font14,0x9CA4B6);
+ h->avatar_status=box(header,84,10,8,8,0x9FE6B8,4);
+ auto* model_button=box(header,48,0,168,50,0,0);
+ lv_obj_add_flag(model_button,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(model_button,profile_event,LV_EVENT_CLICKED,h);
+ auto* more=box(header,217,0,43,50,0,0);
+ lv_obj_add_flag(more,LV_OBJ_FLAG_CLICKABLE);
+ for(int i=0;i<3;i++)box(more,10+i*8,22,4,4,0xB9BBC6,2);
  lv_obj_add_event_cb(more,style_event,LV_EVENT_CLICKED,h);
- auto* refresh=box(h->root,128,36,54,58,0,0);lv_obj_set_style_bg_opa(refresh,LV_OPA_TRANSP,0);lv_obj_add_flag(refresh,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(refresh,brief_event,LV_EVENT_CLICKED,h);
- h->scroll=box(h->root,42,108,382,246,0,0);lv_obj_add_flag(h->scroll,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_style_bg_opa(h->scroll,LV_OPA_TRANSP,0);
+ auto* refresh=box(header,1,0,47,50,0,0);lv_obj_add_flag(refresh,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(refresh,brief_event,LV_EVENT_CLICKED,h);
+ h->scroll=box(h->root,62,110,342,230,0,0);lv_obj_add_flag(h->scroll,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_style_bg_opa(h->scroll,LV_OPA_TRANSP,0);
  lv_obj_set_flex_flow(h->scroll,LV_FLEX_FLOW_COLUMN);lv_obj_set_flex_align(h->scroll,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START);
- lv_obj_set_style_pad_row(h->scroll,10,0);lv_obj_set_style_pad_all(h->scroll,0,0);lv_obj_set_scrollbar_mode(h->scroll,LV_SCROLLBAR_MODE_OFF);
+ lv_obj_set_style_pad_row(h->scroll,9,0);lv_obj_set_style_pad_all(h->scroll,0,0);lv_obj_set_scrollbar_mode(h->scroll,LV_SCROLLBAR_MODE_OFF);
 
- h->prompts=box(h->root,48,316,370,40,0x202127,20);show(h->prompts,false);
+ h->prompts=box(h->root,48,302,370,40,0x202127,20);show(h->prompts,false);
  static const char* labels[3]={"Summarize","Plan a task","Write code"};
  static const char* values[3]={"Summarize the current task result","Help me plan this task step by step","Write clean, tested code for "};
  for(int i=0;i<3;++i){prompts[i]={h,values[i]};auto* b=box(h->prompts,6+i*120,4,114,32,0x34363F,16);lv_obj_add_flag(b,LV_OBJ_FLAG_CLICKABLE);lv_obj_set_user_data(b,prompts+i);
  auto* l=text(b,labels[i],2,7,110,&font14,0xE8E7ED,LV_TEXT_ALIGN_CENTER);lv_label_set_long_mode(l,LV_LABEL_LONG_DOT);lv_obj_add_event_cb(b,prompt_click,LV_EVENT_CLICKED,prompts+i);}
 
- h->bar=box(h->root,66,364,334,58,0x26272C,29);
- h->plus=box(h->bar,7,10,38,38,0x34353D,19);lv_obj_add_flag(h->plus,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(h->plus,plus_event,LV_EVENT_CLICKED,h);
+ h->bar=box(h->root,66,349,334,58,0x202126,29);
+ h->plus=box(h->bar,7,10,38,38,0,19);lv_obj_add_flag(h->plus,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(h->plus,plus_event,LV_EVENT_CLICKED,h);
  text(h->plus,LV_SYMBOL_PLUS,0,10,38,&font16,0xF1F2F6,LV_TEXT_ALIGN_CENTER);
 
  h->input=lv_textarea_create(h->bar);lv_obj_remove_style_all(h->input);lv_obj_set_pos(h->input,51,13);lv_obj_set_size(h->input,176,32);
@@ -346,6 +351,7 @@ extern "C" lv_obj_t* rio_chat_create(lv_obj_t* parent,const RioModel* model,RioC
 
 extern "C" void rio_chat_refresh(lv_obj_t* view,const RioModel* model){
  if(!view||!model)return;auto* h=static_cast<ChatView*>(lv_obj_get_user_data(view));if(!h)return;
+ lv_label_set_text(h->clock,model->time);
  h->brief_enabled=model->online&&!model->demo&&!model->chat_busy&&!model->approval_valid&&!model->chat_draft[0];
  if(h->session_revision!=model->chat_session_revision){h->saving=false;close_panel(h);}
  if(h->saving&&!model->chat_busy){
@@ -371,10 +377,10 @@ extern "C" void rio_chat_refresh(lv_obj_t* view,const RioModel* model){
   if(!model->chat_count){
    if(!model->approval_valid&&!model->chat_draft[0]){
     if(!model->task_count){
-     auto* intro=box(h->scroll,0,0,380,86,0,0);
-     text(intro,"What's next?",0,13,380,&font20,0xF5F5F7,LV_TEXT_ALIGN_CENTER);
+     auto* intro=box(h->scroll,0,0,342,86,0,0);
+     text(intro,"What's next?",0,13,342,&font20,0xF5F5F7,LV_TEXT_ALIGN_CENTER);
      text(intro,model->demo?"Demo mode · Local controls only":model->online?"Tasks, reminders and unread alerts":"Offline · Local controls only",
-          0,47,380,&font16,0xAEB7CA,LV_TEXT_ALIGN_CENTER);
+          0,47,342,&font16,0xAEB7CA,LV_TEXT_ALIGN_CENTER);
     }
     shortcuts(h,model);
    }

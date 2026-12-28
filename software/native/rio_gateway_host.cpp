@@ -2,8 +2,17 @@
 #include "rio_doc_wire.h"
 #include "rio_chat_text.h"
 #include "rio_model_label.h"
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <winhttp.h>
+#include <bcrypt.h>
+#else
 #include <curl/curl.h>
 #include <openssl/sha.h>
+#endif
 #include <cctype>
 #include <nlohmann/json.hpp>
 #include <atomic>
@@ -37,7 +46,15 @@ size_t header_receive(char* p,size_t a,size_t b,void* ctx){
     return n;
 }
 std::string sha256_hex(const std::string& s){
-    unsigned char hash[SHA256_DIGEST_LENGTH];SHA256(reinterpret_cast<const unsigned char*>(s.data()),s.size(),hash);
+    unsigned char hash[32]{};
+#ifdef _WIN32
+    BCRYPT_ALG_HANDLE alg=nullptr;
+    if(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0)return {};
+    NTSTATUS rc=BCryptHash(alg,nullptr,0,reinterpret_cast<PUCHAR>(const_cast<char*>(s.data())),ULONG(s.size()),hash,sizeof hash);
+    BCryptCloseAlgorithmProvider(alg,0);if(rc<0)return {};
+#else
+    SHA256(reinterpret_cast<const unsigned char*>(s.data()),s.size(),hash);
+#endif
     constexpr char h[]="0123456789abcdef";std::string out;out.reserve(64);
     for(auto c:hash){out+=h[c>>4];out+=h[c&15];}return out;
 }
@@ -128,7 +145,7 @@ struct RioGatewayHost::Impl {
     uint64_t received=0,consumed=0;uint32_t applied_epoch=0,applied_seq=0,local_epoch=0,retained_epoch=0;
     uint64_t requests=0;std::string nonce;uint32_t watch_seq=0,next_watch_id=0;
     std::map<std::string,uint32_t> notice_ids,track_ids;
-    json last_watch;bool watch_paused=false;uint32_t proposal_id=0;std::string proposal_digest;bool terminate=false,online=false;
+    json last_watch;bool watch_paused=false;uint32_t proposal_id=0;std::string proposal_digest;bool terminate=false,online=false,refresh_requested=false;
     struct Chat {uint32_t remote_epoch,local_epoch,turn;std::string text,rid;bool profile=false;};
     struct ChatReply {uint32_t local_epoch,turn;bool ok;std::string text;std::string label;};
     struct ChatIdentity {uint32_t remote_epoch,local_epoch,turn;std::string rid;};
@@ -139,16 +156,60 @@ struct RioGatewayHost::Impl {
     Impl(std::string b,std::string t):base(std::move(b)),token(std::move(t)){
         if(!trusted_loopback(base)||token.size()<16||token.size()>512||token.find_first_of("\r\n")!=std::string::npos)throw std::invalid_argument("gateway requires loopback URL and configured token (16..512 bytes)");
         std::random_device rng; nonce=std::to_string(rng())+"-"+std::to_string(rng());
+#ifndef _WIN32
         if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK)throw std::runtime_error("HTTP init failed");
+#endif
         worker=std::thread([this]{run();});
         chat_worker=std::thread([this]{run_chat();});
         cancel_worker=std::thread([this]{run_chat_cancel();});
     }
     ~Impl(){
         {std::lock_guard lk(mutex);terminate=true;cancel_chat.store(true);events.clear();}
-        cv.notify_all();if(worker.joinable())worker.join();if(chat_worker.joinable())chat_worker.join();if(cancel_worker.joinable())cancel_worker.join();curl_global_cleanup();
+        cv.notify_all();if(worker.joinable())worker.join();if(chat_worker.joinable())chat_worker.join();if(cancel_worker.joinable())cancel_worker.join();
+#ifndef _WIN32
+        curl_global_cleanup();
+#endif
     }
     Reply request(const std::string& path,const json* data=nullptr,uint32_t epoch=0,long timeout=1500,bool chat_request=false){
+#ifdef _WIN32
+        // Only the same authenticated local endpoint is accepted. WinHTTP
+        // never uses system proxies or follows redirects in this adapter.
+        Reply r; auto widen=[](const std::string& v){return std::wstring(v.begin(),v.end());};
+        struct Handle{HINTERNET h;~Handle(){if(h)WinHttpCloseHandle(h);}};
+        Handle session{WinHttpOpen(L"RiOS Desktop/1.0",WINHTTP_ACCESS_TYPE_NO_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0)};
+        if(!session.h){r.transport_unavailable=true;return r;}
+        WinHttpSetTimeouts(session.h,500,500,int(timeout),int(timeout));
+        auto port=INTERNET_PORT(std::stoi(base.substr(std::string("http://127.0.0.1:").size())));
+        Handle connection{WinHttpConnect(session.h,L"127.0.0.1",port,0)};
+        auto widepath=widen(path);
+        Handle request{connection.h?WinHttpOpenRequest(connection.h,data?L"POST":L"GET",widepath.c_str(),nullptr,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,0):nullptr};
+        if(!request.h){r.transport_unavailable=true;return r;}
+        DWORD redirect=WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        if(!WinHttpSetOption(request.h,WINHTTP_OPTION_REDIRECT_POLICY,&redirect,sizeof redirect))return r;
+        std::string head="Authorization: Bearer "+token+"\r\nContent-Type: application/json\r\n";
+        if(epoch)head+="X-RIO-Session: "+std::to_string(epoch)+"\r\n";
+        auto h=widen(head);auto payload=data?data->dump():std::string{};
+        if(chat_request&&cancel_chat.load())return r;
+        if(!WinHttpSendRequest(request.h,h.c_str(),DWORD(h.size()),payload.empty()?WINHTTP_NO_REQUEST_DATA:payload.data(),DWORD(payload.size()),DWORD(payload.size()),0)||
+           !WinHttpReceiveResponse(request.h,nullptr)){r.transport_unavailable=true;return r;}
+        DWORD status=0,n=sizeof status;
+        if(!WinHttpQueryHeaders(request.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&status,&n,WINHTTP_NO_HEADER_INDEX))return r;
+        DWORD raw_size=0;WinHttpQueryHeaders(request.h,WINHTTP_QUERY_RAW_HEADERS_CRLF,WINHTTP_HEADER_NAME_BY_INDEX,nullptr,&raw_size,WINHTTP_NO_HEADER_INDEX);
+        if(raw_size&&raw_size<=32768){
+          std::wstring raw(raw_size/sizeof(wchar_t),L'\0');
+          if(WinHttpQueryHeaders(request.h,WINHTTP_QUERY_RAW_HEADERS_CRLF,WINHTTP_HEADER_NAME_BY_INDEX,raw.data(),&raw_size,WINHTTP_NO_HEADER_INDEX)){
+            std::string plain(raw.begin(),raw.end());size_t pos=0;
+            while(pos<plain.size()){auto end=plain.find("\r\n",pos);if(end==std::string::npos)break;auto line=plain.substr(pos,end-pos+2);if(header_receive(line.data(),1,line.size(),&r)==0)return Reply{};pos=end+2;}
+          }
+        } else return r;
+        char buffer[16384];DWORD read=0;
+        do{
+          if(chat_request&&cancel_chat.load())return Reply{};
+          if(!WinHttpReadData(request.h,buffer,sizeof buffer,&read)){r.transport_unavailable=true;return r;}
+          if(read&&receive(buffer,1,read,&r.body)!=read)return Reply{};
+        }while(read);
+        r.status=status;return r;
+#else
         Reply r; CURL* c=curl_easy_init();if(!c)return r;
         std::string auth="Authorization: Bearer "+token, url=base+path;
         curl_slist* headers=curl_slist_append(nullptr,auth.c_str());
@@ -171,6 +232,7 @@ struct RioGatewayHost::Impl {
         if(rc==CURLE_OK)curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&r.status);
         else r.transport_unavailable=rc==CURLE_COULDNT_CONNECT||rc==CURLE_OPERATION_TIMEDOUT||rc==CURLE_RECV_ERROR||rc==CURLE_SEND_ERROR;
         curl_slist_free_all(headers);curl_easy_cleanup(c);return r;
+#endif
     }
     uint32_t watch_id(std::map<std::string,uint32_t>& ids,const std::string& key){
       if(key.empty()||key.size()>64)return 0;
@@ -201,9 +263,23 @@ struct RioGatewayHost::Impl {
         if(t.find('\0')!=std::string::npos)return;
         rio_chat_text::copy(dest,sizeof dest,t.c_str(),true,true);};
       try{
+        try{
+          auto& u=j.at("agent_ui");RioAgentOverview a{};a.available=u.value("available",false);a.provider_ready=u.value("provider_ready",false);a.provider_calls=u32(u.at("provider_calls"));a.local_calls=u32(u.at("local_calls"));a.token_reports=u32(u.at("token_reports"));a.reported_tokens=u32(u.at("reported_tokens"));a.last_provider_ms=u32(u.at("last_provider_ms"));a.readonly_auto_count=u32(u.at("readonly_auto_count"));copy(a.model,u.at("model"));copy(a.voice,u.at("voice"));
+          if(j.contains("_local_gateway_latency_ms")){a.gateway_latency_ms=u32(j.at("_local_gateway_latency_ms"));a.latency_valid=a.gateway_latency_ms<=600000;}
+          auto& mem=u.at("memory");a.memory_available=mem.value("available",false);if(a.memory_available){a.memory_count=u32(mem.at("count"));for(auto& item:mem.at("items")){if(a.memory_rows>=RIO_AGENT_MEMORY_ROWS)break;auto&r=a.memory[a.memory_rows++];copy(r.key,item.at("key"));copy(r.kind,item.at("kind"));}}
+          for(auto& item:u.at("schedules")){if(a.schedule_rows>=RIO_AGENT_SCHEDULE_ROWS)break;auto&r=a.schedules[a.schedule_rows++];copy(r.title,item.at("title"));copy(r.kind,item.at("kind"));r.enabled=item.at("enabled").get<bool>();r.due=item.at("due").get<int64_t>();}
+          if(u.contains("quiet")){auto&q=u.at("quiet");int st=q.at("start_min").get<int>(),en=q.at("end_min").get<int>(),tz=q.at("utc_offset_min").get<int>();if(st>=0&&st<1440&&en>=0&&en<1440&&tz>=-840&&tz<=840){a.quiet_available=true;a.quiet_enabled=q.at("enabled").get<bool>();a.quiet_start=st;a.quiet_end=en;a.quiet_offset=tz;}}
+          w.agent=a;
+        }catch(const std::exception&){}
         const auto& weather=j.at("weather");w.weather.status=status(weather);
         if(weather.contains("location"))copy(w.weather.location,weather.at("location"));
         if(w.weather.status==RIO_DATA_AVAILABLE){auto& c=weather.at("current");w.weather.temperature_c=c.at("temperature_c").get<float>();w.weather.weather_code=c.at("weather_code").get<int16_t>();if(c.contains("description"))copy(w.weather.description,c.at("description"));}
+        if(w.weather.status==RIO_DATA_AVAILABLE){try{
+          if(weather.contains("utc_offset_minutes")&&weather.at("utc_offset_minutes").is_number_integer()){int n=weather.at("utc_offset_minutes").get<int>();if(n>=-840&&n<=840){w.weather.local_offset_minutes=int16_t(n);w.weather.offset_valid=true;}}
+          if(weather.contains("hourly")&&weather.at("hourly").is_array())for(const auto& q:weather.at("hourly")){if(w.weather.hourly_count>=RIO_WEATHER_HOURS)break;RioWeatherHour h{};h.utc_seconds=q.at("time").get<int64_t>();h.temperature_c=q.at("temperature_c").get<float>();h.weather_code=q.at("weather_code").get<int16_t>();if(h.utc_seconds<1577836800LL||h.utc_seconds>4102444800LL||!std::isfinite(h.temperature_c)||h.temperature_c<-100||h.temperature_c>100||(w.weather.hourly_count&&h.utc_seconds<=w.weather.hourly[w.weather.hourly_count-1].utc_seconds))continue;w.weather.hourly[w.weather.hourly_count++]=h;}
+          if(weather.contains("sunrise_at")&&weather.contains("sunset_at")){auto a=weather.at("sunrise_at").get<int64_t>(),b=weather.at("sunset_at").get<int64_t>();if(a>=1577836800LL&&b>a&&b<=4102444800LL){w.weather.sunrise_at=a;w.weather.sunset_at=b;}}
+        }catch(const std::exception&){w.weather.hourly_count=0;w.weather.sunrise_at=w.weather.sunset_at=0;}}
+
         try{
          const auto& notice=j.at("notifications");w.notifications_status=status(notice);w.unread=uint16_t(std::min<uint32_t>(u32(notice.at("unread")),UINT16_MAX));
          for(const auto& item:notice.at("items")){
@@ -316,7 +392,7 @@ struct RioGatewayHost::Impl {
             Chat c;
             {std::unique_lock lk(mutex);cv.wait(lk,[&]{return terminate||chat_work.has_value();});if(terminate)return;c=std::move(*chat_work);chat_work.reset();}
             json body={{"request_id",c.rid},{"conversation_id","watch-"+nonce+"-"+std::to_string(c.local_epoch)},{"message",c.text},{"session_epoch",c.remote_epoch}};
-            auto r=cancel_chat.load()?Reply{}:request(c.profile?"/v1/watch/profile":"/v1/plan",&body,c.remote_epoch,24000,true);
+            auto r=cancel_chat.load()?Reply{}:request(c.profile?(c.text.rfind("action\n",0)==0?"/v1/watch/action":"/v1/watch/profile"):"/v1/plan",&body,c.remote_epoch,24000,true);
             ChatReply result{c.local_epoch,c.turn,false,"Model unavailable"};
             try{auto j=json::parse(r.body);
                 if(r.status==200&&j.at("ok").get<bool>()&&j.at("text").is_string()){
@@ -331,7 +407,7 @@ struct RioGatewayHost::Impl {
     void run(){
         for(;;){
             std::deque<Event> batch;uint64_t cycle_chat_done;
-            { std::unique_lock lk(mutex); if(terminate)return;batch.swap(events);cycle_chat_done=chat_done; }
+            { std::unique_lock lk(mutex); if(terminate)return;batch.swap(events);cycle_chat_done=chat_done;refresh_requested=false; }
             for(auto& e:batch){
                 if(e.action==RIO_ACT_DOCUMENT_REQUEST){
                   DocResponse d{};d.result.request=e.document;d.remote=e.remote_epoch;char path[192],body[180];
@@ -394,12 +470,12 @@ struct RioGatewayHost::Impl {
             }
             auto r=request("/v1/snapshot");
             std::optional<Snap> next; if(r.status==200)try{next=decode(json::parse(r.body));}catch(const std::exception&){}
-            if(next){auto w=request("/v1/watch/snapshot",nullptr,next->epoch);
-                if(w.status==200)try{next->watch=json::parse(w.body);}catch(const std::exception&){}}
+            if(next){auto start=std::chrono::steady_clock::now();auto w=request("/v1/watch/snapshot",nullptr,next->epoch);
+                if(w.status==200)try{next->watch=json::parse(w.body);next->watch["_local_gateway_latency_ms"]=std::min<int64_t>(600000,std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count());}catch(const std::exception&){}}
 
             {std::lock_guard lk(mutex);pending=std::move(next);result=pending?Result::Online:r.transport_unavailable?Result::TransportLost:Result::Offline;received++;}
             cv.notify_all();
-            std::unique_lock lk(mutex);cv.wait_for(lk,250ms,[&]{return terminate||!events.empty()||chat_done!=cycle_chat_done;});if(terminate)return;
+            std::unique_lock lk(mutex);cv.wait_for(lk,250ms,[&]{return terminate||refresh_requested||!events.empty()||chat_done!=cycle_chat_done;});if(terminate)return;
         }
     }
 };
@@ -451,6 +527,7 @@ void RioGatewayHost::enqueue(RioAction a,uint32_t id,void* ctx){
     i.events.push_back({a,id,i.applied_epoch,i.local_epoch,nonce,task_id,i.nonce+"-"+std::to_string(++i.requests)});i.cv.notify_all();
 }
 void RioGatewayHost::pump(){
+ if(rio_app_take_reconnect_request()){auto& i=*impl_;{std::lock_guard lk(i.mutex);i.refresh_requested=true;}i.cv.notify_all();}
     auto& i=*impl_;
     std::optional<Snap> s;Impl::Result result;std::deque<Impl::Ack> acks;std::optional<Impl::Preview> preview;std::optional<Impl::ChatReply> chat;std::optional<Impl::DocResponse> document;
     {std::lock_guard lk(i.mutex);if(i.received==i.consumed&&!i.chat_reply&&!i.doc_response)return;i.consumed=i.received;result=i.result;s=i.pending;acks.swap(i.acks);preview.swap(i.preview);chat.swap(i.chat_reply);document.swap(i.doc_response);}

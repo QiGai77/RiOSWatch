@@ -37,7 +37,7 @@ function fail(code){const e=new Error(code);e.code=code;throw e;}
 function stableDigest(taskId,a){return hash(JSON.stringify([String(taskId),a.action,a.target]));}
 function checkId(id){if(typeof id!=="string"||!ID.test(id))fail("invalid_id");}
 
-export function ownerModels({allowSubscription=false,credentials,maxCalls=64}={}){
+export function ownerModels({allowSubscription=false,credentials,maxCalls=64,compatible}={}){
   if(!Number.isSafeInteger(maxCalls)||maxCalls<1||maxCalls>64)fail("invalid_model_budget");
   const models=createModels(credentials?{credentials}:{});
   let used=0;
@@ -60,7 +60,31 @@ export function ownerModels({allowSubscription=false,credentials,maxCalls=64}={}
     }
     models.setProvider(guarded);
   }
-  register(deepseekProvider());
+  if(compatible){
+    // Reuse Pi's actual OpenAI-completions API streaming implementation, not a
+    // text-only HTTP shortcut. The owner-selected endpoint is immutable for
+    // this isolated sidecar; redirects and unrelated URLs are denied.
+    const {baseUrl,modelId,key}=compatible;
+    const url=new URL(baseUrl);
+    if(url.username||url.password||url.search||url.hash||
+       !(url.protocol==="https:"||(url.protocol==="http:"&&["127.0.0.1","[::1]","localhost"].includes(url.hostname))))fail("invalid_model_endpoint");
+    const upstream=deepseekProvider();
+    const model={id:modelId,name:modelId,provider:"compatible",api:"openai-completions",baseUrl,
+      type:"chat",reasoning:false,input:["text"],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:8192,maxTokens:512,
+      compat:{supportsStore:false,supportsDeveloperRole:false,supportsReasoningEffort:false,supportsStrictMode:false,maxTokensField:"max_tokens",supportsUsageInStreaming:false}};
+    const safeFetch=(input,init)=>{
+      const target=new URL(typeof input==="string"||input instanceof URL?input:input.url);
+      if(target.href!==baseUrl+"/chat/completions")throw Error("unapproved_model_endpoint");
+      const headers=new Headers(init?.headers??(input instanceof Request?input.headers:undefined));
+      if(!key)headers.delete("authorization");
+      return fetch(input,{...init,headers,redirect:"error"});
+    };
+    const adapter={...upstream,id:"compatible",name:"Owner-compatible model",baseUrl,
+      auth:{apiKey:{name:"Owner API key",resolve:async()=>({auth:{apiKey:key||"rios-local-no-key"},source:"owner configuration"})}},
+      getModels:()=>[model],getAllModels:()=>[model],getDefaultModelId:()=>modelId};
+    for(const method of ["stream","streamSimple"]){adapter[method]=(m,context,options)=>upstream[method](m,context,{...options,fetch:safeFetch});}
+    register(adapter);
+  }else register(deepseekProvider());
   if(allowSubscription){
     if(!credentials)fail("owner_credential_store_required");
     register(openaiCodexProvider());
@@ -73,7 +97,7 @@ export function deepseekModels(){return ownerModels();}
  * This is an SDK embedding spike: no remote endpoint and no device executor.
  */
 export class PiSession {
-  static async open({directory,scope,models=deepseekModels(),model={provider:"deepseek",modelId:"deepseek-flash"},fixture,allowSubscription=false,onApproved=()=>{}}){
+  static async open({directory,scope,models=deepseekModels(),model={provider:"deepseek",modelId:"deepseek-flash"},fixture,allowSubscription=false,allowCompatible=false,onApproved=()=>{}}){
     checkId(scope);
     await mkdir(directory,{recursive:true,mode:0o700});
     const base=await realpath(directory);
@@ -82,7 +106,7 @@ export class PiSession {
     if(await realpath(path)!==path)fail("invalid_storage");
     const session=new PiSession(path,scope,onApproved);
     try{
-      if(model.provider!=="deepseek"&&!(allowSubscription&&model.provider==="openai-codex")&&!fixture)fail("unapproved_provider");
+      if(model.provider!=="deepseek"&&!(allowSubscription&&model.provider==="openai-codex")&&!(allowCompatible&&model.provider==="compatible")&&!fixture)fail("unapproved_provider");
       if(!models.getModel(model.provider,model.modelId))fail("unapproved_model");
       const selected=JSON.stringify([model.provider,model.modelId]);
       session.db.prepare("INSERT OR IGNORE INTO config(k,v) VALUES('model',?)").run(selected);
