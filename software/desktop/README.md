@@ -1,6 +1,6 @@
-# RiOS Desktop · Watch Lab
+# RiOS Desktop 路 Watch Lab
 
-Native Windows x64 desktop shell based on the owner's 1440 × 960 Watch Lab concept: dark glass navigation, interactive metal watch chassis, local gateway status, live task progress, independent approvals and experiment/live selector. The circular screen is the **same real 466 × 466 LVGL framebuffer** and native pointer/crown events as the firmware; it is not HTML, a screenshot or a replica web simulator. Google Sans static Latin subsets are loaded privately, without system font changes (SIL OFL, see fonts/OFL.txt).
+Native Windows x64 desktop shell based on the owner's 1440 脳 960 Watch Lab concept: dark glass navigation, interactive metal watch chassis, local gateway status, live task progress, independent approvals and experiment/live selector. The circular screen is the **same real 466 脳 466 LVGL framebuffer** and native pointer/crown events as the firmware; it is not HTML, a screenshot or a replica web simulator. Google Sans static Latin subsets are loaded privately, without system font changes (SIL OFL, see fonts/OFL.txt).
 
 ## Build
 Fetch the pinned LVGL and JSON dependencies with `bash software/scripts/bootstrap_lvgl.sh` and `bash software/scripts/bootstrap_gateway_json.sh`. Configure with a Windows C++17 toolchain:
@@ -44,7 +44,7 @@ local gateway does not imply a connected physical watch or phone.
 gateway and deterministic real Pi SDK fixture, no configured paid credentials.
 It exercises launch/render of every native application using crown detents,
 actual pointer controls, real synthetic sensor bindings, persistent dashboard
-layout, actual planner → approval → task → attachment/preview, plus discovered
+layout, actual planner 鈫?approval 鈫?task 鈫?attachment/preview, plus discovered
 backend concurrency, exact approval, cancellation and local TLS bridge tests.
 Individual test results and omissions are recorded in `alltest.txt` and
 `alltest.json` with real native screenshots. The UI reports pass/fail/skip;
@@ -57,3 +57,5 @@ The optional actual reverse SSH fixture requires asyncssh. The isolated native
 test can be invoked directly with `RiOSDesktop.exe --all-test <empty-directory>`.
 A WAN relay, external model account, physical microphone/sensors/calls and
 Windows mini-app installation are explicitly reported unverified.
+
+For the optional reverse-SSH test install the pinned `requirements-alltest.txt` into the portable Python runtime. Include `gateway/connectors/tests/test_registry.py` since the real Pi connector gate uses a local fake transport fixture rather than an external account. On Windows the SSH test restricts only its generated temporary key ACL, never the owner's SSH key.

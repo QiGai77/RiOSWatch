@@ -1,5 +1,5 @@
 """Actual loopback SSH relay + end-to-end TLS and RiOS Gateway. No Internet calls."""
-import asyncio, hashlib, http.client, json, pathlib, socket, ssl, tempfile, threading, time, unittest
+import asyncio, csv, hashlib, http.client, json, os, pathlib, socket, ssl, subprocess, tempfile, threading, time, unittest
 from urllib.request import Request, build_opener, HTTPSHandler, ProxyHandler
 from urllib.error import HTTPError
 from desktop.bridge_backend import Controller
@@ -46,6 +46,10 @@ class DesktopTests(unittest.TestCase):
         loop=asyncio.new_event_loop();ready=threading.Event();state={}
         host_key=asyncssh.generate_private_key("ssh-ed25519");user_key=asyncssh.generate_private_key("ssh-ed25519")
         keypath=self.root/"id_ed25519";keypath.write_bytes(user_key.export_private_key());keypath.chmod(0o600)
+        if os.name=="nt":
+            # Only this generated temporary fixture key, never the owner's SSH key.
+            sid=next(csv.reader(subprocess.check_output(["whoami","/user","/fo","csv","/nh"],text=True).splitlines()))[-1]
+            subprocess.run(["icacls",str(keypath),"/inheritance:r","/grant:r","*"+sid+":F","/remove:g","*S-1-3-4"],check=True,capture_output=True)
         class Relay(asyncssh.SSHServer):
             def begin_auth(self,user):return True
             def public_key_auth_supported(self):return True
