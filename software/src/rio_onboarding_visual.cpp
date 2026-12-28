@@ -190,7 +190,7 @@ static void computer(State*s){
  node(s,111,125,LV_SYMBOL_BLUETOOTH,"Watch",false);node(s,297,125,LV_SYMBOL_SETTINGS,"Desktop",false);
  for(int i=0;i<9;i++)rect(s->root,177+i*13,153,6,3,LILAC,1);
  seed(s,205,212,56);
- text(s->root,65,280,336,"Open RiOS Desktop / gateway",&rio_google_sans_20);
+ text(s->root,65,280,336,"Open RiOS Gateway",&rio_google_sans_20);
  text(s->root,75,310,316,"Linking requires authorized desktop access.",&rio_google_sans_14,SUB);
  nav(s,"Later");
 }

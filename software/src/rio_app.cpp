@@ -291,7 +291,7 @@ void process(Event e){
  case RIO_ACT_CHAT_SEND:chat_send_impl();break;
  case RIO_ACT_MUSIC:m.app=RIO_APP_MUSIC;go(RIO_MUSIC);break;
  case RIO_ACT_DETAIL:if(m.device_profile==RIO_PROFILE_WAVESHARE_146&&!rio_launcher::catalog(m.device_profile).supports(e.value))break;if(m.page==RIO_APPS&&rio_launcher::catalog(m.device_profile).index(e.value)>=0)m.app_focus=uint8_t(e.value);if(e.value==RIO_APP_SETTINGS&&m.page==RIO_APPS){agent_return_page=RIO_APPS;go(RIO_AGENT_SETTINGS);break;}if(m.app==RIO_APP_HEALTH_HISTORY){fitness.health_action(4);m.fitness=fitness.view();}if(e.value==RIO_APP_MINI_APPS){m.app=RIO_APP_MINI_APPS;go(RIO_MINI_APPS);rio_miniapps_enter(doc_back,nullptr);break;}if(e.value==RIO_APP_FILES){m.app=RIO_APP_FILES;document_from_attachment=false;go(RIO_DOCUMENTS);rio_documents_enter(m.online?m.service_epoch:0,doc_dispatch,doc_back,nullptr);break;}if(e.value<=RIO_APP_HEALTH_HISTORY||e.value==RIO_APP_PHONE||e.value==RIO_APP_LOCAL_MUSIC||e.value==RIO_APP_CONNECTORS||e.value==RIO_APP_SKILLS||e.value==RIO_APP_AUTOMATIONS){m.flashlight=false;m.app=(RioApp)e.value;go(m.app==RIO_APP_MUSIC?RIO_MUSIC:RIO_APP_DETAIL);}break;
- case RIO_ACT_BACK:if(m.page==RIO_AGENT_SETTINGS){if(!rio_agent_settings_back(view))go(agent_return_page);break;}if(m.page==RIO_ONBOARDING){if(!rio_onboarding_visual_back(view))go(RIO_HOME);break;}if(m.page==RIO_ISLAND_SETTINGS){go(RIO_HOME);break;}if(m.page==RIO_MINI_APPS){if(!rio_miniapps_back())go(RIO_APPS);break;}if(m.page==RIO_DOCUMENTS){if(!rio_documents_back())go(document_from_attachment?RIO_ATTACHMENTS:RIO_APPS);break;}if(m.page==RIO_APPROVAL_DETAIL)go(RIO_TASKS);else if(m.page==RIO_ATTACHMENTS&&preview_id){clear_preview();dirty=true;}else if(m.page==RIO_ATTACHMENTS)go(RIO_TASKS);else if(m.page==RIO_APP_DETAIL || m.page==RIO_MUSIC)go(RIO_APPS);else go(RIO_HOME);break;
+ case RIO_ACT_BACK:if(rio_agent_settings_shortcut(m)&&rio_agent_settings_back(view))break;if(m.page==RIO_AGENT_SETTINGS){if(!rio_agent_settings_back(view))go(agent_return_page);break;}if(m.page==RIO_ONBOARDING){if(!rio_onboarding_visual_back(view))go(RIO_HOME);break;}if(m.page==RIO_ISLAND_SETTINGS){go(RIO_HOME);break;}if(m.page==RIO_MINI_APPS){if(!rio_miniapps_back())go(RIO_APPS);break;}if(m.page==RIO_DOCUMENTS){if(!rio_documents_back())go(document_from_attachment?RIO_ATTACHMENTS:RIO_APPS);break;}if(m.page==RIO_APPROVAL_DETAIL)go(RIO_TASKS);else if(m.page==RIO_ATTACHMENTS&&preview_id){clear_preview();dirty=true;}else if(m.page==RIO_ATTACHMENTS)go(RIO_TASKS);else if(m.page==RIO_APP_DETAIL || m.page==RIO_MUSIC)go(RIO_APPS);else go(RIO_HOME);break;
  case RIO_ACT_SELECT_TASK:if(!e.value){m.selected_task=0;m.task_detail_open=false;}else if(t){m.selected_task=t->id;m.task_detail_open=true;}dirty=true;break;
  case RIO_ACT_GALLERY_FOCUS:if(m.page==RIO_APPS&&rio_launcher::catalog(m.device_profile).index(e.value)>=0){m.app_focus=uint8_t(e.value);dirty=true;}break;
  case RIO_ACT_NEXT_TASK:if(m.page==RIO_APPS){gallery_focus(int(std::min<uint32_t>(e.value?e.value:1,rio_launcher::catalog(m.device_profile).count)));}else choose_adjacent(1);break;
@@ -637,7 +637,7 @@ void render(){
   else if(m.page==RIO_HOME)view=rio_home_create(host,&m,c);
   else if(m.page==RIO_TYPE)view=rio_chat_create(host,&m,c);
   else if(m.page==RIO_ISLAND_SETTINGS)view=rio_island_settings_create(host,&m,c);
-  else if(m.page==RIO_AGENT_SETTINGS)view=rio_agent_settings_create(host,&m,c);
+  else if(m.page==RIO_AGENT_SETTINGS||rio_agent_settings_shortcut(m))view=rio_agent_settings_create(host,&m,c);
   else if(m.page==RIO_ONBOARDING)view=rio_onboarding_visual_create(host,&m,c);
   else if(m.page==RIO_TASKS)view=rio_tasks_create(host,&m,c);
   else if(m.page==RIO_ATTACHMENTS)view=attachment_view(host);
@@ -653,7 +653,7 @@ void render(){
   if(m.page==RIO_HOME)rio_home_refresh(view,&m);
   else if(m.page==RIO_TYPE)rio_chat_refresh(view,&m);
   else if(m.page==RIO_ISLAND_SETTINGS)rio_island_settings_refresh(view,&m);
-  else if(m.page==RIO_AGENT_SETTINGS)rio_agent_settings_refresh(view,&m);
+  else if(m.page==RIO_AGENT_SETTINGS||rio_agent_settings_shortcut(m))rio_agent_settings_refresh(view,&m);
   else if(m.page==RIO_ONBOARDING)rio_onboarding_visual_refresh(view,&m);
   else if(m.page==RIO_TASKS)rio_tasks_refresh(view,&m);
   else if(m.page!=RIO_ATTACHMENTS&&m.page!=RIO_APPROVAL_DETAIL)rio_apps_refresh(view,&m);

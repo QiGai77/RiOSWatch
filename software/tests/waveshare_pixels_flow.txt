@@ -1,0 +1,38 @@
+# Run with --panel-pixels: coordinates and output are 412x412, real LVGL events.
+assert-page HOME
+assert-state OFFLINE
+snapshot panel-home.png
+tap 132 343
+assert-page TASKS
+snapshot panel-tasks.png
+crown
+assert-page HOME
+tap 279 343
+assert-page APPS
+snapshot panel-apps.png
+tap 284 145
+assert-page APP_DETAIL
+assert-app CONNECTORS
+snapshot panel-connectors.png
+tap 70 64
+assert-page APPS
+tap 128 145
+assert-page AGENT_SETTINGS
+snapshot panel-settings.png
+crown
+assert-page HOME
+dispatch DETAIL 8
+assert-app BATTERY
+snapshot panel-battery.png
+crown
+assert-page HOME
+dispatch DETAIL 15
+assert-app CALCULATOR
+tap 129 170
+tap 180 170
+tap 282 317
+tap 129 218
+tap 232 317
+assert-calc "82"
+snapshot panel-calculator.png
+quit

@@ -6,7 +6,7 @@ snapshot ws-agent.png
 tap 321 165
 assert-page APP_DETAIL
 assert-app CONNECTORS
-tap 89 91
+tap 79 73
 assert-page APPS
 tap 302 421
 tap 145 165

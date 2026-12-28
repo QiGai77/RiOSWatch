@@ -21,7 +21,7 @@ LV_FONT_DECLARE(rio_google_sans_bold_16)
 LV_FONT_DECLARE(rio_google_sans_bold_26)
 namespace {
 constexpr uint32_t ink=0xE8E7ED,muted=0xA3A5AF,surface=0x202126,mint=0xA4DCC5,amber=0xFFD39C,red=0xF28B82,blue=0xA8C7FA;
-enum class Op:uint8_t{None,Toggle,Next,Open,Stop,Approve,Reject,Dismiss,Retry,Shots,Files,Fold,Row};
+enum class Op:uint8_t{None,Toggle,Next,Open,Stop,Approve,Reject,Dismiss,Retry,Shots,Files,Fold,Row,PagePrev,PageNext};
 struct Press{Op op=Op::None;uint32_t epoch=0,id=0;uint8_t state=0,pending=0;char title[160]{};lv_point_t start{};};
 struct Action{struct RioIsland* owner=nullptr;Op op=Op::None;lv_obj_t* obj=nullptr;unsigned row=0;};
 struct TaskRow{lv_obj_t*box{},*icon{},*ring{},*glyph{},*title{},*sub{},*status{},*track{},*fill{};uint32_t id=0;bool approval=false;};
@@ -46,7 +46,7 @@ const char* glyph(const RioTask*t){if(!t)return LV_SYMBOL_LIST;switch(t->state){
 }
 struct RioIsland{
  lv_obj_t *root{},*pill{},*small{},*pillRing{},*pillGlyph{},*pillTitle{},*pillValue{},*smallRing{},*smallGlyph{},*scrim{},*card{},*cardIcon{},*cardGlyph{},*cardRing{},*heading{},*subtitle{},*value{},*slot[6]{},*message{},*messageText{},*cta[2]{},*ctaText[2]{},*ctaGlyph[2]{},*fold{},*fileFan{},*fileCards[2]{},*fileText[2]{},*fileGlyph[2]{},*approvalBar{},*approvalFill{},*chips[2]{},*chipText[2]{};
- lv_obj_t*listTitle{},*listHint{};TaskRow rows[4]{};Action click[16]{};unsigned nclick=0;RioCallbacks cb{};void(*changed)(void*)=nullptr;void*ctx=nullptr;RioTask tasks[RIO_MAX_TASKS]{};unsigned count=0;RioApproval approval{};bool hasApproval=false,approvalPending=false,expanded=false,initialized=false,shown=false,taskPage=false,taskDetail=false,listApproval=false;uint32_t epoch=0,focus=0,dismissed=0,lastSelected=0;unsigned active=0,failed=0;Press press{};lv_timer_t*timer=nullptr;
+ lv_obj_t*listTitle{},*listHint{},*listPrev{},*listNext{},*listEmpty{};unsigned listStart=0,listTotal=0;bool listFollow=false;TaskRow rows[4]{};Action click[20]{};unsigned nclick=0;RioCallbacks cb{};void(*changed)(void*)=nullptr;void*ctx=nullptr;RioTask tasks[RIO_MAX_TASKS]{};unsigned count=0;RioApproval approval{};bool hasApproval=false,approvalPending=false,expanded=false,initialized=false,shown=false,taskPage=false,taskDetail=false,listApproval=false;uint32_t epoch=0,focus=0,dismissed=0,lastSelected=0;unsigned active=0,failed=0;Press press{};lv_timer_t*timer=nullptr;
 };
 namespace {
 const RioTask* find(const RioIsland&i,uint32_t id){for(unsigned n=0;n<i.count;n++)if(i.tasks[n].id==id)return &i.tasks[n];return nullptr;}
@@ -64,6 +64,8 @@ bool same(const Press&a,const Press&b){return a.op!=Op::None&&a.op==b.op&&a.epoc
 void layout(RioIsland&);
 void changed(RioIsland&i){layout(i);if(i.changed)i.changed(i.ctx);}
 void do_action(RioIsland&i,Op op){auto*t=focused(i);uint32_t id=t?t->id:0;switch(op){
+ case Op::PagePrev:if(i.listStart>=4)i.listStart-=4;changed(i);break;
+ case Op::PageNext:if(i.listStart+4<i.listTotal)i.listStart+=4;changed(i);break;
  case Op::Toggle:if(i.taskPage&&i.taskDetail){send(i,RIO_ACT_SELECT_TASK,0);break;}i.expanded=!i.expanded;changed(i);break;
  case Op::Fold:if(i.taskPage){send(i,RIO_ACT_SELECT_TASK,0);break;}i.expanded=false;changed(i);break;
  case Op::Next:if(auto*n=other(i)){i.focus=n->id;}else if(i.count){unsigned idx=0;for(unsigned k=0;k<i.count;k++)if(i.tasks[k].id==i.focus)idx=k;i.focus=i.tasks[(idx+1)%i.count].id;}i.expanded=false;changed(i);break;
@@ -80,13 +82,14 @@ void event(lv_event_t* e){auto c=lv_event_get_code(e);if(c!=LV_EVENT_PRESSED&&c!
  if(c==LV_EVENT_PRESSED){i.press=intent(i,a->op,a->row);if(auto*ind=lv_indev_active())lv_indev_get_point(ind,&i.press.start);}
  else if(c==LV_EVENT_PRESS_LOST){i.press={};}
  else if(c==LV_EVENT_RELEASED){auto p=i.press;i.press={};auto now=intent(i,a->op,a->row);if(!same(p,now))return;lv_point_t end=p.start;if(auto*ind=lv_indev_active())lv_indev_get_point(ind,&end);lv_area_t area;lv_obj_get_coords(a->obj,&area);
+ if(i.taskPage&&!i.taskDetail&&a->op==Op::Row&&abs(end.y-p.start.y)>38){do_action(i,end.y<p.start.y?Op::PageNext:Op::PagePrev);return;}
  if(i.expanded&&p.start.y-end.y>34){do_action(i,Op::Fold);return;}
  if(end.x<area.x1||end.x>area.x2||end.y<area.y1||end.y>area.y2)return;
  if(abs(end.x-p.start.x)>30&&a->op==Op::Toggle){do_action(i,Op::Next);return;}
  if(abs(end.x-p.start.x)>30||abs(end.y-p.start.y)>30)return;
  if(a->op==Op::Row){if(p.state==255)send(i,RIO_ACT_APPROVAL_VIEW,p.id);else send(i,RIO_ACT_SELECT_TASK,p.id);}else do_action(i,a->op);}
 }
-void bind(RioIsland&i,lv_obj_t*o,Op op,unsigned row=0){if(i.nclick>=sizeof i.click/sizeof i.click[0])return;auto&a=i.click[i.nclick++];a={&i,op,o,row};lv_obj_add_flag(o,LV_OBJ_FLAG_CLICKABLE);for(auto c:{LV_EVENT_PRESSED,LV_EVENT_PRESS_LOST,LV_EVENT_RELEASED})lv_obj_add_event_cb(o,event,c,&a);}
+void bind(RioIsland&i,lv_obj_t*o,Op op,unsigned row=0){if(i.nclick>=sizeof i.click/sizeof i.click[0])return;auto&a=i.click[i.nclick++];a={&i,op,o,row};lv_obj_add_flag(o,LV_OBJ_FLAG_CLICKABLE);if(op==Op::Row)lv_obj_add_flag(o,LV_OBJ_FLAG_PRESS_LOCK);for(auto c:{LV_EVENT_PRESSED,LV_EVENT_PRESS_LOST,LV_EVENT_RELEASED})lv_obj_add_event_cb(o,event,c,&a);}
 void setop(RioIsland&i,lv_obj_t*o,Op op){for(unsigned n=0;n<i.nclick;n++)if(i.click[n].obj==o)i.click[n].op=op;}
 void cta(RioIsland&i,int n,int x,int y,int w,int h,const char* name,Op op,uint32_t col,uint32_t tc){
  pos(i.cta[n],x,y,w,h);bg(i.cta[n],col);
@@ -99,14 +102,15 @@ void cta(RioIsland&i,int n,int x,int y,int w,int h,const char* name,Op op,uint32
 void layout(RioIsland&i){
  auto*t=focused(i);i.shown=i.hasApproval||t||i.taskPage;visible(i.root,i.shown);if(!i.shown)return;
  const bool listing=i.taskPage&&!i.taskDetail;
- visible(i.listTitle,listing);visible(i.listHint,listing);for(auto&r:i.rows){visible(r.box,false);r.id=0;}
+ visible(i.listTitle,listing);visible(i.listHint,listing);visible(i.listPrev,false);visible(i.listNext,false);visible(i.listEmpty,false);for(auto&r:i.rows){visible(r.box,false);r.id=0;}
  if(listing){
   for(auto*o:{i.pill,i.small,i.scrim,i.card,i.fold})visible(o,false);
   unsigned order[RIO_MAX_TASKS]{},count=0;
   auto priority=[](const RioTask&t){switch(t.state){case RIO_TASK_RUNNING:return 5;case RIO_TASK_PAUSED:return 4;case RIO_TASK_WAITING:return 3;case RIO_TASK_DONE:return 2;case RIO_TASK_FAILED:return 1;default:return 0;}};
   for(unsigned n=0;n<i.count;n++){if(i.listApproval&&i.tasks[n].id==i.approval.task_id)continue;unsigned j=count++;while(j&&priority(i.tasks[order[j-1]])<priority(i.tasks[n])){order[j]=order[j-1];--j;}order[j]=n;}
   unsigned total=count+unsigned(i.listApproval),focusIndex=0;for(unsigned n=0;n<count;n++)if(i.tasks[order[n]].id==i.focus)focusIndex=n+unsigned(i.listApproval);
-  unsigned start=focusIndex>=4?(focusIndex/4)*4:0;
+  i.listTotal=total;
+ unsigned start=i.listFollow?(focusIndex/4)*4:i.listStart;i.listFollow=false;if(start>=total)start=total?((total-1)/4)*4:0;i.listStart=start;
   // Approval is a real request, not a synthetic task. Its exact scope remains in the detail view.
   for(unsigned n=0;n<4&&start+n<total;n++){auto&r=i.rows[n];unsigned k=start+n;bool ap=i.listApproval&&k==0;auto*q=ap?find(i,i.approval.task_id):&i.tasks[order[k-unsigned(i.listApproval)]];r.id=ap?i.approval.id:q->id;r.approval=ap;visible(r.box,true);pos(r.box,n==3?78:58,84+82*n,n==3?310:350,n==3?64:74);pos(r.status,n==3?216:256,n==3?22:27,75,26);pos(r.icon,15,n==3?12:16,40,40);pos(r.title,68,n==3?13:20,170,22);pos(r.sub,68,n==3?35:40,172,19);pos(r.track,68,n==3?55:62,n==3?208:248,4);
    uint32_t c=ap?amber:accent(q);bool chosen=focusIndex==k,progress=q&&q->state==RIO_TASK_RUNNING&&!ap;
@@ -116,7 +120,8 @@ void layout(RioIsland&i){
    else{snprintf(detail,sizeof detail,"%s",q->subtitle[0]?q->subtitle:kind(q->kind));if(q->state==RIO_TASK_RUNNING&&q->progress>=0)snprintf(val,sizeof val,"%d%%",q->progress);else snprintf(val,sizeof val,"%s",q->state==RIO_TASK_DONE?"Open":q->state==RIO_TASK_FAILED?"Retry":q->state==RIO_TASK_WAITING?"Next":q->state==RIO_TASK_PAUSED?"Paused":q->state==RIO_TASK_CANCELLED?"Closed":"Live");}
    text(r.sub,detail);text(r.status,val);fg(r.status,c);visible(r.track,progress&&q->progress>=0);if(progress&&q->progress>=0){lv_obj_set_width(r.fill,(n==3?208:248)*q->progress/100);bg(r.fill,c);}
   }
-  char hint[64];if(total>4)snprintf(hint,sizeof hint,"%u–%u of %u · Turn crown",start+1,std::min(start+4,total),total);else snprintf(hint,sizeof hint,"%s",total?"Turn crown · tap to open":"No tasks yet");text(i.listHint,hint);
+  char hint[64];if(total>4)snprintf(hint,sizeof hint,"%u–%u / %u",start+1,std::min(start+4,total),total);else snprintf(hint,sizeof hint,"%s",total?"Tap to open":"");
+  text(i.listHint,hint);visible(i.listPrev,start>=4);visible(i.listNext,start+4<total);visible(i.listEmpty,total==0);
   return;
  }
  const bool ap=i.hasApproval,done=t&&t->state==RIO_TASK_DONE,fail=t&&(t->state==RIO_TASK_FAILED||t->state==RIO_TASK_CANCELLED),queued=t&&t->state==RIO_TASK_WAITING;
@@ -172,17 +177,20 @@ RioIsland* rio_island_create(lv_obj_t* parent,RioCallbacks cb,void(*notify)(void
  for(int n=0;n<2;n++){i->chips[n]=box(i->card,24+150*n,158,140,25,13,0x252A2E);i->chipText[n]=label(i->chips[n],0,4,140,20,&rio_google_sans_14,ink,"",LV_TEXT_ALIGN_CENTER);bind(*i,i->chips[n],n?Op::Files:Op::Shots);}
  for(int n=0;n<2;n++){i->cta[n]=box(i->card,24+n*150,186,142,46,24,surface);i->ctaText[n]=label(i->cta[n],0,14,142,24,&rio_google_sans_bold_16,ink,"",LV_TEXT_ALIGN_LEFT);i->ctaGlyph[n]=label(i->cta[n],0,14,20,24,&lv_font_montserrat_16,ink,"",LV_TEXT_ALIGN_CENTER);bind(*i,i->cta[n],Op::None);}
  i->fold=label(i->root,104,332,258,21,&rio_google_sans_14,muted,"Swipe up to fold",LV_TEXT_ALIGN_CENTER);bind(*i,i->fold,Op::Fold);
- i->listTitle=label(i->root,70,52,326,30,&rio_google_sans_20,ink,"Tasks",LV_TEXT_ALIGN_CENTER);i->listHint=label(i->root,72,408,322,22,&rio_google_sans_14,muted,"",LV_TEXT_ALIGN_CENTER);
+ i->listTitle=label(i->root,70,52,326,30,&rio_google_sans_20,ink,"Tasks",LV_TEXT_ALIGN_CENTER);i->listHint=label(i->root,153,408,160,22,&rio_google_sans_14,muted,"",LV_TEXT_ALIGN_CENTER);
+ i->listPrev=box(i->root,115,397,36,36,18,surface);label(i->listPrev,0,8,36,22,&rio_google_sans_bold_16,ink,"‹",LV_TEXT_ALIGN_CENTER);bind(*i,i->listPrev,Op::PagePrev);
+ i->listNext=box(i->root,315,397,36,36,18,surface);label(i->listNext,0,8,36,22,&rio_google_sans_bold_16,ink,"›",LV_TEXT_ALIGN_CENTER);bind(*i,i->listNext,Op::PageNext);
+ i->listEmpty=box(i->root,89,158,288,145,35,0x15171B);label(i->listEmpty,0,23,288,46,&lv_font_montserrat_24,mint,LV_SYMBOL_LIST,LV_TEXT_ALIGN_CENTER);label(i->listEmpty,0,67,288,28,&rio_google_sans_20,ink,"No tasks yet",LV_TEXT_ALIGN_CENTER);label(i->listEmpty,12,101,264,22,&rio_google_sans_14,muted,"Start by talking to RIO",LV_TEXT_ALIGN_CENTER);
  for(unsigned n=0;n<4;n++){auto&r=i->rows[n];r.box=box(i->root,58,84+82*n,350,74,37,0x17191C);bind(*i,r.box,Op::Row,n);r.icon=box(r.box,15,16,40,40,20,mint);r.glyph=label(r.icon,0,9,40,24,&lv_font_montserrat_16,0x142027,"",LV_TEXT_ALIGN_CENTER);r.ring=arc(r.box,13,14,38,3);r.title=label(r.box,68,20,186,22,&rio_google_sans_bold_16,ink,"");r.sub=label(r.box,68,40,182,19,&rio_google_sans_14,muted,"");r.status=label(r.box,256,27,75,26,&rio_google_sans_bold_16,mint,"",LV_TEXT_ALIGN_RIGHT);r.track=box(r.box,68,62,248,4,2,0x303239);r.fill=box(r.track,0,0,1,3,2,mint);}
  i->timer=lv_timer_create(tick,160,i);visible(i->root,false);return i;
 }
 RioIslandState rio_island_refresh(RioIsland*i,const RioModel*m){if(!i||!m)return {};
  bool taskPage=m->page==RIO_TASKS;bool reset=!i->initialized||i->taskPage!=taskPage||i->epoch!=m->service_epoch;
- if(reset){i->dismissed=0;i->focus=0;i->expanded=taskPage&&m->task_detail_open;i->press={};}
+ if(reset){i->dismissed=0;i->focus=0;i->listStart=0;i->expanded=taskPage&&m->task_detail_open;i->press={};}
  i->initialized=true;i->taskPage=taskPage;i->epoch=m->service_epoch;i->count=0;i->active=0;i->failed=0;
  for(unsigned n=0;n<m->task_count&&n<RIO_MAX_TASKS;n++){const auto&t=m->tasks[n];if(!t.id||!t.title[0])continue;i->tasks[i->count++]=t;if(live(t.state))i->active++;if(t.state==RIO_TASK_FAILED)i->failed++;}
  i->taskDetail=m->task_detail_open;i->listApproval=m->approval_valid&&m->approval.id&&m->approval.expires_in_ms;i->hasApproval=i->listApproval&&(!taskPage||!i->taskDetail||m->selected_task==m->approval.task_id);if(taskPage)i->expanded=i->taskDetail;i->approval=m->approval;i->approvalPending=m->approval_decision_pending;
- if(m->selected_task!=i->lastSelected&&find(*i,m->selected_task)){i->focus=m->selected_task;if(taskPage&&m->task_detail_open)i->expanded=true;}
+ if(m->selected_task!=i->lastSelected&&find(*i,m->selected_task)){i->focus=m->selected_task;i->listFollow=true;if(taskPage&&m->task_detail_open)i->expanded=true;}
  i->lastSelected=m->selected_task;if(!find(*i,i->focus)||i->focus==i->dismissed)i->focus=default_focus(*i);
  if(i->press.op!=Op::None&&i->press.op!=Op::Row&&!same(i->press,intent(*i,i->press.op)))i->press={};
  layout(*i);

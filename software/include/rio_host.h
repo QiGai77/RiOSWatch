@@ -14,7 +14,7 @@ void tap(int x,int y,TickCallback callback=nullptr);
 void hold(int x,int y,uint32_t ms,TickCallback callback=nullptr);
 void swipe(int x1,int y1,int x2,int y2,uint32_t ms,TickCallback callback=nullptr);
 void refresh();
-bool snapshot(const std::string& path);
+bool snapshot(const std::string& path,bool panel_pixels=false);
 const uint16_t* framebuffer();
 size_t framebuffer_pixels();
 uint64_t flush_count();

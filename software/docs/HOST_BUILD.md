@@ -31,6 +31,18 @@ Default is honest offline no task data/no gateway/no microphone. Explicit --demo
 
 Host controls: crown (click), turn -1/1 (rotation), plus, minus, talk down/up. Other tests can dispatch app action names, not fabricated network. demo-state / demo-music / demo-clock permitted only with --demo. No real backend connection.
 
+## Waveshare 1.46 panel preview
+
+    ./rios_watch --panel-pixels --output panel.png
+    ./rios_watch --panel-pixels --script tests/waveshare_pixels_flow.txt
+
+The same native LVGL tree renders into the 466px design framebuffer. This mode
+exports the board BSP's exact 412×412 nearest-pixel sampling (black outside the
+circular visible panel); tap/hold/swipe arguments are physical panel pixels,
+mapped with the same BSP touch transform. It does not simulate LCD optics or
+claim hardware measurements. The usual --waveshare mode retains logical input
+for existing tests. Demo sources are explicitly simulated.
+
 ## Optional X11 live window
 
 With X11 development headers and libX11 available:

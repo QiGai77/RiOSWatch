@@ -29,6 +29,26 @@ CHECK(screen_count==80);CHECK(hits>=2);
  rio_host::tap(233,376);CHECK(last_action==RIO_ACT_APPROVAL_VIEW&&last_value==42);lv_obj_delete(rio_svg_bridge::root(b));
  m.approval_valid=false;m.page=RIO_TASKS;m.selected_task=77;m.task_detail_open=true;m.task_count=1;m.tasks[0].id=77;m.tasks[0].state=RIO_TASK_RUNNING;m.tasks[0].progress=37;m.tasks[0].can_stop=true;std::strcpy(m.tasks[0].title,"Real job");std::strcpy(m.tasks[0].subtitle,"Compiling source");
  id=rio_svg_bridge::select(m);CHECK(id==find_screen("1-core/10-expanded-running"));b=rio_svg_bridge::create(lv_screen_active(),id,m,{dispatch,nullptr,nullptr});CHECK(b);rio_host::advance(33);rio_host::refresh();CHECK(rio_host::snapshot(std::string(argv[2])+"/task-live-model.png"));
- rio_host::tap(307,265);CHECK(last_action==RIO_ACT_STOP&&last_value==77);lv_obj_delete(rio_svg_bridge::root(b));rio_svg_bridge::configure(nullptr,nullptr);
+ rio_host::tap(307,265);CHECK(last_action==RIO_ACT_STOP&&last_value==77);lv_obj_delete(rio_svg_bridge::root(b));
+ // Native production bridge snapshots at the physical panel resolution.
+ // Inject only test model values here; never label them live provider results.
+ const struct{RioState state;const char*name;} states[]={{RIO_IDLE,"ready"},{RIO_LISTENING,"listening"},{RIO_THINKING,"thinking"},{RIO_SPEAKING,"speaking"},{RIO_CODE,"writing-code"},{RIO_SEARCH,"searching"},{RIO_DOCUMENT,"writing-documents"},{RIO_COMPUTER,"using-computer"},{RIO_PHONE,"using-phone"},{RIO_DONE,"completed"},{RIO_APPROVAL,"approval"}};
+ for(auto&st:states){
+  m=RioModel{};m.online=true;m.page=RIO_HOME;m.device_profile=RIO_PROFILE_WAVESHARE_146;m.state=st.state;std::strcpy(m.time,"10:24");
+  if(st.state==RIO_LISTENING)std::strcpy(m.transcript,"Build the firmware and tell me when it is done");
+  if(st.state==RIO_APPROVAL){m.approval_valid=true;m.approval.id=42;m.approval.expires_in_ms=89000;std::strcpy(m.approval.action,"Run build?");}
+  id=rio_svg_bridge::select(m);CHECK(id<screen_count);b=rio_svg_bridge::create(lv_screen_active(),id,m,{dispatch,nullptr,nullptr});CHECK(b);rio_host::advance(50);
+  CHECK(rio_host::snapshot(std::string(argv[2])+"/panel-states/"+st.name+".png",true));if(st.state==RIO_CODE){last_action=RIO_ACT_HOME;rio_host::tap(233,376);CHECK(last_action==RIO_ACT_TASKS);}lv_obj_delete(rio_svg_bridge::root(b));
+ }
+ // A no-crown task list must expose all tasks via physical touch. No approval
+ // or task action is dispatched when merely changing pages.
+ m=RioModel{};m.page=RIO_TASKS;m.online=true;m.device_profile=RIO_PROFILE_WAVESHARE_146;m.task_count=6;
+ for(unsigned j=0;j<m.task_count;j++){auto&t=m.tasks[j];t.id=101+j;t.state=RIO_TASK_RUNNING;t.progress=10+j;std::snprintf(t.title,sizeof t.title,"Task %u",j+1);}
+ id=rio_svg_bridge::select(m);CHECK(id==find_screen("1-core/13-tasks-list"));b=rio_svg_bridge::create(lv_screen_active(),id,m,{dispatch,nullptr,nullptr});CHECK(b);rio_host::advance(33);
+ last_action=RIO_ACT_HOME;last_value=0;
+ rio_host::tap(333,415);CHECK(last_action==RIO_ACT_HOME);
+ CHECK(rio_host::snapshot(std::string(argv[2])+"/tasks-page-two.png",true));
+ rio_host::tap(233,120);CHECK(last_action==RIO_ACT_SELECT_TASK&&last_value==105);
+ lv_obj_delete(rio_svg_bridge::root(b));rio_svg_bridge::configure(nullptr,nullptr);
  printf("PASS 80 LVGL screens; %u native labels, %u native shapes, %u button targets; largest simultaneously decoded artwork %u bytes.\n",total_labels,total_shapes,total_buttons,maxmem);
 rio_host::shutdown();std::fclose(f);return 0;}
