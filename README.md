@@ -1,8 +1,6 @@
 <p align="center">
-  <a href="https://github.com/QiGai77/RiOSWatch/raw/refs/heads/main/software/docs/launch/rioswatch-launch-720p.mp4"><img width="100%" src="software/docs/launch/launch-poster.jpg" alt="RiOS Watch — Your AI agent. On your wrist."></a>
+  <a href="https://github.com/QiGai77/RiOSWatch/raw/refs/heads/main/software/docs/launch/rioswatch-launch-720p.mp4"><img width="100%" src="software/docs/launch/showcase/hero.jpg" alt="RiOS Watch — Your AI agent. On your wrist."></a>
 </p>
-
-<p align="center"><strong>Your AI agent. On your wrist.</strong><br>让个人智能体，真正戴在手腕上。</p>
 
 <p align="center">
   <a href="https://github.com/QiGai77/RiOSWatch/raw/refs/heads/main/software/docs/launch/rioswatch-launch-720p.mp4"><strong>观看发布会宣传片 · 0:54</strong></a> ·
@@ -13,28 +11,23 @@
 
 ---
 
-## Just say it.
-**说出你的想法，剩下的交给 RIO。**
+<p align="center"><img width="100%" src="software/docs/launch/showcase/voice.jpg" alt="Just say it. Voice interaction"></p>
 
 按住表冠，说话或输入文字。RIO 会在你授权的电脑和私人网关上处理任务，手表负责对话、提醒和结果交付。工作不必停留在屏幕前。
 
-## Progress, live.
-**工作还在继续。进度就在腕上。**
+<p align="center"><img width="100%" src="software/docs/launch/showcase/progress.jpg" alt="Progress, live. Smart Island task progress"></p>
 
 灵动岛把运行中的任务、审批、音乐、计时和通知放在同一个位置。轻点展开，查看进度、文件和结果，也可以停止任务。Pi Durable 在主机维持独立会话、并行任务与重连恢复。
 
-## Your yes. Every step.
-**每一个重要决定，都由你说了算。**
+<p align="center"><img width="100%" src="software/docs/launch/showcase/approval.jpg" alt="Your yes. Every step. Scoped approval"></p>
 
 任务明确显示请求和影响范围；批准、拒绝、停止均有独立状态。敏感电脑操作还需本机确认，结果附件使用 SHA-256 校验。即使模型接入了工具，也不会自动获得额外权限。
 
-## Every model. One turn.
-**模型可以换，体验始终如一。**
+<p align="center"><img width="100%" src="software/docs/launch/showcase/models.jpg" alt="Every model. One turn. Model selection"></p>
 
 在腕端选择模型和个性化设置，连接己方 OpenAI 兼容推理服务。支持 DeepSeek 等已配置提供方；语音、模型与执行任务由私人网关管理。
 
-## Private by design.
-**记住该记住的。忘掉你不想保留的。**
+<p align="center"><img width="100%" src="software/docs/launch/showcase/privacy.jpg" alt="Private by design. Personal memory"></p>
 
 偏好、历史和计划存储在自己的网关，支持查看、修改和删除。定时提醒、MCP、Skills，以及经授权的只读连接器扩展 RIO 的能力。密钥不写入固件。
 
@@ -65,7 +58,7 @@ Linux / WSL 主机预览无需模型密钥。硬件、语音、网关与应用�
 <details>
 <summary>开发状态与验证</summary>
 
-当前为开发原型，发布会宣传片展示产品概念，不是物理实拍。80 个界面状态通过原生 LVGL 渲染，部分使用设计示例数据；本地网关、任务审批、停止、附件和重启恢复通过集成测试。主机回归与 ESP32-S3 目标编译通过。真实模型账户、传感器、物理手表、手机配对、续航及 PCB 生产放行仍待验证。
+当前为开发原型，宣传片和白底产品图均为外观概念示意，配图中的表盘来自原生 LVGL 实际软件渲染，不是物理实拍。80 个界面状态通过原生 LVGL 渲染，部分使用设计示例数据；本地网关、任务审批、停止、附件和重启恢复通过集成测试。主机回归与 ESP32-S3 目标编译通过。真实模型账户、传感器、物理手表、手机配对、续航及 PCB 生产放行仍待验证。
 
 [GitHub Actions](https://github.com/QiGai77/RiOSWatch/actions) · [实机验收计划](software/docs/0.1.0/ROADMAP-FIELD-ACCEPTANCE.md) · [早期原生实录](software/docs/launch/film.mp4) · [FLOW 整机概念](software/docs/launch/flow-interaction.mp4)
 
