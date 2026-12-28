@@ -148,7 +148,7 @@ void init_controls(){
 // Native Win32/GDI+ design system in a fixed 1440x960 reference coordinate space.
 // Only the outer shell is drawn here; all watch pixels and touch actions are LVGL.
 using namespace Gdiplus;
-constexpr float DW=1440,DH=960;
+constexpr float DESIGN_W=1440,DH=960; float DW=DESIGN_W;
 constexpr int WATCH_X=417,WATCH_Y=244;
 enum {NAV0=200,NAV1,NAV2,NAV3,NAV4,NAV5,SW_LIVE,SW_EXP,OPEN_WATCH_REVIEW,OPEN_CHAT,OPEN_APPS,OPEN_WATCH_SETTINGS,MINWINDOW,MAXWINDOW,CLOSEWINDOW,WORK_PICK,SHOW_REVIEW,OPEN_WATCH_HOME,STOP_GATEWAY};
 int nav=1,hover_id=0; bool requested_mode=false,mode_change=false;
@@ -229,7 +229,14 @@ void progress(Graphics&g,float x,float y,float w,int value,Color accent){
  if(value>=0){float f=std::clamp((value/100.f*7-j),0.f,1.f);if(f>0)panel(g,rect(px,y,ww*f,5),2.5,accent,accent,c(0,0));}}
 }
 #include "dashboard_layout.h"
-void measure(HWND w){RECT r{};GetClientRect(w,&r);ui_scale=std::max(.1f,std::min((r.right-r.left)/DW,(r.bottom-r.top)/DH));ui_x=(r.right-DW*ui_scale)/2;ui_y=(r.bottom-DH*ui_scale)/2;}
+void measure(HWND w){RECT r{};GetClientRect(w,&r);
+  const float width=float(std::max<LONG>(1,r.right-r.left)),height=float(std::max<LONG>(1,r.bottom-r.top));
+  // Preserve circular geometry and typography at every DPI. Wide monitors get a
+  // genuinely wider workbench rather than black side bars or horizontal stretch.
+  ui_scale=std::max(.1f,std::min(width/DESIGN_W,height/DH));
+  DW=std::max(DESIGN_W,width/ui_scale);
+  ui_x=(width-DW*ui_scale)/2;ui_y=(height-DH*ui_scale)/2;
+}
 int hit(int x,int y){float xx=(x-ui_x)/ui_scale,yy=(y-ui_y)/ui_scale;for(auto i=hot.rbegin();i!=hot.rend();++i)if(i->enabled&&i->rect.Contains(xx,yy))return i->id;return 0;}
 void touch(int x,int y,bool pressed){mx=std::clamp(int(std::lround((x-ui_x)/ui_scale))-watchX,0,WATCH-1);my=std::clamp(int(std::lround((y-ui_y)/ui_scale))-watchY,0,WATCH-1);rio_host::set_pointer(mx,my,pressed);}
 void switch_surface(bool live){
@@ -266,8 +273,9 @@ void shell_action(int id){
 LRESULT CALLBACK wndproc(HWND w,UINT m,WPARAM a,LPARAM b){
  switch(m){
  case WM_NCCALCSIZE:if(a)return 0;break;
- case WM_NCHITTEST:{POINT pt{GET_X_LPARAM(b),GET_Y_LPARAM(b)};ScreenToClient(w,&pt);RECT rr;GetClientRect(w,&rr);if(!IsZoomed(w)){int e=6;bool l=pt.x<e,r=pt.x>rr.right-e,t=pt.y<e,bot=pt.y>rr.bottom-e;if(t&&l)return HTTOPLEFT;if(t&&r)return HTTOPRIGHT;if(bot&&l)return HTBOTTOMLEFT;if(bot&&r)return HTBOTTOMRIGHT;if(l)return HTLEFT;if(r)return HTRIGHT;if(t)return HTTOP;if(bot)return HTBOTTOM;}if(!customize&&!hit(pt.x,pt.y)&&pt.y<36*ui_scale+ui_y&&pt.x>212*ui_scale+ui_x&&pt.x<1300*ui_scale+ui_x)return HTCAPTION;return HTCLIENT;}
- case WM_GETMINMAXINFO:{auto p=reinterpret_cast<MINMAXINFO*>(b);p->ptMinTrackSize={850,570};return 0;}
+ case WM_NCHITTEST:{POINT pt{GET_X_LPARAM(b),GET_Y_LPARAM(b)};ScreenToClient(w,&pt);RECT rr;GetClientRect(w,&rr);if(!IsZoomed(w)){int e=6;bool l=pt.x<e,r=pt.x>rr.right-e,t=pt.y<e,bot=pt.y>rr.bottom-e;if(t&&l)return HTTOPLEFT;if(t&&r)return HTTOPRIGHT;if(bot&&l)return HTBOTTOMLEFT;if(bot&&r)return HTBOTTOMRIGHT;if(l)return HTLEFT;if(r)return HTRIGHT;if(t)return HTTOP;if(bot)return HTBOTTOM;}if(!customize&&!hit(pt.x,pt.y)&&pt.y<36*ui_scale+ui_y&&pt.x>212*ui_scale+ui_x&&pt.x<(DW-140)*ui_scale+ui_x)return HTCAPTION;return HTCLIENT;}
+ case WM_GETMINMAXINFO:{auto p=reinterpret_cast<MINMAXINFO*>(b);MONITORINFO mon{};mon.cbSize=sizeof(mon);if(GetMonitorInfoW(MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST),&mon)){p->ptMaxPosition={mon.rcWork.left-mon.rcMonitor.left,mon.rcWork.top-mon.rcMonitor.top};p->ptMaxSize={mon.rcWork.right-mon.rcWork.left,mon.rcWork.bottom-mon.rcWork.top};p->ptMaxTrackSize=p->ptMaxSize;}p->ptMinTrackSize={960,640};return 0;}
+ case WM_DPICHANGED:{auto r=reinterpret_cast<RECT*>(b);if(r)SetWindowPos(w,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);measure(w);InvalidateRect(w,nullptr,FALSE);return 0;}
  case WM_SIZE:measure(w);InvalidateRect(w,nullptr,FALSE);return 0;
  case WM_ERASEBKGND:return 1;
  case RESPONSE:{std::unique_ptr<std::string> s(reinterpret_cast<std::string*>(b));response(*s);if(mode_change&&!running&&!stopping&&!starting){mode_change=false;begin(requested_mode);}InvalidateRect(w,nullptr,FALSE);return 0;}
@@ -341,7 +349,7 @@ int WINAPI WinMain(HINSTANCE h,HINSTANCE,LPSTR,int){
   wchar_t exe[32768];GetModuleFileNameW(nullptr,exe,32768);appdir=fs::path(exe).parent_path();
   PWSTR lp=nullptr;if(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&lp)!=S_OK)throw std::runtime_error("LocalAppData unavailable");data_root=fs::path(lp)/L"RiOSDesktop";CoTaskMemFree(lp);
   int n=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&n);
-  if(n==3&&(std::wstring(argv[1])==L"--self-test"||std::wstring(argv[1])==L"--all-test")){alltest_mode=std::wstring(argv[1])==L"--all-test";smoke_dir=fs::absolute(argv[2]);fs::create_directories(smoke_dir);data_root=smoke_dir/L"data";}LocalFree(argv);
+  if(n==3&&(std::wstring(argv[1])==L"--self-test"||std::wstring(argv[1])==L"--all-test")){alltest_mode=std::wstring(argv[1])==L"--all-test";smoke_dir=fs::absolute(argv[2]);fs::create_directories(smoke_dir);data_root=smoke_dir/L"data";}else if(n==3&&std::wstring(argv[1])==L"--lab-dir"){data_root=fs::absolute(argv[2]);}LocalFree(argv);
   fs::create_directories(data_root/L"Workspace");fs::create_directories(data_root);config_path=(data_root/L"remote.json").wstring();
   if(!rio_host::init()||!pack.open((appdir/L"rio_svg_assets.bin").u8string()))throw std::runtime_error("Missing native asset pack");
   load_cards();rio_ui_i18n::set(desktop_zh);rio_app_init(false);load_prefs();apply_locale();set_clock();rio_host::advance(250,tick);rio_host::refresh();
@@ -350,9 +358,9 @@ int WINAPI WinMain(HINSTANCE h,HINSTANCE,LPSTR,int){
   auto fontfile=appdir/L"GoogleSans-Regular.ttf";if(fs::is_regular_file(fontfile)){private_fonts.AddFontFile(fontfile.c_str());auto boldfile=appdir/L"GoogleSans-Bold.ttf";if(fs::is_regular_file(boldfile))private_fonts.AddFontFile(boldfile.c_str());INT n=0;FontFamily ff;private_fonts.GetFamilies(1,&ff,&n);if(n){wchar_t name[LF_FACESIZE]{};ff.GetFamilyName(name);family=std::make_unique<FontFamily>(name,&private_fonts);}}
   bg=CreateSolidBrush(BG);card=CreateSolidBrush(CARD);
   WNDCLASSEXW wc{};wc.cbSize=sizeof wc;wc.hInstance=h;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"RiOSDesktopNative";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hbrBackground=bg;RegisterClassExW(&wc);
-  RECT wa{};SystemParametersInfoW(SPI_GETWORKAREA,0,&wa,0);int ww=std::min(1440L,wa.right-wa.left-32),hh=std::min(960L,wa.bottom-wa.top-32);
+  RECT wa{};SystemParametersInfoW(SPI_GETWORKAREA,0,&wa,0);int ww=int((wa.right-wa.left)*.90),hh=int((wa.bottom-wa.top)*.90);
   hwnd=CreateWindowExW(0,wc.lpszClassName,L"RiOS Desktop",WS_POPUP|WS_THICKFRAME|WS_SYSMENU|WS_MINIMIZEBOX|WS_MAXIMIZEBOX,wa.left+(wa.right-wa.left-ww)/2,wa.top+(wa.bottom-wa.top-hh)/2,ww,hh,nullptr,nullptr,h,nullptr);
-  if(!hwnd)throw std::runtime_error("Window creation failed");init_controls();workspace_path=get(workspace_box);measure(hwnd);ShowWindow(hwnd,alltest_mode?SW_HIDE:SW_SHOW);UpdateWindow(hwnd);
+  if(!hwnd)throw std::runtime_error("Window creation failed");init_controls();workspace_path=get(workspace_box);measure(hwnd);ShowWindow(hwnd,alltest_mode?SW_HIDE:SW_MAXIMIZE);UpdateWindow(hwnd);
   if(!launch_backend())throw std::runtime_error("Bundled gateway runtime failed to start");
   smoke_start=last_tick=last_poll=std::chrono::steady_clock::now();
   begin(false);

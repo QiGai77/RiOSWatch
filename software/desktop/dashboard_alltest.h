@@ -15,7 +15,7 @@ void physical_swipe(int x,int y,int x2,int y2){
  auto move=[&](int xx,int yy,bool pressed){touch(int(std::lround(ui_x+(watchX+xx)*ui_scale)),int(std::lround(ui_y+(watchY+yy)*ui_scale)),pressed);};
  move(x,y,true);app_advance(25);for(int i=1;i<=24;i++){move(x+(x2-x)*i/24,y+(y2-y)*i/24,true);rio_host::advance(10,tick);}move(x2,y2,false);app_advance(160);
 }
-void draw_test_shell(){Bitmap bmp(1440,960,PixelFormat32bppARGB);Graphics g(&bmp);float scale=ui_scale,ux=ui_x,uy=ui_y;ui_scale=1;ui_x=ui_y=0;render(g);ui_scale=scale;ui_x=ux;ui_y=uy;}
+void draw_test_shell(){Bitmap bmp(1440,960,PixelFormat32bppARGB);Graphics g(&bmp);float scale=ui_scale,ux=ui_x,uy=ui_y,w=DW;ui_scale=1;ui_x=ui_y=0;DW=1440;render(g);ui_scale=scale;ui_x=ux;ui_y=uy;DW=w;}
 int shell_click_at(float x,float y){int id=hit(int(std::lround(ui_x+x*ui_scale)),int(std::lround(ui_y+y*ui_scale)));if(id)shell_action(id);return id;}
 void check_page(const char*name,RioPage p){record_test(name,rio_app_model()->page==p,"Actual LVGL page="+std::to_string(rio_app_model()->page));}
 void app_nav_test(){
@@ -55,7 +55,7 @@ void app_nav_test(){
  toggled=toggled&&shell_click_at(914,246+DC_LOG*46+20)==TOGGLE_BASE+DC_LOG;draw_test_shell();bool closed=shell_click_at(824,778)==CLOSE_CUSTOM&&!customize;
  auto expected=ALL_CARDS^(1u<<DC_FILES)^(1u<<DC_LOG);record_test("Desktop: real card manager click / toggle / done",click&&toggled&&closed&&cards==expected);
  cards=0;load_cards();record_test("Desktop: persist and restore card selection",cards==expected);
- draw_test_shell();int compact=watchX;cards=0;draw_test_shell();record_test("Desktop: card layout reflows into released space",watchX>compact);cards=old;save_cards();draw_test_shell();
+ draw_test_shell();int compact=watchX;cards=0;draw_test_shell();record_test("Desktop: card layout reflows into released space",watchX>compact);cards=old;save_cards();draw_test_shell();{Bitmap probe(int(DW),960,PixelFormat32bppARGB);Graphics gr(&probe);render(gr);}
  // Real synthetic inputs (no physical sensor claims).
  exp_battery=42;exp_heart=92;last_sensor=0;app_advance(50);
  auto&s=rio_app_model()->local_sensors;record_test("Experiment: battery / HR routed to native model",(s.valid&RIO_SENSOR_BATTERY)&&(s.valid&RIO_SENSOR_HEART)&&s.battery_pct==42&&s.heart_bpm==92,"Synthetic test values");

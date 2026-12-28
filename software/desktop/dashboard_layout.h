@@ -57,7 +57,7 @@ void smalltog(Graphics&g,RectF r,bool on){panel(g,r,r.Height/2,c(on?0x88d2ae:0x3
 void render(Graphics&g){
  hot.clear();g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);g.Clear(c(0x090b0e));g.TranslateTransform(ui_x,ui_y);g.ScaleTransform(ui_scale,ui_scale);
  LinearGradientBrush bgbrush(rect(0,0,DW,DH),c(0x101217),c(0x070809),LinearGradientModeVertical);g.FillRectangle(&bgbrush,rect(0,0,DW,DH));
- glow(g,105,825,265,290,0x7961a8,48);glow(g,1265,670,295,380,0x39776c,37);glow(g,635,400,400,370,0x526683,22);
+ glow(g,105,825,265,290,0x7961a8,48);glow(g,DW-175,670,295,380,0x39776c,37);glow(g,635,400,400,370,0x526683,22);
  const RioModel*m=rio_app_model();const auto&a=m->watch_services.agent;bool online=running&&m->online,pc=pending_review.is_object(),watch=m->approval_valid;
  Color main=c(0xe0e3eb),muted=c(0xa2a6af),dim=c(0x737982),mint=c(0xa5e4cb),blue=c(0xa9c7f5),amber=c(0xffd29b);
  const RioTask*t=nullptr;int queue=0;for(unsigned i=0;i<m->task_count;i++){auto&z=m->tasks[i];if(z.state==RIO_TASK_WAITING)++queue;if(z.id==m->selected_task)t=&z;}
@@ -77,10 +77,10 @@ void render(Graphics&g){
  button(g,rect(26,861,179,36),CUSTOMIZE,tr(L"Customize cards"));button(g,rect(26,903,179,34),ALLTEST,alltest_proc?tr(L"ALLTEST running"):tr(L"ALLTEST"),!alltest_proc&&!alltest_mode,3);
  txt(g,L"RiOS",rect(25,6,165,29),13,dim);
  // Top command row, condensed like the latest concept.
- for(int i=0;i<3;++i){float x=1302+i*46;RectF rr=rect(x,0,42,42);if(hover_id==MINWINDOW+i)panel(g,rr,7,c(i==2?0x733b3f:0x2b2e34),c(0x22242a),c(0,0));if(i==0)line(g,x+17,22,x+26,22,muted);if(i==1){Pen p(muted,1);g.DrawRectangle(&p,rect(x+17,17,9,9));}if(i==2){line(g,x+17,17,x+27,27,muted);line(g,x+27,17,x+17,27,muted);}clickzone(rr,MINWINDOW+i);}
- button(g,rect(520,9,278,28),CUSTOMIZE,tr(L"Configure workspace   ·   Cards"));button(g,rect(809,9,86,28),LANGUAGE_TOGGLE,desktop_zh?L"EN / 中":L"中 / EN");
+ for(int i=0;i<3;++i){float x=DW-138+i*46;RectF rr=rect(x,0,42,42);if(hover_id==MINWINDOW+i)panel(g,rr,7,c(i==2?0x733b3f:0x2b2e34),c(0x22242a),c(0,0));if(i==0)line(g,x+17,22,x+26,22,muted);if(i==1){Pen p(muted,1);g.DrawRectangle(&p,rect(x+17,17,9,9));}if(i==2){line(g,x+17,17,x+27,27,muted);line(g,x+27,17,x+17,27,muted);}clickzone(rr,MINWINDOW+i);}
+ float menuX=DW/2-200;button(g,rect(menuX,9,278,28),CUSTOMIZE,tr(L"Configure workspace   ·   Cards"));button(g,rect(menuX+289,9,86,28),LANGUAGE_TOGGLE,desktop_zh?L"EN / 中":L"中 / EN");
  bool right=visible(DC_GATEWAY)||visible(DC_DEVICES)||visible(DC_AGENT)||visible(DC_QUEUE)||visible(DC_APPROVAL)||pc||watch;
- float rightX=1071,centerRight=right?1052:1420,centerWidth=centerRight-244;
+ float rightX=DW-369,centerRight=right?rightX-19:DW-20,centerWidth=centerRight-244;
  centerX=(244+centerRight)/2;watchX=int(centerX-233);watchY=143;
  txt(g,names[nav],rect(244,54,420,38),27,main,true);txt(g,synthetic?tr(L"Native simulator  ·  466 × 466  ·  Experiment"):running?tr(L"Native simulator  ·  466 × 466  ·  Live gateway"):starting?tr(L"Starting local gateway…"):tr(L"Native simulator  ·  466 × 466  ·  Offline"),rect(244,92,480,23),13,muted);
  float topRight=centerRight-7;
@@ -149,9 +149,9 @@ void render(Graphics&g){
  if(alltest_proc||!alltest_root.empty()){float x=centerRight-178;button(g,rect(x,119,175,28),OPEN_REPORT,alltest_summary,!alltest_proc&&fs::exists(alltest_root/L"alltest.json"));}
  if(customize){
   SolidBrush shade(c(0x05070a,205));g.FillRectangle(&shade,rect(0,0,DW,DH));hot.clear();
-  RectF rr=rect(465,143,510,675);dash_rect(g,rr,0x252934);txt(g,tr(L"Customize Watch Lab"),rect(491,166,440,42),25,main,true);txt(g,tr(L"Choose visible cards · layout adapts automatically"),rect(491,209,440,25),13,muted);
-  for(int j=0;j<DC_COUNT;j++){float yy=246+j*46;RectF r=rect(490,yy,460,39);panel(g,r,13,c(0x30333b),c(0x202329),c(0x545963,100));txt(g,tr(card_names[j]),rect(505,yy,320,39),15,main);smalltog(g,rect(893,yy+9,41,21),visible(DashCard(j)));clickzone(r,TOGGLE_BASE+j);}
-  txt(g,tr(L"Pending approvals stay visible for safety."),rect(491,713,458,26),12,muted);
-  button(g,rect(490,759,211,38),RESET_CARDS,tr(L"Reset layout"));button(g,rect(711,759,239,38),CLOSE_CUSTOM,tr(L"Done"),true,3);
+  float modalX=(DW-1440)/2;RectF rr=rect(modalX+465,143,510,675);dash_rect(g,rr,0x252934);txt(g,tr(L"Customize Watch Lab"),rect(modalX+491,166,440,42),25,main,true);txt(g,tr(L"Choose visible cards · layout adapts automatically"),rect(modalX+491,209,440,25),13,muted);
+  for(int j=0;j<DC_COUNT;j++){float yy=246+j*46;RectF r=rect(modalX+490,yy,460,39);panel(g,r,13,c(0x30333b),c(0x202329),c(0x545963,100));txt(g,tr(card_names[j]),rect(modalX+505,yy,320,39),15,main);smalltog(g,rect(modalX+893,yy+9,41,21),visible(DashCard(j)));clickzone(r,TOGGLE_BASE+j);}
+  txt(g,tr(L"Pending approvals stay visible for safety."),rect(modalX+491,713,458,26),12,muted);
+  button(g,rect(modalX+490,759,211,38),RESET_CARDS,tr(L"Reset layout"));button(g,rect(modalX+711,759,239,38),CLOSE_CUSTOM,tr(L"Done"),true,3);
  }
 }
