@@ -135,11 +135,11 @@ void action(RioSmartIsland&i,Act a,unsigned row){auto*t=selected(i);if(!t)return
  else if(t->kind==WORKOUT){send(i.cb,RIO_ACT_ISLAND_CONTROL,(uint32_t(RIO_APP_WORKOUT)<<16)|2);i.expanded=false;}
  else if(t->kind==ALARM&&t->id==RIO_APP_ALARM)send(i.cb,RIO_ACT_ISLAND_SNOOZE);else if(t->kind==NOTICE)send(i.cb,RIO_ACT_ISLAND_NOTIFICATION_DRAFT,t->id);else{i.expanded=false;i.list=false;}break;
  case Act::Fold:i.expanded=false;i.list=false;break;case Act::Settings:send(i.cb,RIO_ACT_ISLAND_SETTINGS);break;default:break;}changed(i);}
-void event(lv_event_t*e){auto*b=(Binding*)lv_event_get_user_data(e);auto&i=*b->i;auto c=lv_event_get_code(e);if(c==LV_EVENT_PRESSED){i.press=intent(i,b->op,b->row);if(auto*d=lv_indev_active())lv_indev_get_point(d,&i.press.start);}
+void event(lv_event_t*e){auto c=lv_event_get_code(e);if(c!=LV_EVENT_PRESSED&&c!=LV_EVENT_LONG_PRESSED&&c!=LV_EVENT_PRESS_LOST&&c!=LV_EVENT_RELEASED)return;auto*b=(Binding*)lv_event_get_user_data(e);if(!b||!b->i)return;auto&i=*b->i;if(c==LV_EVENT_PRESSED){i.press=intent(i,b->op,b->row);if(auto*d=lv_indev_active())lv_indev_get_point(d,&i.press.start);}
  else if(c==LV_EVENT_LONG_PRESSED&&b->op==Act::Compact){i.press={};send(i.cb,RIO_ACT_ISLAND_SETTINGS);}
  else if(c==LV_EVENT_PRESS_LOST){i.press={};}
  else if(c==LV_EVENT_RELEASED){auto p=i.press;i.press={};if(!same(p,intent(i,b->op,b->row)))return;lv_point_t end=p.start;if(auto*d=lv_indev_active())lv_indev_get_point(d,&end);if(i.expanded&&p.start.y-end.y>35){action(i,Act::Fold,0);return;}lv_area_t area;lv_obj_get_coords(b->o,&area);if(end.x<area.x1||end.x>area.x2||end.y<area.y1||end.y>area.y2||abs(end.x-p.start.x)>35||abs(end.y-p.start.y)>35)return;action(i,b->op,b->row);}}
-void bind(RioSmartIsland&i,lv_obj_t*o,Act a,unsigned row=0){auto&b=i.bind[i.nb++];b={&i,a,row,o};lv_obj_add_flag(o,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(o,event,LV_EVENT_ALL,&b);}
+void bind(RioSmartIsland&i,lv_obj_t*o,Act a,unsigned row=0){if(i.nb>=sizeof i.bind/sizeof i.bind[0])return;auto&b=i.bind[i.nb++];b={&i,a,row,o};lv_obj_add_flag(o,LV_OBJ_FLAG_CLICKABLE);for(auto c:{LV_EVENT_PRESSED,LV_EVENT_LONG_PRESSED,LV_EVENT_PRESS_LOST,LV_EVENT_RELEASED})lv_obj_add_event_cb(o,event,c,&b);}
 }
 RioSmartIsland* rio_smart_island_create(lv_obj_t*p,RioCallbacks cb,void(*change)(void*),void*ctx){
  auto*i=new(std::nothrow)RioSmartIsland;if(!i)return nullptr;i->cb=cb;i->changed=change;i->ctx=ctx;i->root=box(p,0,0,466,466,0,0,LV_OPA_TRANSP);

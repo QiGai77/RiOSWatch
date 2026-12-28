@@ -76,7 +76,7 @@ void do_action(RioIsland&i,Op op){auto*t=focused(i);uint32_t id=t?t->id:0;switch
  case Op::Shots:if(id){send(i,RIO_ACT_SELECT_TASK,id);send(i,RIO_ACT_SHOTS,id);}break;
  case Op::Files:if(id){send(i,RIO_ACT_SELECT_TASK,id);send(i,RIO_ACT_FILES,id);}break;
  default:break;}}
-void event(lv_event_t* e){auto*a=(Action*)lv_event_get_user_data(e);auto&i=*a->owner;auto c=lv_event_get_code(e);
+void event(lv_event_t* e){auto c=lv_event_get_code(e);if(c!=LV_EVENT_PRESSED&&c!=LV_EVENT_PRESS_LOST&&c!=LV_EVENT_RELEASED)return;auto*a=(Action*)lv_event_get_user_data(e);if(!a||!a->owner)return;auto&i=*a->owner;
  if(c==LV_EVENT_PRESSED){i.press=intent(i,a->op,a->row);if(auto*ind=lv_indev_active())lv_indev_get_point(ind,&i.press.start);}
  else if(c==LV_EVENT_PRESS_LOST){i.press={};}
  else if(c==LV_EVENT_RELEASED){auto p=i.press;i.press={};auto now=intent(i,a->op,a->row);if(!same(p,now))return;lv_point_t end=p.start;if(auto*ind=lv_indev_active())lv_indev_get_point(ind,&end);lv_area_t area;lv_obj_get_coords(a->obj,&area);
@@ -86,7 +86,7 @@ void event(lv_event_t* e){auto*a=(Action*)lv_event_get_user_data(e);auto&i=*a->o
  if(abs(end.x-p.start.x)>30||abs(end.y-p.start.y)>30)return;
  if(a->op==Op::Row){if(p.state==255)send(i,RIO_ACT_APPROVAL_VIEW,p.id);else send(i,RIO_ACT_SELECT_TASK,p.id);}else do_action(i,a->op);}
 }
-void bind(RioIsland&i,lv_obj_t*o,Op op,unsigned row=0){auto&a=i.click[i.nclick++];a={&i,op,o,row};lv_obj_add_flag(o,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(o,event,LV_EVENT_ALL,&a);}
+void bind(RioIsland&i,lv_obj_t*o,Op op,unsigned row=0){if(i.nclick>=sizeof i.click/sizeof i.click[0])return;auto&a=i.click[i.nclick++];a={&i,op,o,row};lv_obj_add_flag(o,LV_OBJ_FLAG_CLICKABLE);for(auto c:{LV_EVENT_PRESSED,LV_EVENT_PRESS_LOST,LV_EVENT_RELEASED})lv_obj_add_event_cb(o,event,c,&a);}
 void setop(RioIsland&i,lv_obj_t*o,Op op){for(unsigned n=0;n<i.nclick;n++)if(i.click[n].obj==o)i.click[n].op=op;}
 void cta(RioIsland&i,int n,int x,int y,int w,int h,const char* name,Op op,uint32_t col,uint32_t tc){
  pos(i.cta[n],x,y,w,h);bg(i.cta[n],col);
