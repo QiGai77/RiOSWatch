@@ -1,3 +1,4 @@
+#include "rio_ui_i18n.h"
 #include "rio_task_island.h"
 #include "rio_glass.h"
 #if __has_include("src/misc/lv_text_private.h")
@@ -31,7 +32,7 @@ lv_obj_t* box(lv_obj_t* p,int x,int y,int w,int h,int radius,uint32_t c,lv_opa_t
  auto*o=lv_obj_create(p);lv_obj_remove_style_all(o);pos(o,x,y,w,h);lv_obj_set_style_radius(o,radius,0);lv_obj_set_style_bg_color(o,co(c),0);lv_obj_set_style_bg_opa(o,opacity,0);lv_obj_remove_flag(o,(lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE));return o;
 }
 const lv_font_t* latin(const lv_font_t* f){static lv_font_t bold=rio_google_sans_bold_16,regular=rio_google_sans_14,mid=rio_google_sans_16;bold.fallback=regular.fallback=mid.fallback=&rio_font_cjk;return f==&rio_google_sans_bold_16?&bold:f==&rio_google_sans_14?&regular:f==&rio_google_sans_16?&mid:f;}
-lv_obj_t* label(lv_obj_t* p,int x,int y,int w,int h,const lv_font_t* f,uint32_t c,const char* str,lv_text_align_t align=LV_TEXT_ALIGN_LEFT){auto*o=lv_label_create(p);lv_obj_remove_style_all(o);pos(o,x,y,w,h);lv_obj_set_style_text_font(o,latin(f),0);lv_obj_set_style_text_color(o,co(c),0);lv_obj_set_style_text_align(o,align,0);lv_label_set_long_mode(o,LV_LABEL_LONG_MODE_DOTS);lv_label_set_text(o,str);lv_obj_remove_flag(o,LV_OBJ_FLAG_CLICKABLE);return o;}
+lv_obj_t* label(lv_obj_t* p,int x,int y,int w,int h,const lv_font_t* f,uint32_t c,const char* str,lv_text_align_t align=LV_TEXT_ALIGN_LEFT){auto*o=lv_label_create(p);lv_obj_remove_style_all(o);pos(o,x,y,w,h);lv_obj_set_style_text_font(o,latin(f),0);lv_obj_set_style_text_color(o,co(c),0);lv_obj_set_style_text_align(o,align,0);lv_label_set_long_mode(o,LV_LABEL_LONG_MODE_DOTS);lv_label_set_text(o,rio_ui_i18n::caption(str));lv_obj_remove_flag(o,LV_OBJ_FLAG_CLICKABLE);return o;}
 void text(lv_obj_t* o,const char* s){if(strcmp(lv_label_get_text(o),s))lv_label_set_text(o,s);}
 void fg(lv_obj_t*o,uint32_t c){lv_obj_set_style_text_color(o,co(c),0);}
 void bg(lv_obj_t*o,uint32_t c){lv_obj_set_style_bg_color(o,co(c),0);}

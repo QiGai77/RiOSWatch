@@ -1,3 +1,4 @@
+#include "rio_ui_i18n.h"
 #include "rio_smart_island.h"
 #include "rio_glass.h"
 #include "rio_app.h"
@@ -25,7 +26,7 @@ void pos(lv_obj_t*o,int x,int y,int w,int h){lv_obj_align(o,LV_ALIGN_TOP_LEFT,x,
 void visible(lv_obj_t*o,bool v){if(v)lv_obj_remove_flag(o,LV_OBJ_FLAG_HIDDEN);else lv_obj_add_flag(o,LV_OBJ_FLAG_HIDDEN);}
 lv_obj_t*box(lv_obj_t*p,int x,int y,int w,int h,int r,uint32_t c,lv_opa_t a=LV_OPA_COVER){auto*o=lv_obj_create(p);lv_obj_remove_style_all(o);pos(o,x,y,w,h);lv_obj_set_style_radius(o,r,0);lv_obj_set_style_bg_color(o,co(c),0);lv_obj_set_style_bg_opa(o,a,0);lv_obj_remove_flag(o,(lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE));return o;}
 const lv_font_t* font(const lv_font_t*f){static lv_font_t f14=rio_google_sans_14,f16=rio_google_sans_16,b16=rio_google_sans_bold_16,f20=rio_google_sans_20;f14.fallback=f16.fallback=b16.fallback=f20.fallback=&rio_font_cjk;return f==&rio_google_sans_14?&f14:f==&rio_google_sans_16?&f16:f==&rio_google_sans_bold_16?&b16:f==&rio_google_sans_20?&f20:f;}
-lv_obj_t*label(lv_obj_t*p,int x,int y,int w,int h,const lv_font_t*f,uint32_t c,const char*s,lv_text_align_t align=LV_TEXT_ALIGN_LEFT){auto*o=lv_label_create(p);lv_obj_remove_style_all(o);pos(o,x,y,w,h);lv_obj_set_style_text_font(o,font(f),0);lv_obj_set_style_text_color(o,co(c),0);lv_obj_set_style_text_align(o,align,0);lv_label_set_long_mode(o,LV_LABEL_LONG_MODE_DOTS);lv_label_set_text(o,s);lv_obj_remove_flag(o,LV_OBJ_FLAG_CLICKABLE);return o;}
+lv_obj_t*label(lv_obj_t*p,int x,int y,int w,int h,const lv_font_t*f,uint32_t c,const char*s,lv_text_align_t align=LV_TEXT_ALIGN_LEFT){auto*o=lv_label_create(p);lv_obj_remove_style_all(o);pos(o,x,y,w,h);lv_obj_set_style_text_font(o,font(f),0);lv_obj_set_style_text_color(o,co(c),0);lv_obj_set_style_text_align(o,align,0);lv_label_set_long_mode(o,LV_LABEL_LONG_MODE_DOTS);lv_label_set_text(o,rio_ui_i18n::caption(s));lv_obj_remove_flag(o,LV_OBJ_FLAG_CLICKABLE);return o;}
 void text(lv_obj_t*o,const char*s){if(strcmp(lv_label_get_text(o),s))lv_label_set_text(o,s);}
 void fg(lv_obj_t*o,uint32_t c){lv_obj_set_style_text_color(o,co(c),0);}
 void bg(lv_obj_t*o,uint32_t c){lv_obj_set_style_bg_color(o,co(c),0);}

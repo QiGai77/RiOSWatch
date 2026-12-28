@@ -1,3 +1,4 @@
+#include "rio_ui_i18n.h"
 #include "rio_svg_live_apps.h"
 #include "rio_app.h"
 #include "rio_local_music.h"
@@ -26,7 +27,7 @@ static void vis(lv_obj_t*o,bool on){if(!o)return;if(on)lv_obj_remove_flag(o,LV_O
 static void move(lv_obj_t*o,int x,int y,int w,int h){lv_obj_set_pos(o,x,y);lv_obj_set_size(o,w,h);}
 static const lv_font_t* font(int sz){static lv_font_t f14=rio_google_sans_14,f16=rio_google_sans_16,f18=rio_google_sans_18,f20=rio_google_sans_20,f42=rio_google_sans_42,b16=rio_google_sans_bold_16,b26=rio_google_sans_bold_26;for(auto*p:{&f14,&f16,&f18,&f20,&f42,&b16,&b26})p->fallback=&rio_font_cjk;switch(sz){case 14:return &f14;case 16:return &f16;case 17:return &b16;case 18:return &f18;case 20:return &f20;case 26:return &b26;default:return &f42;}}
 static lv_obj_t* box(lv_obj_t*p,int x,int y,int w,int h,uint32_t c,int r=22){auto*b=lv_obj_create(p);plain(b);move(b,x,y,w,h);lv_obj_set_style_radius(b,r,0);lv_obj_set_style_bg_color(b,lv_color_hex(c),0);lv_obj_set_style_bg_opa(b,LV_OPA_COVER,0);return b;}
-static lv_obj_t* label(lv_obj_t*p,int x,int y,int w,int sz,uint32_t c,const char*s,lv_text_align_t align=LV_TEXT_ALIGN_CENTER){auto*l=lv_label_create(p);plain(l);lv_obj_set_pos(l,x,y);lv_obj_set_width(l,w);lv_obj_set_style_text_align(l,align,0);lv_obj_set_style_text_color(l,lv_color_hex(c),0);lv_obj_set_style_text_font(l,font(sz),0);lv_label_set_long_mode(l,LV_LABEL_LONG_DOT);lv_label_set_text(l,s);return l;}
+static lv_obj_t* label(lv_obj_t*p,int x,int y,int w,int sz,uint32_t c,const char*s,lv_text_align_t align=LV_TEXT_ALIGN_CENTER){auto*l=lv_label_create(p);plain(l);lv_obj_set_pos(l,x,y);lv_obj_set_width(l,w);lv_obj_set_style_text_align(l,align,0);lv_obj_set_style_text_color(l,lv_color_hex(c),0);lv_obj_set_style_text_font(l,font(sz),0);lv_label_set_long_mode(l,LV_LABEL_LONG_DOT);lv_label_set_text(l,rio_ui_i18n::caption(s));return l;}
 static void txt(lv_obj_t*o,const char*s){if(o&&strcmp(lv_label_get_text(o),s))lv_label_set_text(o,s);}
 static void send(View*v,RioAction a,uint32_t val=0){if(v->cb.dispatch)v->cb.dispatch(a,val,v->cb.ctx);}
 static void op(View*v,unsigned op){send(v,RIO_ACT_APP_ACTION,(unsigned(v->m.app)<<16)|op);}

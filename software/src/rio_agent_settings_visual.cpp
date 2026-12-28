@@ -1,3 +1,4 @@
+#include "rio_ui_i18n.h"
 #include "rio_agent_settings_visual.h"
 #include "rio_theme.h"
 #include "rio_svg_bridge.h"
@@ -43,7 +44,7 @@ void plain(lv_obj_t* o,uint32_t c,int rad=0,lv_opa_t opa=LV_OPA_COVER){
 lv_obj_t* box(lv_obj_t* p,int x,int y,int w,int h,uint32_t c=CARD,int rad=25){auto* o=lv_obj_create(p);plain(o,c,rad);lv_obj_set_pos(o,x,y);lv_obj_set_size(o,w,h);return o;}
 void border(lv_obj_t* o,uint32_t c,int w=1){lv_obj_set_style_border_color(o,col(c),0);lv_obj_set_style_border_width(o,w,0);}
 lv_obj_t* label(lv_obj_t* p,const char* s,int x,int y,int w,int n=16,uint32_t c=TXT,lv_text_align_t a=LV_TEXT_ALIGN_CENTER,bool wrap=false){
- auto* t=lv_label_create(p);lv_obj_set_pos(t,x,y);lv_obj_set_width(t,w);lv_obj_set_style_text_font(t,font(n),0);lv_obj_set_style_text_color(t,col(c),0);lv_obj_set_style_text_align(t,a,0);lv_label_set_long_mode(t,wrap?LV_LABEL_LONG_WRAP:LV_LABEL_LONG_DOT);lv_label_set_text(t,s?s:"");lv_obj_remove_flag(t,LV_OBJ_FLAG_CLICKABLE);return t;
+ auto* t=lv_label_create(p);lv_obj_set_pos(t,x,y);lv_obj_set_width(t,w);lv_obj_set_style_text_font(t,font(n),0);lv_obj_set_style_text_color(t,col(c),0);lv_obj_set_style_text_align(t,a,0);lv_label_set_long_mode(t,wrap?LV_LABEL_LONG_WRAP:LV_LABEL_LONG_DOT);lv_label_set_text(t,rio_ui_i18n::caption(s?s:""));lv_obj_remove_flag(t,LV_OBJ_FLAG_CLICKABLE);return t;
 }
 void bind(View* v,lv_obj_t* o,int page,RioAction act=RIO_ACT_HOME,uint32_t value=0){
  if(v->used>=72)return;auto& b=v->bindings[v->used++];b={v,page,act,value,o};lv_obj_add_flag(o,LV_OBJ_FLAG_CLICKABLE);

@@ -1,3 +1,4 @@
+#include "rio_ui_i18n.h"
 #include "rio_app.h"
 LV_FONT_DECLARE(rio_google_sans_14)
 LV_FONT_DECLARE(rio_google_sans_16)
@@ -229,11 +230,11 @@ void shortcuts(ChatView* h,const RioModel* m){
   text(b,title,0,14,w,&font18,fg,LV_TEXT_ALIGN_CENTER);
  };
  if(m->online&&!m->demo)
-  button(10,0,322,LV_SYMBOL_LIST "   Catch me up",0xB1CCFF,0x102745,brief_event);
+  button(10,0,322,(rio_ui_i18n::enabled()?LV_SYMBOL_LIST "   帮我回顾":LV_SYMBOL_LIST "   Catch me up"),0xB1CCFF,0x102745,brief_event);
  else
-  button(10,0,322,LV_SYMBOL_LIST "   My tasks",0xB1CCFF,0x102745,tasks_event);
- button(10,59,156,LV_SYMBOL_ENVELOPE "  Inbox",0x1D2F2B,0xA8E9C8,inbox_event);
- button(176,59,156,LV_SYMBOL_IMAGE "  Weather",0x29253B,0xD8C9FF,weather_event);
+  button(10,0,322,(rio_ui_i18n::enabled()?LV_SYMBOL_LIST "   我的任务":LV_SYMBOL_LIST "   My tasks"),0xB1CCFF,0x102745,tasks_event);
+ button(10,59,156,(rio_ui_i18n::enabled()?LV_SYMBOL_ENVELOPE "  收件箱":LV_SYMBOL_ENVELOPE "  Inbox"),0x1D2F2B,0xA8E9C8,inbox_event);
+ button(176,59,156,(rio_ui_i18n::enabled()?LV_SYMBOL_IMAGE "  天气":LV_SYMBOL_IMAGE "  Weather"),0x29253B,0xD8C9FF,weather_event);
 }
 void add_card(ChatView* h,const RioModel* m){
  if(m->approval_valid){
@@ -310,7 +311,7 @@ extern "C" lv_obj_t* rio_chat_create(lv_obj_t* parent,const RioModel* model,RioC
  h->input=lv_textarea_create(h->bar);lv_obj_remove_style_all(h->input);lv_obj_set_pos(h->input,51,13);lv_obj_set_size(h->input,176,32);
  lv_obj_set_style_bg_opa(h->input,LV_OPA_TRANSP,0);lv_obj_set_style_text_font(h->input,&font16,0);lv_obj_set_style_text_color(h->input,col(0xF5F5F7),0);
  lv_obj_set_style_text_color(h->input,col(0x8E9099),LV_PART_TEXTAREA_PLACEHOLDER);lv_obj_set_style_pad_top(h->input,5,0);lv_obj_set_style_pad_left(h->input,2,0);
- lv_textarea_set_one_line(h->input,true);lv_textarea_set_max_length(h->input,512);lv_textarea_set_placeholder_text(h->input,"Message RIO...");
+ lv_textarea_set_one_line(h->input,true);lv_textarea_set_max_length(h->input,512);lv_textarea_set_placeholder_text(h->input,rio_ui_i18n::caption("Message RIO..."));
  lv_obj_add_event_cb(h->input,input_event,LV_EVENT_ALL,h);
 
  h->mic=box(h->bar,232,10,38,38,0,19);lv_obj_add_flag(h->mic,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(h->mic,mic_event,LV_EVENT_ALL,h);
@@ -357,9 +358,9 @@ extern "C" void rio_chat_refresh(lv_obj_t* view,const RioModel* model){
  if(h->saving&&!model->chat_busy){
   h->saving=false;
   if(!std::strcmp(model->chat_status,"Saved"))close_panel(h);
-  else if(h->panel)lv_label_set_text(h->note,"Save failed · Retry");
+  else if(h->panel)lv_label_set_text(h->note,rio_ui_i18n::caption("Save failed · Retry"));
  }
- lv_label_set_text(h->status,model->demo?"Demo":model->chat_model[0]?model->chat_model:"Gateway");
+ lv_label_set_text(h->status,model->demo?"Demo":model->chat_model[0]?model->chat_model:rio_ui_i18n::caption("Gateway"));
  lv_obj_set_style_bg_color(h->avatar_status,lv_color_hex(model->online?0x26C990:model->demo?0xE5AD48:0x969AA5),0);
  lv_obj_remove_state(h->send,LV_STATE_USER_1);if(model->chat_busy)lv_obj_add_state(h->send,LV_STATE_USER_1);
  lv_label_set_text(h->send_label,model->chat_busy?LV_SYMBOL_CLOSE:LV_SYMBOL_UP);
@@ -378,8 +379,8 @@ extern "C" void rio_chat_refresh(lv_obj_t* view,const RioModel* model){
    if(!model->approval_valid&&!model->chat_draft[0]){
     if(!model->task_count){
      auto* intro=box(h->scroll,0,0,342,86,0,0);
-     text(intro,"What's next?",0,13,342,&font20,0xF5F5F7,LV_TEXT_ALIGN_CENTER);
-     text(intro,model->demo?"Demo mode · Local controls only":model->online?"Tasks, reminders and unread alerts":"Offline · Local controls only",
+     text(intro,rio_ui_i18n::caption("What's next?"),0,13,342,&font20,0xF5F5F7,LV_TEXT_ALIGN_CENTER);
+     text(intro,model->demo?"Demo mode · Local controls only":model->online?rio_ui_i18n::caption("Tasks, reminders and unread alerts"):"Offline · Local controls only",
           0,47,342,&font16,0xAEB7CA,LV_TEXT_ALIGN_CENTER);
     }
     shortcuts(h,model);

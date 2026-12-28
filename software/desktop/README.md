@@ -59,3 +59,7 @@ A WAN relay, external model account, physical microphone/sensors/calls and
 Windows mini-app installation are explicitly reported unverified.
 
 For the optional reverse-SSH test install the pinned `requirements-alltest.txt` into the portable Python runtime. Include `gateway/connectors/tests/test_registry.py` since the real Pi connector gate uses a local fake transport fixture rather than an external account. On Windows the SSH test restricts only its generated temporary key ACL, never the owner's SSH key.
+
+## 中文模式 / Language
+
+The native Windows shell defaults to Simplified Chinese; the 中/EN toggle switches the shell language and the shared LVGL presentation locale, retains Google Sans for Latin text with Microsoft YaHei UI for Chinese, and persists the choice alongside card visibility. It updates the watch reply-language preference without creating a new user profile or touching the current gateway session. Common native watch captions/home/chat/launcher and application controls have Chinese labels; untranslated specialized labels remain English. Commands, exact permission scope, model output, file and workspace names stay unmodified. The desktop locale is enabled only for the Windows target and does not change the current firmware default. The ALLTEST suite also verifies the bilingual toggle and native locale state.

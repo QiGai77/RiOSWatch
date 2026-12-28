@@ -3,6 +3,8 @@
 #include "rio_app.h"
 #include "rio_documents.h"
 #include "rio_launcher.h"
+#include "rio_ui_i18n.h"
+#include "desktop_locale.h"
 #include "rio_svg_host_assets.h"
 #include "rio_gateway_host.h"
 #include <windows.h>
@@ -43,7 +45,7 @@ std::vector<uint32_t> pixels(WATCH*WATCH);uint64_t last_frame=0;
 fs::path appdir, data_root, smoke_dir;std::string token, origin;std::wstring ca_path, config_path; json pending_review;
 HANDLE child=nullptr, job=nullptr, to_child=nullptr, from_child=nullptr;std::thread reader;
 std::chrono::steady_clock::time_point last_poll, last_tick, smoke_start;int smoke_step=0, exit_code=0;
-std::wstring wide(const std::string&s){if(s.empty())return{};int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),(int)s.size(),nullptr,0);if(n<=0)return L"[invalid text]";std::wstring w(n,L'\0');MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),(int)s.size(),w.data(),n);return w;}
+std::wstring wide(const std::string&s){if(s.empty())return{};int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),(int)s.size(),nullptr,0);if(n<=0)return tr(L"[invalid text]");std::wstring w(n,L'\0');MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),(int)s.size(),w.data(),n);return w;}
 std::string utf8(const std::wstring&w){if(w.empty())return{};int n=WideCharToMultiByte(CP_UTF8,0,w.data(),(int)w.size(),nullptr,0,nullptr,nullptr);std::string s(n,'\0');if(n)WideCharToMultiByte(CP_UTF8,0,w.data(),(int)w.size(),s.data(),n,nullptr,nullptr);return s;}
 std::wstring get(HWND h){int n=GetWindowTextLengthW(h);std::wstring w(n+1,L'\0');GetWindowTextW(h,w.data(),n+1);w.resize(n);return w;}
 void set(HWND h,const std::wstring&s){SetWindowTextW(h,s.c_str());}
@@ -81,16 +83,16 @@ void shutdown_backend(){
  close_handle(job);close_handle(child);if(reader.joinable())reader.join();close_handle(from_child);
 }
 void update_gateway(const json&r){
- if(!r.value("running",false)){synthetic=false;rio_app_set_local_sensors(nullptr);rio_app_set_gps_sources(0);running=false;stopping=false;starting=false;gateway.reset();remote_active=false;pending_review=nullptr;set(gateway_label,L"Gateway stopped");set(mode_label,L"Choose Experiment or Live");set(remote_label,L"Remote off");set(review_box,L"No PC action pending.");set_enabled();return;}
+ if(!r.value("running",false)){synthetic=false;rio_app_set_local_sensors(nullptr);rio_app_set_gps_sources(0);running=false;stopping=false;starting=false;gateway.reset();remote_active=false;pending_review=nullptr;set(gateway_label,tr(L"Gateway stopped"));set(mode_label,tr(L"Choose Experiment or Live"));set(remote_label,tr(L"Remote off"));set(review_box,tr(L"No PC action pending."));set_enabled();return;}
  running=true;starting=false;stopping=false;
- if(!gateway){try{gateway=std::make_unique<RioGatewayHost>("http://127.0.0.1:"+std::to_string(r.at("port").get<unsigned>()),token);}catch(...){set(gateway_label,L"Gateway connection failed");}}
- auto mode=r.value("mode",std::string{});synthetic=mode=="experiment";rio_app_set_gps_sources(synthetic?RIO_GPS_LOCAL:0);set(mode_label,synthetic?L"EXPERIMENT  ·  synthetic model and sensors":L"LIVE  ·  owner-approved PC workspace");
- set(gateway_label,L"Gateway 127.0.0.1:"+std::to_wstring(r.value("port",0))+L"  |  "+std::to_wstring(r.value("task_count",0))+L" tasks");
+ if(!gateway){try{gateway=std::make_unique<RioGatewayHost>("http://127.0.0.1:"+std::to_string(r.at("port").get<unsigned>()),token);}catch(...){set(gateway_label,tr(L"Gateway connection failed"));}}
+ auto mode=r.value("mode",std::string{});synthetic=mode=="experiment";rio_app_set_gps_sources(synthetic?RIO_GPS_LOCAL:0);set(mode_label,synthetic?tr(L"EXPERIMENT  ·  synthetic model and sensors"):tr(L"LIVE  ·  owner-approved PC workspace"));
+ set(gateway_label,tr(L"Gateway 127.0.0.1:")+std::to_wstring(r.value("port",0))+L"  |  "+std::to_wstring(r.value("task_count",0))+tr(L" tasks"));
  config_path=wide(r.value("config",std::string{}));origin=r.value("origin",std::string{});ca_path=wide(r.value("ca",std::string{}));remote_active=r.value("remote",false);
- set(remote_label,remote_active?L"Verified · "+wide(origin):L"Remote off · SSH + end-to-end HTTPS");
+ set(remote_label,remote_active?tr(L"Verified · ")+wide(origin):tr(L"Remote off · SSH + end-to-end HTTPS"));
  pending_review=r.value("pc_review",json(nullptr));
  if(pending_review.is_object())set(review_box,wide(pending_review.dump(2)));
- else set(review_box,mode=="live"&&!r.value("pc_connected",true)?L"PC pairing expired. Restart Live to pair again.":L"No PC action pending. Device-side approvals stay separate.");
+ else set(review_box,mode=="live"&&!r.value("pc_connected",true)?tr(L"PC pairing expired. Restart Live to pair again."):tr(L"No PC action pending. Device-side approvals stay separate."));
  set_enabled();
 }
 void response(std::string line){
@@ -106,14 +108,14 @@ void response(std::string line){
   }
   if(op!="status")backend_error.clear();
   if(j.contains("result")&&j["result"].is_object()&&j["result"].contains("running"))update_gateway(j["result"]);
- }catch(...){set(remote_label,L"Invalid backend response");}
+ }catch(...){set(remote_label,tr(L"Invalid backend response"));}
 }
 void begin(bool live){
  if(running||starting||stopping)return;
- if(live&&MessageBoxW(hwnd,L"Use the selected PC workspace in Live mode? Each PC operation requires separate owner review. No background command runs automatically.",L"RiOS Live",MB_OKCANCEL|MB_ICONWARNING)!=IDOK)return;
- try{token=random_token();starting=true;set(gateway_label,L"Starting local gateway...");set_enabled();
+ if(live&&MessageBoxW(hwnd,tr(L"Use the selected PC workspace in Live mode? Each PC operation requires separate owner review. No background command runs automatically."),tr(L"RiOS Live"),MB_OKCANCEL|MB_ICONWARNING)!=IDOK)return;
+ try{token=random_token();starting=true;set(gateway_label,tr(L"Starting local gateway..."));set_enabled();
  if(!write_line({{"op","start"},{"mode",live?"live":"experiment"},{"workspace",utf8(get(workspace_box))},{"token",token}}))throw std::runtime_error("backend disconnected");}
- catch(...){starting=false;set(gateway_label,L"Unable to start gateway");backend_error=L"Unable to start gateway";set_enabled();}
+ catch(...){starting=false;set(gateway_label,tr(L"Unable to start gateway"));backend_error=tr(L"Unable to start gateway");set_enabled();}
 }
 void command(int id){
  switch(id){
@@ -121,17 +123,17 @@ void command(int id){
  case STOP:if(running&&!stopping){stopping=true;gateway.reset();set_enabled();write_line({{"op","stop"}});}break;
  case CFG:if(!config_path.empty())ShellExecuteW(hwnd,L"open",L"notepad.exe", (L"\""+config_path+L"\"").c_str(),nullptr,SW_SHOWNORMAL);break;
  case REMOTE:
-  if(running&&!remote_busy&&MessageBoxW(hwnd,L"Connect to your configured SSH relay? Only the TLS gateway port is forwarded. You must own and trust the relay and its SSH host key.",L"Enable remote connection",MB_OKCANCEL|MB_ICONWARNING)==IDOK){
-   remote_busy=true;set(remote_label,L"Connecting and verifying public HTTPS...");set_enabled();write_line({{"op","start_remote"}});}
+  if(running&&!remote_busy&&MessageBoxW(hwnd,tr(L"Connect to your configured SSH relay? Only the TLS gateway port is forwarded. You must own and trust the relay and its SSH host key."),tr(L"Enable remote connection"),MB_OKCANCEL|MB_ICONWARNING)==IDOK){
+   remote_busy=true;set(remote_label,tr(L"Connecting and verifying public HTTPS..."));set_enabled();write_line({{"op","start_remote"}});}
   break;
  case ENDREMOTE:if(remote_active&&!remote_busy){remote_busy=true;set_enabled();write_line({{"op","stop_remote"}});}break;
  case COPY:{
    if(!remote_active)break;
    std::wstring data=L"HTTPS origin: "+wide(origin)+L"\r\nBearer token: "+wide(token)+L"\r\nWatch CA (PEM file): "+ca_path;
    if(OpenClipboard(hwnd)){EmptyClipboard();auto mem=GlobalAlloc(GMEM_MOVEABLE,(data.size()+1)*sizeof(wchar_t));if(mem){auto ptr=GlobalLock(mem);if(ptr){memcpy(ptr,data.c_str(),(data.size()+1)*sizeof(wchar_t));GlobalUnlock(mem);if(!SetClipboardData(CF_UNICODETEXT,mem))GlobalFree(mem);}else GlobalFree(mem);}CloseClipboard();}
-   MessageBoxW(hwnd,L"Pairing data copied to clipboard. Keep the bearer token private; restarting the gateway rotates it.",L"RiOS pairing",MB_OK);break;}
+   MessageBoxW(hwnd,tr(L"Pairing data copied to clipboard. Keep the bearer token private; restarting the gateway rotates it."),tr(L"RiOS pairing"),MB_OK);break;}
  case REVIEW:case REJECT:if(pending_review.is_object()){
-   auto exact=wide(pending_review.dump(2));if(id==REJECT||MessageBoxW(hwnd,exact.c_str(),L"Approve this exact PC action?",MB_YESNO|MB_ICONWARNING)==IDYES){
+   auto exact=wide(pending_review.dump(2));if(id==REJECT||MessageBoxW(hwnd,exact.c_str(),tr(L"Approve this exact PC action?"),MB_YESNO|MB_ICONWARNING)==IDYES){
      write_line({{"op","pc_decide"},{"id",pending_review.at("id")},{"digest",pending_review.at("digest")},{"allow",id==REVIEW}});pending_review=nullptr;set_enabled();}
   }break;
  case CROWN:rio_app_input_crown_click();break;
@@ -141,7 +143,7 @@ void command(int id){
 }
 void init_controls(){
  auto hidden=[&](const wchar_t*text){return CreateWindowExW(0,L"EDIT",text,WS_CHILD,0,0,1,1,hwnd,nullptr,GetModuleHandleW(nullptr),nullptr);};
- workspace_box=hidden((data_root/L"Workspace").c_str());gateway_label=hidden(L"Gateway stopped");remote_label=hidden(L"Remote off");review_box=hidden(L"");mode_label=hidden(L"");
+ workspace_box=hidden((data_root/L"Workspace").c_str());gateway_label=hidden(tr(L"Gateway stopped"));remote_label=hidden(tr(L"Remote off"));review_box=hidden(L"");mode_label=hidden(L"");
 }
 // Native Win32/GDI+ design system in a fixed 1440x960 reference coordinate space.
 // Only the outer shell is drawn here; all watch pixels and touch actions are LVGL.
@@ -174,8 +176,10 @@ void glow(Graphics&g,float x,float y,float rx,float ry,unsigned rgb, int opacity
  GraphicsPath path;path.AddEllipse(rect(x-rx,y-ry,rx*2,ry*2));PathGradientBrush b(&path);b.SetCenterPoint(PointF(x,y));b.SetCenterColor(c(rgb,opacity));Color edge=c(rgb,0);INT count=1;b.SetSurroundColors(&edge,&count);g.FillPath(&b,&path);
 }
 void txt(Graphics&g,const std::wstring&s,RectF r,float size,Color color,bool bold=false,int align=0,bool mono=false){
- FontFamily fallback(mono?L"Consolas":L"Segoe UI");FontFamily* ff=(!mono&&family&&family->GetLastStatus()==Ok)?family.get():&fallback;
- Font f(ff,size,bold?FontStyleBold:FontStyleRegular,UnitPixel);if(f.GetLastStatus()!=Ok){Font alt(&fallback,size,bold?FontStyleBold:FontStyleRegular,UnitPixel);SolidBrush br(color);StringFormat sf;sf.SetAlignment(align==1?StringAlignmentCenter:align==2?StringAlignmentFar:StringAlignmentNear);sf.SetLineAlignment(StringAlignmentCenter);sf.SetTrimming(StringTrimmingEllipsisCharacter);sf.SetFormatFlags(StringFormatFlagsNoWrap);g.DrawString(s.c_str(),int(s.size()),&alt,r,&sf,&br);return;}
+ bool han=std::any_of(s.begin(),s.end(),[](wchar_t c){return (c>=0x2e80&&c<=0x9fff)||(c>=0xf900&&c<=0xfaff);});
+ FontFamily fallback(han?L"Microsoft YaHei UI":mono?L"Consolas":L"Segoe UI");FontFamily backup(han?L"Microsoft YaHei":L"Segoe UI");FontFamily* fallbackFamily=fallback.GetLastStatus()==Ok?&fallback:&backup;
+ FontFamily* ff=(!han&&!mono&&family&&family->GetLastStatus()==Ok)?family.get():fallbackFamily;if(han)size=std::max(size,12.0f);
+ Font f(ff,size,bold?FontStyleBold:FontStyleRegular,UnitPixel);if(f.GetLastStatus()!=Ok){Font alt(fallbackFamily,size,bold?FontStyleBold:FontStyleRegular,UnitPixel);SolidBrush br(color);StringFormat sf;sf.SetAlignment(align==1?StringAlignmentCenter:align==2?StringAlignmentFar:StringAlignmentNear);sf.SetLineAlignment(StringAlignmentCenter);sf.SetTrimming(StringTrimmingEllipsisCharacter);sf.SetFormatFlags(StringFormatFlagsNoWrap);g.DrawString(s.c_str(),int(s.size()),&alt,r,&sf,&br);return;}
  SolidBrush br(color);StringFormat sf;sf.SetAlignment(align==1?StringAlignmentCenter:align==2?StringAlignmentFar:StringAlignmentNear);sf.SetLineAlignment(StringAlignmentCenter);sf.SetTrimming(StringTrimmingEllipsisCharacter);sf.SetFormatFlags(StringFormatFlagsNoWrap);g.DrawString(s.c_str(),int(s.size()),&f,r,&sf,&br);
 }
 void icon(Graphics&g,int kind,float x,float y,Color co){
@@ -218,7 +222,7 @@ void frame(Graphics&g){
  Bitmap b(WATCH,WATCH,WATCH*4,PixelFormat32bppARGB,reinterpret_cast<BYTE*>(pixels.data()));
  GraphicsPath cp;cp.AddEllipse(rect(WATCH_X,WATCH_Y,WATCH,WATCH));auto st=g.Save();g.SetClip(&cp);g.SetInterpolationMode(InterpolationModeHighQualityBicubic);g.DrawImage(&b,rect(WATCH_X,WATCH_Y,WATCH,WATCH));g.Restore(st);
 }
-std::wstring task_state(const RioTask&t){switch(t.state){case RIO_TASK_RUNNING:return L"Running";case RIO_TASK_WAITING:return L"Queued";case RIO_TASK_PAUSED:return L"Paused";case RIO_TASK_DONE:return L"Ready";case RIO_TASK_FAILED:return L"Failed";default:return L"Cancelled";}}
+std::wstring task_state(const RioTask&t){switch(t.state){case RIO_TASK_RUNNING:return tr(L"Running");case RIO_TASK_WAITING:return tr(L"Queued");case RIO_TASK_PAUSED:return tr(L"Paused");case RIO_TASK_DONE:return tr(L"Ready");case RIO_TASK_FAILED:return tr(L"Failed");default:return tr(L"Cancelled");}}
 Color task_color(const RioTask&t){return c(t.state==RIO_TASK_DONE?0x9ee4c1:t.state==RIO_TASK_FAILED?0xf39189:t.state==RIO_TASK_RUNNING?0xa8c7f7:0x9c9ea8);}
 void progress(Graphics&g,float x,float y,float w,int value,Color accent){
  for(int j=0;j<7;++j){float ww=(w-24)/7;float px=x+j*(ww+4);panel(g,rect(px,y,ww,5),2.5,c(0x303239),c(0x282a30),c(0x303239,0));
@@ -232,7 +236,7 @@ void switch_surface(bool live){
  if(starting||stopping)return;
  if(!running){begin(live);return;}
  if(synthetic==!live)return;
- if(MessageBoxW(hwnd,L"Switch mode? The current gateway session will stop. Active tasks may be interrupted.",L"RiOS Desktop",MB_OKCANCEL|MB_ICONWARNING)!=IDOK)return;
+ if(MessageBoxW(hwnd,tr(L"Switch mode? The current gateway session will stop. Active tasks may be interrupted."),L"RiOS Desktop",MB_OKCANCEL|MB_ICONWARNING)!=IDOK)return;
  requested_mode=live;mode_change=true;command(STOP);
 }
 void shell_action(int id){
@@ -241,11 +245,11 @@ void shell_action(int id){
  if(id>=GEST_TAP&&id<=GEST_VOICE){gesture=id-GEST_TAP;return;}
  if(id>=300&&id<300+RIO_MAX_TASKS){auto*m=rio_app_model();if(unsigned(id-300)<m->task_count){rio_app_dispatch(RIO_ACT_TASKS,0,nullptr);rio_app_dispatch(RIO_ACT_SELECT_TASK,m->tasks[id-300].id,nullptr);}return;}
  switch(id){
- case CUSTOMIZE:customize=true;break;case CLOSE_CUSTOM:customize=false;save_cards();break;case RESET_CARDS:cards=ALL_CARDS;save_cards();break;
+ case CUSTOMIZE:customize=true;break;case LANGUAGE_TOGGLE:desktop_zh=!desktop_zh;save_cards();apply_locale();break;case CLOSE_CUSTOM:customize=false;save_cards();break;case RESET_CARDS:cards=ALL_CARDS;save_cards();break;
  case ALLTEST:launch_alltest();break;
  case OPEN_REPORT:if(!alltest_proc&&fs::is_regular_file(alltest_root/L"alltest.txt"))ShellExecuteW(hwnd,L"open",(alltest_root/L"alltest.txt").c_str(),nullptr,nullptr,SW_SHOWNORMAL);break;
- case SCREENSHOT:{auto dir=data_root/L"captures";fs::create_directories(dir);auto path=dir/(L"watch-"+std::to_wstring(GetTickCount64())+L".png");if(rio_host::snapshot(path.u8string())){note(L"capture",L"Native framebuffer saved");ShellExecuteW(hwnd,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL);}break;}
- case OPEN_RESULT_FILES:{auto*m=rio_app_model();const RioTask*t=nullptr;for(unsigned i=0;i<m->task_count;++i)if(m->tasks[i].id==m->selected_task&&(m->tasks[i].files||m->tasks[i].shots))t=&m->tasks[i];if(!t)for(unsigned i=0;i<m->task_count;++i)if(m->tasks[i].files||m->tasks[i].shots){t=&m->tasks[i];break;}if(t){auto id=t->id;bool files=t->files>0;rio_app_dispatch(RIO_ACT_TASKS,0,nullptr);rio_app_dispatch(RIO_ACT_SELECT_TASK,id,nullptr);rio_app_dispatch(files?RIO_ACT_FILES:RIO_ACT_SHOTS,id,nullptr);note(L"files",L"Opened native attachment view");}break;}
+ case SCREENSHOT:{auto dir=data_root/L"captures";fs::create_directories(dir);auto path=dir/(L"watch-"+std::to_wstring(GetTickCount64())+L".png");if(rio_host::snapshot(path.u8string())){note(tr(L"capture"),tr(L"Native framebuffer saved"));ShellExecuteW(hwnd,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL);}break;}
+ case OPEN_RESULT_FILES:{auto*m=rio_app_model();const RioTask*t=nullptr;for(unsigned i=0;i<m->task_count;++i)if(m->tasks[i].id==m->selected_task&&(m->tasks[i].files||m->tasks[i].shots))t=&m->tasks[i];if(!t)for(unsigned i=0;i<m->task_count;++i)if(m->tasks[i].files||m->tasks[i].shots){t=&m->tasks[i];break;}if(t){auto id=t->id;bool files=t->files>0;rio_app_dispatch(RIO_ACT_TASKS,0,nullptr);rio_app_dispatch(RIO_ACT_SELECT_TASK,id,nullptr);rio_app_dispatch(files?RIO_ACT_FILES:RIO_ACT_SHOTS,id,nullptr);note(tr(L"files"),tr(L"Opened native attachment view"));}break;}
  case BAT_DOWN:exp_battery=std::max(0,exp_battery-5);last_sensor=0;break;case BAT_UP:exp_battery=std::min(100,exp_battery+5);last_sensor=0;break;
  case HR_DOWN:exp_heart=std::max(20,exp_heart-5);last_sensor=0;break;case HR_UP:exp_heart=std::min(250,exp_heart+5);last_sensor=0;break;
  case GPS_TOGGLE:if(synthetic){exp_gps=!exp_gps;rio_app_set_gps_sources(exp_gps?RIO_GPS_LOCAL:0);}break;
@@ -253,8 +257,8 @@ void shell_action(int id){
  case OPEN_WATCH_REVIEW:if(rio_app_model()->approval_valid){rio_app_dispatch(RIO_ACT_TASKS,0,nullptr);rio_app_dispatch(RIO_ACT_APPROVAL_VIEW,rio_app_model()->approval.id,nullptr);}break;
  case OPEN_CHAT:rio_app_dispatch(RIO_ACT_CHAT,0,nullptr);break;case OPEN_APPS:rio_app_dispatch(RIO_ACT_APPS,0,nullptr);break;
  case OPEN_WATCH_SETTINGS:rio_app_dispatch(RIO_ACT_AGENT_SETTINGS,0,nullptr);break;
- case STOP_GATEWAY:if(MessageBoxW(hwnd,L"Stop the local gateway? Active tasks may be interrupted.",L"RiOS Desktop",MB_OKCANCEL|MB_ICONWARNING)==IDOK)command(STOP);break;
- case WORK_PICK:if(!running&&!starting){BROWSEINFOW bi{};bi.hwndOwner=hwnd;bi.lpszTitle=L"Select the owner-approved PC workspace";bi.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE;auto pid=SHBrowseForFolderW(&bi);if(pid){wchar_t path[MAX_PATH];if(SHGetPathFromIDListW(pid,path)){workspace_path=path;set(workspace_box,workspace_path);}CoTaskMemFree(pid);}}break;
+ case STOP_GATEWAY:if(MessageBoxW(hwnd,tr(L"Stop the local gateway? Active tasks may be interrupted."),L"RiOS Desktop",MB_OKCANCEL|MB_ICONWARNING)==IDOK)command(STOP);break;
+ case WORK_PICK:if(!running&&!starting){BROWSEINFOW bi{};bi.hwndOwner=hwnd;bi.lpszTitle=tr(L"Select the owner-approved PC workspace");bi.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE;auto pid=SHBrowseForFolderW(&bi);if(pid){wchar_t path[MAX_PATH];if(SHGetPathFromIDListW(pid,path)){workspace_path=path;set(workspace_box,workspace_path);}CoTaskMemFree(pid);}}break;
  case MINWINDOW:ShowWindow(hwnd,SW_MINIMIZE);break;case MAXWINDOW:ShowWindow(hwnd,IsZoomed(hwnd)?SW_RESTORE:SW_MAXIMIZE);break;case CLOSEWINDOW:PostMessageW(hwnd,WM_CLOSE,0,0);break;
  default:command(id);break;
  }
@@ -285,7 +289,7 @@ void load_prefs(){
   if(!fs::is_regular_file(p))return;
   std::ifstream f(p,std::ios::binary);std::array<uint8_t,RIO_DAILY_RECORD_BYTES> b{};RioDailySettings d{};
   if(f.read(reinterpret_cast<char*>(b.data()),b.size())&&f.peek()==EOF&&rio_daily::prefs_decode(b.data(),b.size(),d))rio_app_set_daily_settings(d);
-  else MessageBoxW(hwnd,L"Saved watch preferences are invalid; defaults will be used.",L"RiOS Desktop",MB_OK|MB_ICONWARNING);
+  else MessageBoxW(hwnd,tr(L"Saved watch preferences are invalid; defaults will be used."),L"RiOS Desktop",MB_OK|MB_ICONWARNING);
 }
 void save_prefs(){
   std::array<uint8_t,RIO_DAILY_RECORD_BYTES> b{};auto d=rio_app_get_daily_settings();
@@ -340,7 +344,7 @@ int WINAPI WinMain(HINSTANCE h,HINSTANCE,LPSTR,int){
   if(n==3&&(std::wstring(argv[1])==L"--self-test"||std::wstring(argv[1])==L"--all-test")){alltest_mode=std::wstring(argv[1])==L"--all-test";smoke_dir=fs::absolute(argv[2]);fs::create_directories(smoke_dir);data_root=smoke_dir/L"data";}LocalFree(argv);
   fs::create_directories(data_root/L"Workspace");fs::create_directories(data_root);config_path=(data_root/L"remote.json").wstring();
   if(!rio_host::init()||!pack.open((appdir/L"rio_svg_assets.bin").u8string()))throw std::runtime_error("Missing native asset pack");
-  rio_app_init(false);load_prefs();set_clock();rio_host::advance(250,tick);rio_host::refresh();
+  load_cards();rio_ui_i18n::set(desktop_zh);rio_app_init(false);load_prefs();apply_locale();set_clock();rio_host::advance(250,tick);rio_host::refresh();
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   GdiplusStartupInput gdip; if(GdiplusStartup(&gdip_token,&gdip,nullptr)!=Ok)throw std::runtime_error("GDI+ initialization failed");
   auto fontfile=appdir/L"GoogleSans-Regular.ttf";if(fs::is_regular_file(fontfile)){private_fonts.AddFontFile(fontfile.c_str());auto boldfile=appdir/L"GoogleSans-Bold.ttf";if(fs::is_regular_file(boldfile))private_fonts.AddFontFile(boldfile.c_str());INT n=0;FontFamily ff;private_fonts.GetFamilies(1,&ff,&n);if(n){wchar_t name[LF_FACESIZE]{};ff.GetFamilyName(name);family=std::make_unique<FontFamily>(name,&private_fonts);}}
@@ -348,7 +352,7 @@ int WINAPI WinMain(HINSTANCE h,HINSTANCE,LPSTR,int){
   WNDCLASSEXW wc{};wc.cbSize=sizeof wc;wc.hInstance=h;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"RiOSDesktopNative";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hbrBackground=bg;RegisterClassExW(&wc);
   RECT wa{};SystemParametersInfoW(SPI_GETWORKAREA,0,&wa,0);int ww=std::min(1440L,wa.right-wa.left-32),hh=std::min(960L,wa.bottom-wa.top-32);
   hwnd=CreateWindowExW(0,wc.lpszClassName,L"RiOS Desktop",WS_POPUP|WS_THICKFRAME|WS_SYSMENU|WS_MINIMIZEBOX|WS_MAXIMIZEBOX,wa.left+(wa.right-wa.left-ww)/2,wa.top+(wa.bottom-wa.top-hh)/2,ww,hh,nullptr,nullptr,h,nullptr);
-  if(!hwnd)throw std::runtime_error("Window creation failed");init_controls();workspace_path=get(workspace_box);load_cards();measure(hwnd);ShowWindow(hwnd,alltest_mode?SW_HIDE:SW_SHOW);UpdateWindow(hwnd);
+  if(!hwnd)throw std::runtime_error("Window creation failed");init_controls();workspace_path=get(workspace_box);measure(hwnd);ShowWindow(hwnd,alltest_mode?SW_HIDE:SW_SHOW);UpdateWindow(hwnd);
   if(!launch_backend())throw std::runtime_error("Bundled gateway runtime failed to start");
   smoke_start=last_tick=last_poll=std::chrono::steady_clock::now();
   begin(false);

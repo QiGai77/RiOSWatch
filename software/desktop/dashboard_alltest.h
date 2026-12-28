@@ -48,7 +48,8 @@ void app_nav_test(){
  rio_app_dispatch(RIO_ACT_APPS,0,nullptr);app_advance(150);auto a=rio_app_model()->app_focus;physical_swipe(335,207,120,207);record_test("Swipe: native launcher advances to Connected group",rio_app_model()->page==RIO_APPS&&rio_app_model()->app_focus==RIO_APP_NOTIFICATIONS,"Focus="+std::to_string(rio_app_model()->app_focus)+", previous="+std::to_string(a));
  rio_app_input_plus();app_advance(80);auto plus=rio_app_model()->app_focus;rio_app_input_minus();app_advance(80);record_test("Physical + / − controls",plus!=rio_app_model()->app_focus,"Launcher focus changed");
  rio_app_set_daily_settings(restore);
- auto old=cards;cards=ALL_CARDS;draw_test_shell();bool click=shell_click_at(110,879)==CUSTOMIZE&&customize;draw_test_shell();
+ auto old=cards;bool oldLocale=desktop_zh;cards=ALL_CARDS;draw_test_shell();
+ bool lng=shell_click_at(852,23)==LANGUAGE_TOGGLE&&desktop_zh!=oldLocale;app_advance(120);bool nativeLocale=rio_ui_i18n::enabled()==desktop_zh&&rio_app_model()->ui_language==(desktop_zh?0:1);draw_test_shell();bool back=shell_click_at(852,23)==LANGUAGE_TOGGLE&&desktop_zh==oldLocale;app_advance(120);record_test("Desktop: bilingual mode / native language / persisted layout",lng&&nativeLocale&&back);draw_test_shell();bool click=shell_click_at(110,879)==CUSTOMIZE&&customize;draw_test_shell();
  // Click the actual FILE / LOG switches in the card manager.
  bool toggled=shell_click_at(914,246+DC_FILES*46+20)==TOGGLE_BASE+DC_FILES;draw_test_shell();
  toggled=toggled&&shell_click_at(914,246+DC_LOG*46+20)==TOGGLE_BASE+DC_LOG;draw_test_shell();bool closed=shell_click_at(824,778)==CLOSE_CUSTOM&&!customize;
@@ -84,6 +85,6 @@ void write_alltest_report(){
  int pass=0,fail=0,skip=0;for(const auto&r:test_rows){auto s=r.value("status",std::string());if(s=="pass")++pass;else if(s=="fail")++fail;else ++skip;}
  json result={{"passed",pass},{"failed",fail},{"skipped",skip},{"scope","Actual Win32/LVGL + localhost gateway + Pi SDK fixture; not exhaustive physical testing"},{"rows",test_rows}};
  std::ofstream f(smoke_dir/L"alltest.json");f<<result.dump(2)<<"\n";
- std::ofstream text(smoke_dir/L"alltest.txt");text<<"RiOS ALLTEST\n"<<pass<<" passed / "<<fail<<" failed / "<<skip<<" skipped\n\n";for(const auto&r:test_rows)text<<r.value("status",std::string())<<"  "<<r.value("test",std::string())<<"  "<<r.value("details",std::string())<<"\n";
+ std::ofstream text(smoke_dir/L"alltest.txt");text<<"RiOS ALLTEST\n"<<pass<<" passed / "<<fail<<" failed / "<<skip<<" skipped\n";if(desktop_zh)text<<pass<<" 项通过 / "<<fail<<" 项失败 / "<<skip<<" 项跳过\n";text<<"\n";for(const auto&r:test_rows)text<<r.value("status",std::string())<<"  "<<r.value("test",std::string())<<"  "<<r.value("details",std::string())<<"\n";
  exit_code=fail?1:0;alive=false;
 }

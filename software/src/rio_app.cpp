@@ -1,3 +1,4 @@
+#include "rio_ui_i18n.h"
 #include "rio_svg_bridge.h"
 #include "rio_ui_fonts.h"
 #include "rio_launcher.h"
@@ -385,14 +386,14 @@ void button_event(lv_event_t *e){auto a=(RioAction)(uintptr_t)lv_event_get_user_
 const lv_font_t* localized(const lv_font_t* f){return rio_ui_fonts::legacy_size(f);}
 
 lv_obj_t* label(lv_obj_t* parent,const char *str,int y,int w=375,const lv_font_t* f=&lv_font_montserrat_18,lv_color_t c=rio_theme::color(0xF3F4FA)){
- auto*l=lv_label_create(parent);lv_label_set_text(l,str);lv_obj_set_width(l,w);lv_obj_set_style_text_align(l,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_style_text_color(l,c,0);lv_obj_set_style_text_font(l,localized(f),0);lv_label_set_long_mode(l,LV_LABEL_LONG_WRAP);lv_obj_align(l,LV_ALIGN_TOP_MID,0,y);return l;
+ auto*l=lv_label_create(parent);lv_label_set_text(l,rio_ui_i18n::caption(str));lv_obj_set_width(l,w);lv_obj_set_style_text_align(l,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_style_text_color(l,c,0);lv_obj_set_style_text_font(l,localized(f),0);lv_label_set_long_mode(l,LV_LABEL_LONG_WRAP);lv_obj_align(l,LV_ALIGN_TOP_MID,0,y);return l;
 }
 lv_obj_t* shell(lv_obj_t* parent){
  auto*v=lv_obj_create(parent);lv_obj_set_size(v,466,466);lv_obj_set_pos(v,0,0);lv_obj_remove_flag(v,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_style_border_width(v,0,0);lv_obj_set_style_pad_all(v,0,0);lv_obj_set_style_bg_color(v,lv_color_black(),0);return v;
 }
 lv_obj_t* control(lv_obj_t* v,const char* text,int x,int y,int w,int h,uint32_t color){
  auto*b=lv_button_create(v);lv_obj_set_pos(b,x,y);lv_obj_set_size(b,w,h);lv_obj_set_style_radius(b,25,0);lv_obj_set_style_bg_color(b,rio_theme::color(color),0);
- auto*l=lv_label_create(b);lv_label_set_text(l,text);lv_obj_set_style_text_font(l,localized(&lv_font_montserrat_18),0);lv_obj_center(l);return b;
+ auto*l=lv_label_create(b);lv_label_set_text(l,rio_ui_i18n::caption(text));lv_obj_set_style_text_font(l,localized(&lv_font_montserrat_18),0);lv_obj_center(l);return b;
 }
 struct ApprovalBtn {uint32_t epoch,id;RioAction action;};ApprovalBtn approval_buttons[2]{};
 void approval_click(lv_event_t* e){auto*p=static_cast<const ApprovalBtn*>(lv_event_get_user_data(e));if(p&&scoped(p->epoch))rio_app_dispatch(p->action,p->id,nullptr);}
@@ -619,13 +620,13 @@ void sync_notice_banner(){
 }
 void render(){
  if(!host)return;
- static uint8_t painted_theme=255;
+ static uint8_t painted_theme=255;static bool painted_locale=false;bool locale_changed=painted_locale!=rio_ui_i18n::enabled();painted_locale=rio_ui_i18n::enabled();
  bool changed=painted_theme!=rio_theme::choice;
  if(changed||!view){
   lv_obj_set_style_bg_color(host,rio_theme::color(0),0);lv_obj_set_style_text_font(host,rio_ui_fonts::text(16),0);
   painted_theme=rio_theme::choice;
  }
- bool new_view=(changed&&m.page!=RIO_ONBOARDING)||!view||rendered!=m.page||((m.page==RIO_APP_DETAIL||m.page==RIO_MUSIC)&&m.app!=rendered_app);
+ bool new_view=locale_changed||(changed&&m.page!=RIO_ONBOARDING)||!view||rendered!=m.page||((m.page==RIO_APP_DETAIL||m.page==RIO_MUSIC)&&m.app!=rendered_app);
  if((m.page==RIO_ATTACHMENTS||m.page==RIO_APPROVAL_DETAIL)&&dirty)new_view=true;
  const unsigned svg_choice=rio_svg_bridge::select(m);
  if(svg_view&&rio_svg_bridge::held(svg_view)){rio_svg_bridge::refresh(svg_view,m);sync_alert();return;}

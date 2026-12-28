@@ -1,3 +1,4 @@
+#include "rio_ui_i18n.h"
 #include "rio_version.h"
 #include "rio_theme.h"
 #include "rio_local_music.h"
@@ -79,7 +80,7 @@ lv_obj_t* label(lv_obj_t* p,const char* txt,int x,int y,int w,unsigned size,uint
     auto* o=lv_label_create(p);lv_obj_set_pos(o,x,y);lv_obj_set_width(o,w);
     lv_obj_set_style_text_font(o,font(size),0);lv_obj_set_style_text_color(o,rio_theme::color(col),0);
     lv_obj_set_style_text_align(o,align,0);lv_obj_set_style_text_letter_space(o,0,0);
-    lv_label_set_long_mode(o,LV_LABEL_LONG_CLIP);lv_label_set_text(o,txt?txt:"");return o;
+    lv_label_set_long_mode(o,LV_LABEL_LONG_CLIP);lv_label_set_text(o,rio_ui_i18n::caption(txt?txt:""));return o;
 }
 void text(lv_obj_t* o,const char* s){
     if(o && std::strcmp(lv_label_get_text(o),s?s:""))lv_label_set_text(o,s?s:"");
@@ -101,7 +102,7 @@ Btn button(AppView* a,lv_obj_t* p,const char* name,int x,int y,int w,int h,RioAc
     lv_obj_set_pos(o,x,y);lv_obj_set_size(o,w,h);lv_obj_set_style_bg_color(o,rio_theme::color(primary?0x90ABE3:0x414249),LV_STATE_PRESSED);
     lv_obj_set_style_bg_color(o,rio_theme::color(0x23252B),LV_STATE_DISABLED);lv_obj_add_flag(o,LV_OBJ_FLAG_STATE_TRICKLE);
     auto* t=lv_label_create(o);lv_obj_set_style_text_font(t,font(24),0);lv_obj_set_style_text_color(t,rio_theme::color(primary?ON_BLUE:TEXT),0);
-    lv_obj_set_style_text_color(t,rio_theme::color(0x777D88),LV_STATE_DISABLED);lv_label_set_text(t,name);lv_obj_center(t);lv_obj_remove_flag(t,LV_OBJ_FLAG_CLICKABLE);bind(a,o,act,v);return {o,t};
+    lv_obj_set_style_text_color(t,rio_theme::color(0x777D88),LV_STATE_DISABLED);lv_label_set_text(t,rio_ui_i18n::caption(name));lv_obj_center(t);lv_obj_remove_flag(t,LV_OBJ_FLAG_CLICKABLE);bind(a,o,act,v);return {o,t};
 }
 Btn app_btn(AppView* a,const char* name,int x,int y,int w,int h,unsigned op,bool primary=false){
     return button(a,a->main,name,x,y,w,h,RIO_ACT_APP_ACTION,enc(a->app,op),primary);

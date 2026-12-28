@@ -6,6 +6,7 @@
 #endif
 #include "../assets/rio_font_cjk.h"
 #include "rio_ui_fonts.h"
+#include "rio_ui_i18n.h"
 #include <cstring>
 #include <vector>
 #include <algorithm>
@@ -93,7 +94,9 @@ View* create(lv_obj_t* parent,unsigned id,Config cfg){
   if(n.kind==LABEL){o=lv_label_create(v->frame);no_style(o);const lv_font_t*font=fonts[n.index];const char*txt=(!cfg.design_fixture&&n.slot)?"—":n.text;
    LiveText live{};if(!cfg.design_fixture)live=live_label(*v->screen,n);
    if(live.font){font=live.font;txt=live.text;nx=live.x;ny=live.y;}
-   lv_obj_set_style_text_font(o,font,0);lv_obj_set_style_text_color(o,lv_color_hex(n.color),0);lv_obj_set_style_text_opa(o,n.opa,0);lv_label_set_text(o,txt);lv_obj_set_size(o,live.font?live.w:LV_SIZE_CONTENT,LV_SIZE_CONTENT);if(live.font)lv_obj_set_style_text_align(o,LV_TEXT_ALIGN_CENTER,0);}
+   const char* localized=(!cfg.design_fixture&&!n.slot)?rio_ui_i18n::caption(txt):txt;
+   if(localized!=txt){font=rio_ui_fonts::text(font->line_height>=27?26:font->line_height>=20?18:14,font->line_height>=27);}
+   lv_obj_set_style_text_font(o,font,0);lv_obj_set_style_text_color(o,lv_color_hex(n.color),0);lv_obj_set_style_text_opa(o,n.opa,0);lv_label_set_text(o,localized);lv_obj_set_size(o,live.font?live.w:LV_SIZE_CONTENT,LV_SIZE_CONTENT);if(live.font)lv_obj_set_style_text_align(o,LV_TEXT_ALIGN_CENTER,0);}
   else if(n.kind==ART){o=lv_image_create(v->frame);no_style(o);if(!load_art(v,o,n.index)){v->fail++;lv_obj_add_flag(o,LV_OBJ_FLAG_HIDDEN);}}
   else{o=n.kind==BUTTON?lv_button_create(v->frame):lv_obj_create(v->frame);no_style(o);lv_obj_set_size(o,n.w,n.h);lv_obj_set_style_radius(o,n.radius,0);lv_obj_set_style_bg_color(o,lv_color_hex(n.color),0);lv_obj_set_style_bg_opa(o,n.kind==HIT?LV_OPA_TRANSP:n.opa,0);
    if(n.kind==GRAD){lv_obj_set_style_bg_grad_color(o,lv_color_hex(n.gradient),0);lv_obj_set_style_bg_grad_dir(o,LV_GRAD_DIR_VER,0);lv_obj_set_style_border_color(o,lv_color_hex(n.border),0);lv_obj_set_style_border_width(o,1,0);lv_obj_set_style_border_opa(o,LV_OPA_COVER,0);}
