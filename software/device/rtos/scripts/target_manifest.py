@@ -162,6 +162,7 @@ def certify(root, run, fqbn, cli_version, core_version):
         "fqbn": fqbn, "ota_slot_bytes": OTA_BYTES, "image_bytes": binary.stat().st_size,
         "source_manifest_sha256": sha(run / "target-source-hashes.json"),
         "staged_manifest_sha256": sha(run / "staged-source-hashes.json"),
+        "owner_config_partition": {"offset":"0xfe0000","bytes":65536},
         "asset_pack": {"offset":"0x820000","size":(root / "assets/svg_design/rio_svg_assets.bin").stat().st_size,"sha256":sha(root / "assets/svg_design/rio_svg_assets.bin")},
         "artifacts": {p.name: sha(p) for p in (binary, elf)},
     })

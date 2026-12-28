@@ -45,7 +45,9 @@
   },
   "i2c": {
     "expander": 32,
-    "touch": 83
+    "touch": 83,
+    "imu": 107,
+    "rtc": 81
   },
   "expander": {
     "touch_reset_bit": 0,

@@ -23,6 +23,8 @@ using namespace rio_ws146;
 constexpr size_t dma_bytes=physical*RIO_DEVICE_DEFAULT_ROWS*2;
 esp_lcd_panel_handle_t panel=nullptr;
 SemaphoreHandle_t completed=nullptr;
+SemaphoreHandle_t i2c_mutex=nullptr;
+bool imu_available=false;
 uint8_t* dma=nullptr;
 alignas(32) uint8_t draw_a[LV_DRAW_BUF_SIZE(RIO_W,RIO_DEVICE_DEFAULT_ROWS,LV_COLOR_FORMAT_RGB565)];
 alignas(32) uint8_t draw_b[LV_DRAW_BUF_SIZE(RIO_W,RIO_DEVICE_DEFAULT_ROWS,LV_COLOR_FORMAT_RGB565)];
@@ -58,6 +60,19 @@ bool i2c_read(uint8_t address,const uint8_t* reg,size_t rlen,uint8_t* out,size_t
 }
 bool i2c_write(uint8_t address,const uint8_t* p,size_t n){
  Wire.beginTransmission(address);bool ok=Wire.write(p,n)==n;return Wire.endTransmission(true)==0&&ok;
+}
+struct BusLock {
+ bool held=false;
+ BusLock(){held=i2c_mutex&&xSemaphoreTake(i2c_mutex,pdMS_TO_TICKS(50))==pdTRUE;}
+ ~BusLock(){if(held)xSemaphoreGive(i2c_mutex);}
+};
+bool init_imu(){
+ // Vendor QMI8658 address and register contract; verify chip identity first.
+ uint8_t reg=0,id=0;if(!i2c_read(imu,&reg,1,&id,1)||id!=0x05)return false;
+ reg=2;uint8_t ctrl=0;if(!i2c_read(imu,&reg,1,&ctrl,1))return false;
+ const uint8_t writes[][2]={{8,0},{2,uint8_t((ctrl&0xfe)|0x40)},{3,0x17},{4,0x27},{7,0},{8,0x43}};
+ for(auto& pair:writes)if(!i2c_write(imu,pair,2))return false;
+ delay(25);return true;
 }
 bool reset_devices(){
  uint8_t r=1,out=0,cfg=0; if(!i2c_read(expander,&r,1,&out,1))return false;
@@ -102,6 +117,7 @@ bool command(uint8_t reg,uint8_t arg){
  uint8_t tx[]={reg,0,arg,0};bool ok=i2c_write(touch,tx,4);delayMicroseconds(200);return ok;
 }
 bool pointer(int32_t* x,int32_t* y,bool* pressed,void*){
+ BusLock lock;if(!lock.held)return false;
  uint8_t st[4]{};if(!touch_read(0x2000,st,4))return false;
  const unsigned len=unsigned(st[2])|(unsigned(st[3])<<8);
  if(st[1]&0x40){command(2,1);command(4,1);return false;}
@@ -137,6 +153,16 @@ bool read_sensor(void*,RioSensorSample* s){
  // Vendor divider 3x / calibration. Voltage only, no invented SoC percent.
  unsigned mv=unsigned(uint64_t(analogReadMilliVolts(battery_adc))*300000u/99048u);
  if(mv>=2500&&mv<=4400){s->battery_mv=uint16_t(mv);}
+ if(imu_available){
+  BusLock lock;if(lock.held){
+   uint8_t reg=0x35,b[6]{};
+   if(i2c_read(imu,&reg,1,b,sizeof b)){
+    auto g=[&](int i){return float(int16_t(uint16_t(b[i])|(uint16_t(b[i+1])<<8)))/8192.0f;};
+    s->local.accel_x_g=g(0);s->local.accel_y_g=g(2);s->local.accel_z_g=g(4);
+    s->local.valid|=RIO_SENSOR_ACCEL;
+   }
+  }
+ }
  return true;
 }
 }
@@ -147,7 +173,9 @@ bool rio_waveshare_start(){
  pinMode(boot,INPUT_PULLUP);pinMode(touch_int,INPUT_PULLUP);
  analogReadResolution(12);
  if(!Wire.begin(i2c_sda,i2c_scl,100000))return false;Wire.setTimeOut(40);
+ i2c_mutex=xSemaphoreCreateMutex();if(!i2c_mutex)return false;
  if(!reset_devices()||!init_display())return false;
+ imu_available=init_imu();
  RioBoardInputConfig input{};input.shake_wake=false;input.raise_wake=false;
  if(!rio_board_conditioner_init(&keys,input))return false;
  RioRtosConfig c{};c.device.draw_a=draw_a;c.device.draw_b=draw_b;c.device.draw_bytes_each=sizeof draw_a;
@@ -158,7 +186,7 @@ bool rio_waveshare_start(){
  if(validate_assets()){c.svg_asset_read=asset_read;c.svg_asset_bytes=pack_bytes;}
  // Owner-provisioned NVS; no network or voice if any credential is missing.
  Preferences prefs;
- if(prefs.begin("rios_ws146",true)){
+ if(prefs.begin("rios_ws146",true,"rio_cfg")){
   ssid=prefs.getString("ssid");password=prefs.getString("wifi_pass");origin=prefs.getString("origin");
   token=prefs.getString("token");ca=prefs.getString("ca");prefs.end();
  }

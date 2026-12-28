@@ -28,6 +28,6 @@ constexpr int sd_mosi=17;
 constexpr int sd_sck=14;
 constexpr int rtc_int=9;
 
-constexpr int expander=0x20, touch=0x53;
+constexpr int expander=0x20, touch=0x53, imu=0x6b, rtc=0x51;
 constexpr int touch_reset_bit=0, lcd_reset_bit=1, sd_cs_bit=2;
 }
