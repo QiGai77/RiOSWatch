@@ -673,9 +673,6 @@ class Gateway:
             raise APIError(409,"session_mismatch")
         if not isinstance(rid,str) or not REQUEST.fullmatch(rid):
             raise APIError(400,"bad_request_id")
-        callback=self.voice_provider.callback(operation,self.provider)
-        if not callable(callback):
-            raise APIError(503,"provider_offline")
         signature=json.dumps([operation,hashlib.sha256(content).hexdigest(),params],sort_keys=True)
         with self.cv:
             prior=self.requests.lookup(rid,signature)
@@ -683,8 +680,12 @@ class Gateway:
                 if prior[0]!=signature: raise APIError(409,"request_conflict")
                 if prior[1] is None: raise APIError(409,"request_in_progress")
                 if rid in self.voice_cache: return self.voice_cache[rid]
-                if prior[1]=="failed": raise APIError(502,"provider_error")
+                if isinstance(prior[1],APIError):raise APIError(prior[1].status,prior[1].code)
                 raise APIError(409,"replay_expired")
+            # An existing receipt is authoritative even after provider changes.
+            callback=self.voice_provider.callback(operation,self.provider)
+            if not callable(callback):
+                raise APIError(503,"provider_offline")
             if self.voice_active: raise APIError(409,"voice_busy")
             self.requests[rid]=(signature,None)
             self.voice_active=True
@@ -701,7 +702,7 @@ class Gateway:
             except Exception as exc:
                 with self.cv:
                     try:
-                        self.requests[rid]=(signature,"failed")
+                        self.requests[rid]=(signature,APIError(exc.status,exc.code) if isinstance(exc,APIError) else APIError(502,"provider_error"))
                     except Exception:
                         pass
                 if isinstance(exc,APIError): raise
@@ -727,8 +728,6 @@ class Gateway:
             data["message"].encode("utf-8")
         except UnicodeEncodeError:
             raise APIError(400,"bad_message") from None
-        if not self.provider.endpoint:
-            raise APIError(503,"provider_offline")
         rid=data.get("request_id")
         cid=data.get("conversation_id","default")
         if not isinstance(rid,str) or not REQUEST.fullmatch(rid) or not isinstance(cid,str) or not REQUEST.fullmatch(cid):
@@ -742,7 +741,10 @@ class Gateway:
                     raise APIError(409,"request_conflict")
                 if prior[1] is None:
                     raise APIError(409,"request_in_progress")
-                return prior[1]
+                if isinstance(prior[1],APIError):raise APIError(prior[1].status,prior[1].code)
+                return copy.deepcopy(prior[1])
+            if not self.provider.endpoint:
+                raise APIError(503,"provider_offline")
             if cid in self.chat_busy:
                 raise APIError(409,"conversation_busy")
             if cid not in self.conversations and len(self.conversations)>=16:
@@ -768,7 +770,7 @@ class Gateway:
             status=exc.status if isinstance(exc,APIError) else 502
             with self.cv:
                 try:
-                    self.requests[rid]=(signature,{"ok":False,"error":code})
+                    self.requests[rid]=(signature,APIError(status,code))
                 except Exception:
                     pass
             raise APIError(status,code) from None
@@ -981,6 +983,10 @@ class Handler(BaseHTTPRequestHandler):
                         response["offline_cues"]={"status":"unavailable"}
                 self.send_json(200,response)
             elif method=="POST" and path=="/v1/tasks":
+                # Like other epoch-scoped mutations, reject old (or absent)
+                # sessions before creating a task under a reused numeric ID.
+                if self.headers.get_all("X-RIO-Session")!=[str(gateway.epoch)]:
+                    raise APIError(409,"session_mismatch")
                 self.send_json(201,gateway.submit(self.data()))
             elif method=="POST" and path=="/v1/actions":
                 self.send_json(200,gateway.action(self.data()))
@@ -1056,7 +1062,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get("X-RIO-Session")!=str(gateway.epoch):
                     raise APIError(409,"session_mismatch")
                 response=gateway.chat(self.data())
-                self.send_json(200 if response.get("ok") else 429 if response.get("error")=="provider_call_limit" else 502,response)
+                self.send_json(200,response)
             elif method=="GET" and (m:=re.fullmatch(r"/v1/tasks/([0-9]{1,10})/attachments/([0-9]{1,10})(/preview)?",path)):
                 if self.headers.get("X-RIO-Session") != str(gateway.epoch):
                     raise APIError(409,"session_mismatch")

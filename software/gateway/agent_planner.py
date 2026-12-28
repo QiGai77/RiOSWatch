@@ -479,13 +479,16 @@ class Planner:
                 from gateway.watch_profile import preference_style
                 profile["style"]=preference_style(self.watch_preferences)
             provider=profile.get("provider",self.provider)
-            if not provider.endpoint:
-                raise APIError(503,"provider_offline")
             replay=self._request(rid,signature)
             if replay is not None:
                 if replay.get("proposal"):
                     replay["proposal"]=self._current(replay["proposal"]["id"])
                 return replay
+            if not provider.endpoint:
+                # Only a new operation requires an available model. No external
+                # call was started, so an explicit retry may proceed when online.
+                self.requests.pop(rid,None)
+                raise APIError(503,"provider_offline")
             if any(self.plan_conversations.get(pid)==cid and self._current(pid)["state"] in ("pending","submitting") for pid in self.proposals):
                 self.requests.pop(rid,None)
                 raise APIError(409,"approval_pending")

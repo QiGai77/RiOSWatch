@@ -111,6 +111,69 @@ class GatewayTest(unittest.TestCase):
                 self.assertEqual(self.req("/v1/tasks",dict(request_id="bad",kind="hash",name="link",steps=2))[0],404)
         self.assertEqual(self.req("/v1/actions",dict(request_id="bad",task_id=1,action="approve",session_epoch=self.s.gateway.epoch))[0],400)
         epoch=self.snap()["session_epoch"]; self.assertGreater(epoch,0); self.assertEqual(epoch,self.snap()["session_epoch"])
+    def test_restart_rejects_stale_task_submission(self):
+        old_epoch=self.s.gateway.epoch
+        body=dict(request_id="restart-task",kind="generate",name="audit.txt",steps=1)
+        status,first,_=self.req("/v1/tasks",body)
+        self.assertEqual(status,201)
+        self.wait_state(first["task_id"],"completed")
+        self.s.shutdown();self.s.server_close();self.thread.join()
+        self.s=serve(self.tmp.name,TOKEN,port=0,step_delay=.01)
+        self.thread=threading.Thread(target=self.s.serve_forever,daemon=True)
+        self.thread.start()
+        self.base=f"http://127.0.0.1:{self.s.server_port}"
+        self.assertNotEqual(self.s.gateway.epoch,old_epoch)
+        self.assertEqual(self.req("/v1/tasks",body,epoch=old_epoch)[:2],(409,{"ok":False,"error":"session_mismatch"}))
+        self.assertFalse(self.s.gateway.tasks)
+        # Missing and ambiguous session headers must fail closed as well.
+        req=urllib.request.Request(self.base+"/v1/tasks",data=json.dumps(body).encode(),
+            headers={"Authorization":"Bearer "+TOKEN,"Content-Type":"application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as err:urllib.request.urlopen(req,timeout=3)
+        self.assertEqual(err.exception.code,409)
+        self.assertEqual(self.raw_post("/v1/tasks",json.dumps(body).encode(),
+            [("X-RIO-Session",str(old_epoch))])[0],409)
+        self.assertFalse(self.s.gateway.tasks)
+        # An explicitly fresh submission under the new session remains possible.
+        self.assertEqual(self.req("/v1/tasks",dict(body,request_id="fresh-task"))[0],201)
+
+    def test_failure_replays_preserve_status_even_when_provider_offline(self):
+        class Failing:
+            endpoint="fixture-only"
+            calls=0
+            def chat(self,messages):
+                self.calls+=1
+                raise APIError(503,"provider_offline")
+        provider=Failing()
+        self.s.gateway.provider=provider
+        data={"request_id":"chat-failure","message":"hello"}
+        first=self.req("/v1/chat",data)[:2]
+        self.assertEqual(first,(503,{"ok":False,"error":"provider_offline"}))
+        self.assertEqual(self.req("/v1/chat",data)[:2],first)
+        self.assertEqual(provider.calls,1)
+        provider.endpoint=""
+        self.assertEqual(self.req("/v1/chat",dict(data,message="changed"))[0],409)
+        self.assertEqual(provider.calls,1)
+
+    def test_voice_error_replay_is_not_rebilled(self):
+        class FailingVoice:
+            calls=0
+            online=True
+            def callback(self,operation,provider):
+                if not self.online:return None
+                def fn(*args):
+                    self.calls+=1
+                    raise APIError(429,"provider_call_limit")
+                return fn
+        voice=FailingVoice();self.s.gateway.voice_provider=voice
+        body=dict(request_id="voice-failure",session_epoch=self.s.gateway.epoch,text="hello",voice_id="stella",format="pcm")
+        first=self.req("/v1/tts",body)[:2]
+        self.assertEqual(first,(429,{"ok":False,"error":"provider_call_limit"}))
+        self.assertEqual(self.req("/v1/tts",body)[:2],first)
+        voice.online=False
+        self.assertEqual(self.req("/v1/tts",body)[:2],first)
+        self.assertEqual(self.req("/v1/tts",dict(body,text="changed"))[0],409)
+        self.assertEqual(voice.calls,1)
+
     def test_parallel_pause_resume_cancel_and_artifact(self):
         a=self.submit("one.txt","a"); b=self.submit("two.txt","b")
         self.wait_state(a,"running"); self.wait_state(b,"running")

@@ -17,8 +17,8 @@ with tempfile.TemporaryDirectory() as td:
  try:
   # True generated file and staged PNG imports; no personal input.
   Image.new('RGB',(16,12),(37,145,215)).save(pathlib.Path(td)/'inbox'/'sample.png')
-  j1=req(gp,'/v1/tasks',{'request_id':'file-1','kind':'generate','name':'proof.txt','steps':2},TOKEN)[1]['task_id']
-  j2=req(gp,'/v1/tasks',{'request_id':'image-1','kind':'image','name':'sample.png'},TOKEN)[1]['task_id']
+  j1=req(gp,'/v1/tasks',{'request_id':'file-1','kind':'generate','name':'proof.txt','steps':2},TOKEN,{'X-RIO-Session':str(g.gateway.epoch)})[1]['task_id']
+  j2=req(gp,'/v1/tasks',{'request_id':'image-1','kind':'image','name':'sample.png'},TOKEN,{'X-RIO-Session':str(g.gateway.epoch)})[1]['task_id']
   for _ in range(100):
    ss=req(gp,'/v1/snapshot',token=TOKEN)[1]
    if len([t for t in ss['tasks'] if t['id'] in (j1,j2) and t['state']=='completed'])==2:break
