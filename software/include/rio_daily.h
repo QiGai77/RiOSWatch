@@ -24,12 +24,13 @@ typedef struct {
 /* Only set flags for measurements actually acquired from the board. No sensor
  * estimates, diagnosis or interpolation. Consumer clears stale flags. */
 enum { RIO_SENSOR_BATTERY=1, RIO_SENSOR_CHARGING=2, RIO_SENSOR_ACCEL=4,
-       RIO_SENSOR_NOISE=8, RIO_SENSOR_HEART=16, RIO_SENSOR_SPO2=32, RIO_SENSOR_STEPS=64 };
+       RIO_SENSOR_NOISE=8, RIO_SENSOR_HEART=16, RIO_SENSOR_SPO2=32, RIO_SENSOR_STEPS=64, RIO_SENSOR_VOLTAGE=128 };
 typedef struct {
  uint16_t valid;
  float battery_pct, accel_x_g, accel_y_g, accel_z_g, noise_dbfs, heart_bpm, spo2_pct;
  bool charging;
  uint32_t steps_today;
+ uint16_t battery_mv; // ADC terminal voltage, not a charge percentage
 } RioLocalSensors;
 #ifdef __cplusplus
 }
@@ -88,7 +89,7 @@ inline bool prefs_decode(const uint8_t* b,size_t n,RioDailySettings& s){
 }
 inline bool range(float v,float lo,float hi){return std::isfinite(v)&&v>=lo&&v<=hi;}
 inline RioLocalSensors sanitize(RioLocalSensors s){
- s.valid&=127;if(!range(s.battery_pct,0,100))s.valid&=~RIO_SENSOR_BATTERY;
+ s.valid&=255;if(s.battery_mv<2500||s.battery_mv>4400)s.valid&=~RIO_SENSOR_VOLTAGE;if(!range(s.battery_pct,0,100))s.valid&=~RIO_SENSOR_BATTERY;
  if(!range(s.accel_x_g,-16,16)||!range(s.accel_y_g,-16,16)||!range(s.accel_z_g,-16,16))s.valid&=~RIO_SENSOR_ACCEL;
  if(!range(s.noise_dbfs,-160,0))s.valid&=~RIO_SENSOR_NOISE;
  if(!range(s.heart_bpm,20,250))s.valid&=~RIO_SENSOR_HEART;

@@ -41,6 +41,7 @@ typedef struct {
  void* service_ctx;
  bool service_connected;
  bool demo;
+ uint8_t profile; // RioDeviceProfile, zero is reference fixture
 } RioDeviceConfig;
 
 typedef struct {

@@ -1,0 +1,30 @@
+# Physical BOOT semantics and Agent-first native launcher.
+assert-page HOME
+hold 233 180 700
+assert-page APPS
+snapshot ws-agent.png
+tap 321 165
+assert-page APP_DETAIL
+assert-app CONNECTORS
+tap 89 91
+assert-page APPS
+tap 302 421
+tap 145 165
+assert-page APP_DETAIL
+assert-app CLOCK
+crown
+assert-page HOME
+dispatch APPS
+dispatch DETAIL 18
+assert-page APPS
+dispatch DETAIL 24
+assert-page APPS
+dispatch DETAIL 20
+assert-page APPS
+dispatch DETAIL 8
+assert-page APP_DETAIL
+assert-app BATTERY
+snapshot ws-voltage.png
+crown
+assert-page HOME
+quit

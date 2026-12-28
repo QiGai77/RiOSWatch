@@ -17,7 +17,7 @@ RiOS is an **agent-first round-watch software prototype**. Delegate work by voic
 - Native task cards, review, cancel, verified attachments, PDF/Word/PPT/Excel/code/text/image previews.
 - Existing Connect workflow for scoped computer terminal, workspace files and restricted device operations; separately authorized local device operator.
 - Nine read-only GitHub/Gmail/Calendar/Drive actions. Real account credentials and authorization are not included.
-- Basic watch apps, music and notification/phone pairing interfaces; GPS and heart-rate hardware still require a board integration.
+- 22 applications grouped into Agent, Everyday, Connected and Tools. BOOT short press returns home, hold to talk. No on-board heart-rate or GPS claims, and battery voltage is not a fabricated fuel-gauge percentage.
 
 **Local measurements:** mock network task control 535 → 5 ms; actual Pi/localhost second-step review 78.6 → 28.1 ms median; real CPU Chinese Small ASR 5.80 → 2.74 s median; Piper 1.45 → 0.44 s median. These are host measurements, not wearable-radio or real model inference benchmarks. See [watch latency](docs/0.1.0/WATCH-LATENCY.md), [resident speech](docs/0.1.0/VOICE-LATENCY.md), and [multi-step testing](docs/0.1.0/MULTISTEP.md).
 

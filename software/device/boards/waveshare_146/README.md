@@ -28,6 +28,12 @@ export RIO_LVGL_DIR="$(bash scripts/bootstrap_lvgl.sh)"
 bash device/rtos/build-rtos.sh . build-waveshare
 ```
 
-The historical sketch directory name compile_only remains for build compatibility; the entry point is now real hardware, not an inert mock fixture. CI only compiles. Do not flash until a board is available and display, touch, boot, audio, power and storage bring-up has been checked. The linker's evidence is not a hardware release certificate.
+The canonical firmware entry point is device/rtos/waveshare_146/waveshare_146.ino. CI compiles real board software; no automatic flashing. CI only compiles. Do not flash until a board is available and display, touch, boot, audio, power and storage bring-up has been checked. The linker's evidence is not a hardware release certificate.
 
 The 16 MB partition table reserves 0x820000 for the original rio_svg_assets.bin; the build evidence records exact size/hash. Provision only on a dedicated board after backing up factory flash, never auto-format existing media. Do not reuse the old custom-PCB OTA or GPIO map. Credentials are read privately from dedicated NVS partition rio_cfg at 0xfe0000. The owner can prepare a private image with device/rtos/scripts/provision_waveshare.py and Espressif nvs_partition_gen.py (SSID/password/token entered locally, CA provided as PEM). Do not commit it; the local config image is not encrypted at rest by default. Physical flashing, calibration and interactive pairing remain pending. No paid model call is needed for host tests.
+
+## Product software
+
+Agent-first launcher: Agent, Everyday, Connected and Tools. The board exposes 22 relevant applications, with explicit remote-service cues; it hides heart rate, health history, workout/GPS, noise meter, unprovisioned local music and unprovisioned mini-apps. BOOT short press returns home, long press talks. On-board ADC reports voltage only. The original reference profile remains isolated for host regression. Run the actual LVGL host with --waveshare to test the same policy.
+
+The board-specific BSP is isolated in bsp/; firmware/ contains the shared runtime and service clients. Legacy custom-board PPG and power-wire drivers are excluded from the active target source manifest; they retain software regression coverage only.

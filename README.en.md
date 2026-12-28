@@ -29,7 +29,7 @@
 <br>
 
 <p align="center"><img width="100%" src="software/docs/launch/showcase/models.jpg" alt="Every model. One turn."></p>
-<p align="center">Turn the crown to switch models and bring your own OpenAI-compatible service.<br>Providers like DeepSeek, voice and execution live on your private gateway. No keys in firmware.</p>
+<p align="center">Tap to switch models and bring your own OpenAI-compatible service.<br>Providers like DeepSeek, voice and execution live on your private gateway. No keys in firmware.</p>
 
 <br>
 
@@ -45,9 +45,9 @@
 | Wrist | Agent |
 | :-- | :-- |
 | 412 × 412 IPS · Waveshare 1.46 · ESP32-S3 | Pi Durable · private gateway · parallel tasks |
-| Native LVGL · Smart Island · 28 apps | Step-by-step approval · stop · reconnect |
+| Native LVGL · Smart Island · 22 apps | Step-by-step approval · stop · reconnect |
 | Alarm, timer, calendar, weather, music, calculator | Local memory, reminders, Skills, MCP |
-| Workout, health and sensor APIs | File preview, scoped workspace, Android companion |
+| Touch, BOOT and six-axis sensor | File preview, scoped workspace, Android companion |
 
 </div>
 
@@ -58,7 +58,7 @@ git clone https://github.com/QiGai77/RiOSWatch.git
 cd RiOSWatch/software
 export RIO_BUILD_DIR="$PWD/build-host"
 bash scripts/build_host.sh
-"$RIO_BUILD_DIR/rios_watch" --output "$RIO_BUILD_DIR/offline.png"
+"$RIO_BUILD_DIR/rios_watch" --waveshare --output "$RIO_BUILD_DIR/offline.png"
 ```
 
 The Linux / WSL host preview needs no model keys.
@@ -72,7 +72,7 @@ The Linux / WSL host preview needs no model keys.
 RiOS Watch is a development prototype. The film and white product images are design concepts; the watch faces are real native LVGL renders, not photos of hardware, and some screens use sample data.
 
 - Passing: integration tests for the local gateway, approvals, stop, attachments and restart recovery; host regression and ESP32-S3 target build.
-- Not yet verified: real model accounts, sensors, a physical watch, phone pairing, battery life and PCB production release.
+- Not yet verified: real model accounts, sensors, a physical watch, phone pairing, battery life and physical board bring-up.
 
 [GitHub Actions](https://github.com/QiGai77/RiOSWatch/actions) · [Field acceptance plan](software/docs/0.1.0/ROADMAP-FIELD-ACCEPTANCE.md) · [Early native recording](software/docs/launch/film.mp4) · [FLOW concept](software/docs/launch/flow-interaction.mp4)
 

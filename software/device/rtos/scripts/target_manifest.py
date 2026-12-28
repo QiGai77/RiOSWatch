@@ -26,7 +26,7 @@ def verify_board(root):
         raise ValueError("Only the Waveshare development target is supported; physical validation pending")
     if profile["resolution"] != [412,412] or profile["logical_resolution"] != [466,466]:
         raise ValueError("Unexpected display geometry")
-    header = (root / "device/rtos/firmware/rio_waveshare_146_map.h").read_text(encoding="utf-8")
+    header = (root / "device/boards/waveshare_146/bsp/rio_waveshare_146_map.h").read_text(encoding="utf-8")
     constants = {k:int(v,0) for k,v in re.findall(r"\b([a-z][a-z0-9_]*)\s*=\s*(0x[0-9a-f]+|[0-9]+)\b", header)}
     pins = profile["gpio"]
     expected = {"lcd_d0":46,"lcd_d1":45,"lcd_d2":42,"lcd_d3":41,"lcd_sck":40,"lcd_cs":21,"lcd_te":18,"backlight":5,
@@ -53,8 +53,8 @@ def sha(path):
 def source_paths(root):
     for name in ("device/rtos/build-rtos.sh", "scripts/build_esp32s3.ps1", PROFILE,
                  "device/rtos/scripts/target_manifest.py",
-                 "device/rtos/compile_only/esp32_rtos_compile_only.ino",
-                 "device/rtos/compile_only/partitions.csv", "device/rio_device_port.cpp",
+                 "device/rtos/waveshare_146/waveshare_146.ino",
+                 "device/rtos/waveshare_146/partitions.csv", "device/rio_device_port.cpp",
                  "lv_conf.h"):
         yield root / name
     yield root / "assets/svg_design/rio_svg_assets.bin"
@@ -62,11 +62,13 @@ def source_paths(root):
         ("src", {".cpp", ".c", ".h"}),
         ("include", {".h"}),
         ("device/rtos/firmware", {".cpp", ".c", ".h"}),
+        ("device/boards/waveshare_146/bsp", {".cpp", ".c", ".h"}),
         ("assets", {".h", ".inc", ".c", ".cpp"}),
     ):
         yield from sorted(p for p in (root / folder).iterdir()
                           if p.is_file() and p.suffix in suffixes
-                          and p.name not in {"platform_host.cpp", "rio_host.h"})
+                          and p.name not in {"platform_host.cpp", "rio_host.h",
+                                         "rio_ppg.cpp","rio_ppg_wire.cpp","rio_r30_wire.cpp","rio_sensor_hub.cpp"})
 
 
 def fingerprint(root, paths):
@@ -79,12 +81,12 @@ def write_json(path, value):
 
 
 def staged_paths(run):
-    return (p for folder in ("esp32_rtos_compile_only", "libraries")
+    return (p for folder in ("waveshare_146", "libraries")
             for p in (run / folder).rglob("*") if p.is_file())
 
 
 def check_partitions(root):
-    path = root / "device/rtos/compile_only/partitions.csv"
+    path = root / "device/rtos/waveshare_146/partitions.csv"
     entries = [line.split(",") for line in path.read_text().splitlines()
                if line.strip() and not line.startswith("#")]
     apps = [entry for entry in entries if entry[1] == "app"]
@@ -106,7 +108,7 @@ def stage(root, run, lvgl):
     verify_lvgl(lvgl)
     check_partitions(root)
     manifest = fingerprint(root, source_paths(root))
-    sketch = run / "esp32_rtos_compile_only"
+    sketch = run / "waveshare_146"
     app = sketch / "src/app"
     assets = sketch / "src/assets"
     lib = run / "libraries/lvgl"
@@ -114,13 +116,13 @@ def stage(root, run, lvgl):
         directory.mkdir(parents=True, exist_ok=False)
     for rel in manifest:
         source = root / rel
-        if rel.startswith("device/rtos/compile_only/"):
+        if rel.startswith("device/rtos/waveshare_146/"):
             target = sketch / source.name
         elif rel == "lv_conf.h":
             continue
         elif source.parent.name == "assets":
             target = assets / source.name
-        elif rel.startswith(("src/", "include/", "device/rtos/firmware/")) or rel == "device/rio_device_port.cpp":
+        elif rel.startswith(("src/", "include/", "device/rtos/firmware/", "device/boards/waveshare_146/bsp/")) or rel == "device/rio_device_port.cpp":
             target = app / source.name
         else:
             continue
@@ -152,8 +154,8 @@ def certify(root, run, fqbn, cli_version, core_version):
         raise ValueError("Source changed during compile; no current-build certificate.")
     if fingerprint(run, staged_paths(run)) != staged:
         raise ValueError("Staged sources changed during compile; no certificate.")
-    binary = run / "out/esp32_rtos_compile_only.ino.bin"
-    elf = run / "out/esp32_rtos_compile_only.ino.elf"
+    binary = run / "out/waveshare_146.ino.bin"
+    elf = run / "out/waveshare_146.ino.elf"
     if not 0 < binary.stat().st_size <= OTA_BYTES or elf.stat().st_size <= 0:
         raise ValueError("Missing/invalid executable or image exceeds the 4 MiB OTA slot.")
     write_json(run / "target-build-evidence.json", {
@@ -194,7 +196,7 @@ def build(root, output, lvgl, cli, config, jobs):
     stage(root, run, lvgl)
     command += ["compile", "--build-property", f"upload.maximum_size={OTA_BYTES}", "--jobs", str(jobs),
                 "--libraries", str(run / "libraries"), "--fqbn", FQBN,
-                "--build-path", str(run / "out"), str(run / "esp32_rtos_compile_only")]
+                "--build-path", str(run / "out"), str(run / "waveshare_146")]
     with (run / "compile.log").open("w", encoding="utf-8") as log:
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                               encoding="utf-8", errors="replace") as proc:

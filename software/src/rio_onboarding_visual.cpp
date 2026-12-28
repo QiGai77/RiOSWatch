@@ -264,7 +264,7 @@ static void custom(State*s){
  headline(s,"Personalize","Make RIO yours");
  card(s,122,56,"Persona",persona_names[s->persona],LV_SYMBOL_SETTINGS,LILAC,OPEN_PERSONA);
  card(s,183,56,"Voice","Gateway-managed",LV_SYMBOL_AUDIO,BLUE,OPEN_VOICE);
- card(s,244,56,"Talk to RIO","Wake and crown",LV_SYMBOL_BLUETOOTH,MINT,OPEN_WAKE);
+ card(s,244,56,"Talk to RIO","BOOT and touch",LV_SYMBOL_BLUETOOTH,MINT,OPEN_WAKE);
  card(s,305,56,"Accent",accent_names[s->accent],LV_SYMBOL_EDIT,GOLD,OPEN_ACCENT);
  button(s,178,376,110,42,"Back",BACK);
 }

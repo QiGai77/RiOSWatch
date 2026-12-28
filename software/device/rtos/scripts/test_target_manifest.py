@@ -1,13 +1,18 @@
 import json, tempfile, unittest
 from pathlib import Path
 from shutil import copytree
-from target_manifest import verify_board, PROFILE, check_partitions
+from target_manifest import verify_board, PROFILE, check_partitions, source_paths
 from provision_waveshare import validated
 ROOT=Path(__file__).resolve().parents[3]
 class Board(unittest.TestCase):
     def test_profile(self):
         self.assertEqual(verify_board(ROOT)["resolution"],[412,412])
         check_partitions(ROOT)
+    def test_active_bsp(self):
+        active={path.name for path in source_paths(ROOT)}
+        self.assertIn("rio_waveshare_146.cpp",active)
+        self.assertIn("waveshare_146.ino",active)
+        for retired in ("rio_ppg.cpp","rio_r30_wire.cpp","rio_ppg_wire.cpp","rio_sensor_hub.cpp"):self.assertNotIn(retired,active)
     def test_private_config(self):
         cert="-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----"
         self.assertEqual(validated("wifi","password","https://gateway.example:8443/","abc",cert)["origin"],"https://gateway.example:8443")
@@ -18,8 +23,8 @@ class Board(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)
             (base/PROFILE).parent.mkdir(parents=True)
-            (base/"device/rtos/firmware").mkdir(parents=True)
-            header="device/rtos/firmware/rio_waveshare_146_map.h"
+            (base/"device/boards/waveshare_146/bsp").mkdir(parents=True)
+            header="device/boards/waveshare_146/bsp/rio_waveshare_146_map.h"
             (base/header).write_bytes((ROOT/header).read_bytes())
             p=json.loads((ROOT/PROFILE).read_text())
             for mut in ("pin","capability","flashable"):

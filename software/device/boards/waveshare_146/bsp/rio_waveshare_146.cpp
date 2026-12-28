@@ -149,10 +149,10 @@ bool panel_output(void*,bool awake,uint8_t brightness){
 }
 void volume(uint8_t v,bool m,void*){if(sound)rio_esp_i2s_volume(v,m,sound);}
 bool read_sensor(void*,RioSensorSample* s){
- *s={};s->awake=true;
+ *s={}; // Sensor polling is not a user wake event.
  // Vendor divider 3x / calibration. Voltage only, no invented SoC percent.
  unsigned mv=unsigned(uint64_t(analogReadMilliVolts(battery_adc))*300000u/99048u);
- if(mv>=2500&&mv<=4400){s->battery_mv=uint16_t(mv);}
+ if(mv>=2500&&mv<=4400){s->battery_mv=uint16_t(mv);s->local.battery_mv=uint16_t(mv);s->local.valid|=RIO_SENSOR_VOLTAGE;}
  if(imu_available){
   BusLock lock;if(lock.held){
    uint8_t reg=0x35,b[6]{};
@@ -179,7 +179,7 @@ bool rio_waveshare_start(){
  RioBoardInputConfig input{};input.shake_wake=false;input.raise_wake=false;
  if(!rio_board_conditioner_init(&keys,input))return false;
  RioRtosConfig c{};c.device.draw_a=draw_a;c.device.draw_b=draw_b;c.device.draw_bytes_each=sizeof draw_a;
- c.device.flush=flush;c.device.touch=pointer;c.device.volume=volume;c.device.demo=false;
+ c.device.flush=flush;c.device.touch=pointer;c.device.volume=volume;c.device.demo=false;c.device.profile=RIO_PROFILE_WAVESHARE_146;
  c.read_sensor=read_sensor;c.read_clock=rio_esp_clock_read;c.board_ctx=&clock_cfg;
  c.load_settings=rio_esp_prefs_load;c.save_settings=rio_esp_prefs_save;c.panel_output=panel_output;
  c.load_fitness=rio_esp_fitness_load;c.save_fitness=rio_esp_fitness_save;

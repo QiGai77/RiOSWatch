@@ -1,4 +1,4 @@
-#include "../firmware/rio_waveshare_scale.h"
+#include "../../boards/waveshare_146/bsp/rio_waveshare_scale.h"
 #include <cassert>
 #include <vector>
 using namespace rio_ws146;

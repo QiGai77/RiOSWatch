@@ -318,13 +318,14 @@ void run_stream(std::istream& in,bool demo,rio_host_time::FitnessStore& fitness)
 }
 }
 int main(int argc,char**argv){
-  bool demo=false,interactive=false,initialized=false,legacy_ui=false;std::string output,script,svg_asset_path;
+  bool demo=false,interactive=false,initialized=false,legacy_ui=false,waveshare=false;std::string output,script,svg_asset_path;
   rio_host_assets::Pack svg_pack;
   uint32_t wait_ms=250;std::string settings_path,gateway_endpoint,fitness_path,app_pubkey,app_store,app_import;
   try{
     for(int i=1;i<argc;++i){
       std::string a=argv[i];auto next=[&](){if(++i>=argc)throw std::runtime_error("missing argument "+a);return std::string(argv[i]);};
       if(a=="--demo")demo=true;
+      else if(a=="--waveshare")waveshare=true;
       else if(a=="--interactive")interactive=true;
 #ifdef RIO_ENABLE_GATEWAY
       else if(a=="--gateway")gateway_endpoint=next();
@@ -339,7 +340,7 @@ int main(int argc,char**argv){
 #endif
       else if(a=="--script")script=next();
       else if(a=="--wait"){auto v=std::stoul(next());if(v>300000)throw std::runtime_error("wait out of range");wait_ms=uint32_t(v);}
-      else if(a=="--help"){std::cout<<"rios_watch [--demo] [--output path.png|.ppm] [--script commands.txt] [--interactive] [--wait ms] [--settings path] [--fitness-file owner-path] [--svg-assets asset-pack]\n";
+      else if(a=="--help"){std::cout<<"rios_watch [--waveshare] [--demo] [--output path.png|.ppm] [--script commands.txt] [--interactive] [--wait ms] [--settings path] [--fitness-file owner-path] [--svg-assets asset-pack]\n";
 #ifdef RIO_ENABLE_GATEWAY
       std::cout<<"Optional --gateway http://127.0.0.1:8765 (token in RIO_GATEWAY_TOKEN)\n";
 #endif
@@ -348,7 +349,7 @@ int main(int argc,char**argv){
     }
     if(!init())throw std::runtime_error("LVGL init failed");initialized=true;
     svg_pack.open(svg_asset_path,legacy_ui);
-    rio_app_init(demo);
+    rio_app_init_profile(demo,waveshare?RIO_PROFILE_WAVESHARE_146:RIO_PROFILE_REFERENCE);
 #ifdef RIO_ENABLE_MINI_APPS
     std::unique_ptr<RioMiniHost> mini;
     if(!app_pubkey.empty()||!app_store.empty()||!app_import.empty()){
