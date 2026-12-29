@@ -1,6 +1,7 @@
 #include "rio_app.h"
 #include "rio_host.h"
 #include "rio_chat_text.h"
+#include "rio_local_music.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -159,6 +160,27 @@ int main(int argc,char** argv){
  CHECK(!rio_app_approval_result(1,1,true));
  pending.id=2;CHECK(rio_app_set_approval_scoped(1,&pending));advance(30,tick);
  CHECK(rio_app_model()->approval.id==2&&!rio_app_model()->approval_decision_pending);
+ // The local audio app must render shared speaker ownership truthfully.
+ // A disabled Play while voice/alert owns the worker is visible at 412px.
+ CHECK(rio_app_revoke_approval_scoped(1,2));
+ std::string wav_path=(out/"speaker-owner-fixture.wav").string();uint8_t wav[44+2400]{};
+ std::memcpy(wav,"RIFF",4);std::memcpy(wav+8,"WAVEfmt ",8);std::memcpy(wav+36,"data",4);
+ auto put=[&](int at,uint32_t value){for(int i=0;i<4;++i)wav[at+i]=uint8_t(value>>(8*i));};
+ put(4,2436);put(16,16);put(20,0x10001);put(24,24000);put(28,48000);put(32,0x100002);put(40,2400);
+ auto* fp=std::fopen(wav_path.c_str(),"wb");CHECK(fp&&std::fwrite(wav,1,sizeof wav,fp)==sizeof wav&&!std::fclose(fp));
+ RioLocalTrack local_track{wav_path.c_str(),"Fixture track","microSD",nullptr,nullptr,0};unsigned music_starts=0;
+ CHECK(rio_local_configure(&local_track,1,{&music_starts,[](void* ctx,uint32_t rate,size_t frames){++*static_cast<unsigned*>(ctx);return rate==24000&&frames==1200;},[](void*,const int16_t*,size_t){return true;},[](void*,bool){}}));
+ act(RIO_ACT_APPS);app(RIO_APP_LOCAL_MUSIC);CHECK(rio_app_model()->app==RIO_APP_LOCAL_MUSIC);
+ auto* play=label_prefix(lv_screen_active(),LV_SYMBOL_PLAY);CHECK(play&&!lv_obj_has_state(lv_obj_get_parent(play),LV_STATE_DISABLED));
+ rio_local_poll(true);advance(250,tick);
+ play=label_prefix(lv_screen_active(),LV_SYMBOL_PLAY);
+ CHECK(label_prefix(lv_screen_active(),"Speaker busy")&&play&&lv_obj_has_state(lv_obj_get_parent(play),LV_STATE_DISABLED));
+ CHECK(snapshot((out/"waveshare-speaker-busy.png").string(),true));
+ tap(233,329,tick);rio_local_poll(false);advance(250,tick);CHECK(music_starts==0);
+ play=label_prefix(lv_screen_active(),LV_SYMBOL_PLAY);
+ CHECK(play&&!lv_obj_has_state(lv_obj_get_parent(play),LV_STATE_DISABLED)&&!label_prefix(lv_screen_active(),"Speaker busy"));
+ tap(233,329,tick);rio_local_poll(false);CHECK(music_starts==1&&rio_local_view().state==RioPlayState::Playing);
+ rio_local_shutdown();std::filesystem::remove(wav_path);
  CHECK(flush_count()>0);shutdown();
  std::puts("PASS native daily apps touch, calc, flashlight exit, controls, sensor fixture+expiry, agenda, weather dispatch, prefs CRC/alarm replay guard");return 0;
 }

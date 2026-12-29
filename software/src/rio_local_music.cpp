@@ -121,7 +121,7 @@ void rio_local_poll(bool preempt){
 }
 void rio_local_shutdown(){rio_local_command(4);rio_local_poll(true);}
 RioLocalMusicView rio_local_view(){
- RioLocalMusicView v{nullptr,"",state.load(),position.load(),duration.load(),index_now.load(),total};
+ RioLocalMusicView v{nullptr,"",state.load(),position.load(),duration.load(),index_now.load(),total,bool(command.load()&preempted_bit)};
  if(v.index>=total)return v;
  v.track=&list[v.index];
  size_t lo=0,hi=v.track->lines;

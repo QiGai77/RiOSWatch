@@ -672,12 +672,12 @@ void update(AppView* a,const RioModel* m){
         }else lv_obj_add_flag(a->utility[0],LV_OBJ_FLAG_HIDDEN);
         text(a->primary,v.track?v.track->title:"No local playlist");
         text(a->secondary,v.track?v.track->artist:"Select files on your device");
-        text(a->detail,v.state==RioPlayState::Error?"Audio unavailable":v.lyric);
+        text(a->detail,v.speaker_busy?"Speaker busy · voice or alert":v.state==RioPlayState::Error?"Audio unavailable":v.lyric);
         unsigned t=v.position_ms/1000,d=v.duration_ms/1000;
         std::snprintf(buf,sizeof buf,"%u / %u    %u:%02u / %u:%02u",v.index+1,v.count,t/60,t%60,d/60,d%60);
         text(a->service_status,v.track?buf:"");
         text(a->action_text,v.state==RioPlayState::Playing?LV_SYMBOL_PAUSE:LV_SYMBOL_PLAY);
-        for(int i=0;i<4;i++)control_enabled(a->service_controls[i],v.track!=nullptr);
+        for(int i=0;i<4;i++)control_enabled(a->service_controls[i],v.track!=nullptr&&(i!=1||!v.speaker_busy));
         break;}
     case RIO_APP_CAMERA:{
         const bool live=m->online&&!m->demo;
