@@ -216,7 +216,11 @@ class LocalASR:
         with tempfile.TemporaryDirectory(prefix="rios-asr-") as temp:
             folder = Path(temp)
             source = folder / "request.wav"
-            source.write_bytes(_wav(_resample(pcm, rate, 16000), 16000))
+            prepared=_wav(_resample(pcm,rate,16000),16000)
+            # The private file must actually contain the intended normalized
+            # samples before the recognizer can be invoked.
+            if source.write_bytes(prepared)!=len(prepared) or _bounded_file(source,MAX_ASR_BYTES)!=prepared:
+                raise ValueError("local ASR input verification failed")
             output = folder / "transcript.txt"
             if self.mode == "whispercpp":
                 argv = [self.executable, "-m", self.model, "-f", source,

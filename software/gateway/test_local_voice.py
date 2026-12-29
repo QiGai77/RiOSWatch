@@ -149,6 +149,57 @@ class LocalVoiceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"^local_voice_failed$"):
             _run([sys.executable,script],cwd=self.root,timeout=3)
 
+    def _assert_local_asr_input_fault(self,mode):
+        import hashlib
+        # An actual local fixture process observes the exact file passed to
+        # the ASR runner, then writes a synthetic transcript; no real model.
+        marker=self.root/"asr-input-sha.txt";script=self.root/"asr-fixture.py"
+        script.write_text("import hashlib,sys\nfrom pathlib import Path\nraw=Path(sys.argv[1]).read_bytes()\nwith Path(sys.argv[3]).open('a') as f:f.write(hashlib.sha256(raw).hexdigest()+'\\n')\nPath(sys.argv[2]).write_text('fixture transcript', encoding='utf-8')\n",encoding="utf-8")
+        def runner(argv,*,cwd,stdin=b"",timeout):
+            source=Path(argv[argv.index("-f")+1]);output=Path(str(argv[argv.index("-of")+1])+".txt")
+            _run([sys.executable,script,source,output,marker],cwd=cwd,timeout=5)
+        token="owner-only-test-token-xxxxxx"
+        server=serve(self.root/"gateway",token,port=0,provider=NeverCloud())
+        server.gateway.voice_provider=self.router(runner)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        base=f"http://127.0.0.1:{server.server_address[1]}";epoch=server.gateway.epoch
+        def send(rid):
+            req=urllib.request.Request(base+"/v1/asr",data=audio(),headers={
+                "Authorization":"Bearer "+token,"X-RIO-Session":str(epoch),
+                "X-Request-ID":rid,"Content-Type":"audio/wav"})
+            try:
+                with urllib.request.urlopen(req,timeout=5) as r:return r.status,json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                with e:return e.code,json.loads(e.read())
+        original=Path.write_bytes;seen=[]
+        def bad_write(path,raw):
+            if path.name=="request.wav" and path.parent.name.startswith("rios-asr-"):
+                seen.append(path)
+                if mode=="corrupt":return original(path,raw[:44]+b"\x00"*(len(raw)-44))
+                n=original(path,raw[:44])
+                if mode=="raise":raise OSError("synthetic ASR input disk full")
+                return n
+            return original(path,raw)
+        try:
+            with patch.object(Path,"write_bytes",bad_write):
+                first=send("fault");replay=send("fault")
+            observed=marker.read_text().splitlines() if marker.exists() else []
+            self.assertEqual((first,replay,observed,len(seen)),
+                             ((502,{"ok":False,"error":"provider_error"}),(502,{"ok":False,"error":"provider_error"}),[],1))
+            self.assertFalse(seen[0].parent.exists())
+            status,value=send("fresh")
+            self.assertEqual((status,value["text"]),(200,"fixture transcript"))
+            expected=audio(16000,3200)
+            self.assertEqual(marker.read_text().splitlines(),[hashlib.sha256(expected).hexdigest()])
+            self.assertEqual(send("fresh"),(status,value))
+            self.assertEqual(len(marker.read_text().splitlines()),1)
+        finally:
+            server.shutdown();server.server_close();thread.join(3)
+
+    def test_http_local_asr_short_input_never_dispatches_process(self):self._assert_local_asr_input_fault("short")
+    def test_http_local_asr_equal_length_wrong_audio_never_dispatches_process(self):self._assert_local_asr_input_fault("corrupt")
+    def test_http_local_asr_disk_full_never_dispatches_process(self):self._assert_local_asr_input_fault("raise")
+
     def test_http_asr_tts_idempotency_and_fail_closed(self):
         token="owner-only-test-token-xxxxxx"
         server=serve(self.root/"gateway",token,port=0,provider=NeverCloud())

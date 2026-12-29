@@ -908,7 +908,9 @@ class Gateway:
                 if rid in self.voice_cache: return self.voice_cache[rid]
                 if isinstance(prior[1],APIError):raise APIError(prior[1].status,prior[1].code)
                 raise APIError(409,"replay_expired")
-            # An existing receipt is authoritative even after provider changes.
+            # Prior receipts remain authoritative during shutdown, but no
+            # new voice request may claim a provider once closing begins.
+            if self.closing:raise APIError(503,"gateway_closing")
             callback=self.voice_provider.callback(operation,self.provider)
             if not callable(callback):
                 raise APIError(503,"provider_offline")

@@ -558,6 +558,49 @@ class GatewayTest(unittest.TestCase):
             code,result=self.voice_asr_raw("drop-client")
             self.assertEqual((code,result["text"],state["calls"]),(200,"fixture speech",["/v1/tools/asr"]))
 
+    def test_real_voice_shutdown_fences_new_partial_http_request(self):
+        import rio_gateway
+        with self.local_voice_peer("valid") as state:
+            old=self.voice_asr_raw("before-close")
+            self.assertEqual(old[0],200)
+            raw=wav_from_pcm(b"\x00\x00"*4800)
+            entered=threading.Event();original=rio_gateway.Handler.wav_data
+            def reading(handler):
+                entered.set();return original(handler)
+            sock=socket.create_connection(("127.0.0.1",self.s.server_port),timeout=3)
+            try:
+                head=(f"POST /v1/asr HTTP/1.0\r\nHost: 127.0.0.1:{self.s.server_port}\r\n"
+                      f"Authorization: Bearer {TOKEN}\r\nX-RIO-Session: {self.s.gateway.epoch}\r\n"
+                      f"X-Request-ID: late-body\r\nContent-Type: audio/wav\r\nContent-Length: {len(raw)}\r\n\r\n").encode("ascii")
+                with patch.object(rio_gateway.Handler,"wav_data",reading):
+                    sock.sendall(head+raw[:44])
+                    self.assertTrue(entered.wait(2))
+                    self.s.gateway.begin_shutdown()
+                    sock.sendall(raw[44:])
+                    response=http.client.HTTPResponse(sock);response.begin()
+                    received=(response.status,json.loads(response.read()))
+            finally:sock.close()
+            self.assertEqual((received,state["calls"]),((503,{"ok":False,"error":"gateway_closing"}),["/v1/tools/asr"]))
+            # An already-known receipt is still authoritative; closing
+            # prevents only admission of a new voice provider operation.
+            self.assertEqual(self.voice_asr_raw("before-close"),old)
+            self.assertEqual(self.req("/v1/tts",self.voice_tts_payload("close-tts"))[0],503)
+            self.assertEqual(state["calls"],["/v1/tools/asr"])
+
+    def test_real_voice_claimed_before_shutdown_preserves_verified_receipt(self):
+        with self.local_voice_peer("asr-block") as state:
+            conn=http.client.HTTPConnection("127.0.0.1",self.s.server_port,timeout=5)
+            try:
+                self.voice_asr_raw("claimed-before-close",conn)
+                self.assertTrue(state["entered"].wait(3))
+                self.s.gateway.begin_shutdown()
+                state["release"].set()
+                r=conn.getresponse();reply=(r.status,json.loads(r.read()))
+            finally:state["release"].set();conn.close()
+            self.assertEqual((reply[0],reply[1]["text"]), (200,"fixture speech"))
+            self.assertEqual(self.voice_asr_raw("claimed-before-close"),reply)
+            self.assertEqual(state["calls"],["/v1/tools/asr"])
+
     def test_ds_voice_full_http_cli_and_wire_fixture(self):
         class Response(io.BytesIO):
             def __init__(self,data,ctype):
