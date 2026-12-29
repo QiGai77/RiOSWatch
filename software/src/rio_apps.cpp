@@ -800,7 +800,8 @@ void update(AppView* a,const RioModel* m){
           for(unsigned i=0;i<RIO_MAX_EVENTS;i++){
             auto* row=a->service_rows[i];if(!row)continue;if(!live||i>=svc.calendar_count){lv_obj_add_flag(row,LV_OBJ_FLAG_HIDDEN);continue;}
             lv_obj_remove_flag(row,LV_OBJ_FLAG_HIDDEN);const auto& e=svc.calendar[i];text(a->service_titles[i],e.title);
-            std::time_t stamp=std::time_t(e.starts_at+int64_t(m->utc_offset_minutes)*60);auto* t=std::gmtime(&stamp);
+            const int offset=m->civil_time_valid?m->utc_offset_minutes:0;
+            std::time_t stamp=std::time_t(e.starts_at+int64_t(offset)*60);auto* t=std::gmtime(&stamp);
             if(t)std::snprintf(buf,sizeof buf,"%02d/%02d  %02d:%02d %s",t->tm_mon+1,t->tm_mday,t->tm_hour,t->tm_min,m->civil_time_valid?"local":"UTC");else std::snprintf(buf,sizeof buf,"Time unavailable");
             text(a->service_bodies[i],buf);
           }break;

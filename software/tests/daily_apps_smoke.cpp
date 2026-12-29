@@ -94,6 +94,9 @@ int main(int argc,char** argv){
  // Empty agenda scroll viewport must not paint an opaque rectangular
  // hole into the circular progress ring. Real framebuffer continuity.
  CHECK(calendar_ring()>=ring_month*9/10);CHECK(snapshot((out/"agenda-fixture.png").string()));CHECK(snapshot((out/"agenda-fixture-412.png").string(),true));
+ // Losing trusted civil time must not label a stale timezone-adjusted value UTC.
+ CHECK(label_prefix(lv_screen_active(),"12/26  18:25 local"));rio_app_set_clock(nullptr,nullptr);advance(30,tick);
+ CHECK(label_prefix(lv_screen_active(),"12/26  10:25 UTC"));CHECK(rio_app_set_utc_time(1798280640LL,480));advance(30,tick);
  tap(233,397,tick);CHECK(!rio_app_model()->calendar_agenda);
  app(RIO_APP_WEATHER);tap(233,389,tick);CHECK(!calls.empty()&&calls.back()==std::make_pair(RIO_ACT_APP_ACTION,enc(RIO_APP_WEATHER,1)));
  // Restored alarm day prevents repeated alarm within that minute after reboot.
