@@ -68,14 +68,14 @@ bool rio_voice_esp_http(void* ctx,const RioVoiceHttpRequest* r,RioVoiceHttpRespo
    r->path,authority,x->token,r->content_type,(unsigned long)r->body_size,(unsigned long)r->remote_epoch,r->request_id);
  uint32_t begin=io.now();bool sent=count>0&&size_t(count)<sizeof request&&io.send((const uint8_t*)request,size_t(count),begin);
  wipe(request,sizeof request);
- if(!sent||!io.send(r->body,r->body_size,begin)){client.stop();return false;}
+ if(!sent||!io.send(r->body,r->body_size,begin)){client.stop();if(!io.cancelled()&&!std::strcmp(r->path,"/v1/plan"))rio_esp_gateway_refresh();return false;}
  // The 30/45-second service deadline remains; cancellation is inspected every 5 ms
  // while waiting for bytes, wholly inside this worker. TLS connect, handshake and
  // individual writes still have their own bounded waits. Cancellation is local; it
  // cannot retract a request that has already reached the gateway.
  bool ok=rio_voice_http::receive(io,*out,!std::strcmp(r->path,"/v1/tts"),!std::strcmp(r->path,"/v1/plan")?45000:30000);
  client.stop();
- if(ok&&!io.cancelled()&&!std::strcmp(r->path,"/v1/plan"))rio_esp_gateway_refresh();
+ if(!io.cancelled()&&!std::strcmp(r->path,"/v1/plan"))rio_esp_gateway_refresh();
  return ok&&!io.cancelled();
 }
 bool rio_voice_esp_sha256(const uint8_t* p,size_t n,uint8_t out[32]){return p&&out&&mbedtls_sha256(p,n,out,0)==0;}

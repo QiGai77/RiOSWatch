@@ -136,10 +136,11 @@ void refresh(Bridge*b,const RioModel&m){
  }
  if(!std::strcmp(id,"1-core/01-home")&&m.device_profile==RIO_PROFILE_WAVESHARE_146){
   const bool offline=!m.online&&!m.demo;
+  const bool plan_unknown=!offline&&!std::strncmp(m.status,"Plan outcome unconfirmed",24);
   const auto&s=screens[b->i];
   for(unsigned n=0;n<s.count;n++){const auto&nd=s.nodes[n];if(nd.kind!=LABEL||!nd.semantic)continue;
-   if(!std::strcmp(nd.semantic,"Ready")){lv_label_set_text(node(b->v,n),rio_ui_i18n::caption(offline?"Gateway offline":"Ready"));lv_obj_set_style_text_color(node(b->v,n),lv_color_hex(offline?0xA8C7FA:0xE8E7ED),0);}
-   if(!std::strcmp(nd.semantic,"Hold the crown and talk to RIO"))lv_label_set_text(node(b->v,n),rio_ui_i18n::caption(offline?"Connect RIO gateway":"Hold BOOT or the mic to talk"));
+   if(!std::strcmp(nd.semantic,"Ready")){lv_label_set_text(node(b->v,n),rio_ui_i18n::caption(offline?"Gateway offline":plan_unknown?"Plan unconfirmed":"Ready"));lv_obj_set_style_text_color(node(b->v,n),lv_color_hex(offline?0xA8C7FA:0xE8E7ED),0);}
+   if(!std::strcmp(nd.semantic,"Hold the crown and talk to RIO"))lv_label_set_text(node(b->v,n),rio_ui_i18n::caption(offline?"Connect RIO gateway":plan_unknown?"Check Tasks or schedules":"Hold BOOT or the mic to talk"));
   }
  }
 

@@ -996,7 +996,10 @@ bool rio_app_conversation_feedback(uint32_t epoch,uint32_t id,RioState state,con
  // The voice worker supplies a verified reply on terminal success or on
  // playback failure after a verified plan. Do not lose it when the speech
  // overlay closes; the existing chat is the readable, scoped history.
- if(state==RIO_IDLE&&!speaking&&!voice_reply_recorded&&transcript&&*transcript){append_chat(RIO_CHAT_RIO,transcript);voice_reply_recorded=true;}
+ if(state==RIO_IDLE&&!speaking&&!voice_reply_recorded){
+  if(transcript&&*transcript){append_chat(RIO_CHAT_RIO,transcript);voice_reply_recorded=true;}
+  else if(status&&!std::strncmp(status,"Plan outcome unconfirmed",24)){append_chat(RIO_CHAT_NOTICE,status);voice_reply_recorded=true;}
+ }
  return true;
 }
 void rio_app_feedback(RioState state,const char* status,const char* transcript,bool speaking){if(m.demo&&unsigned(state)<=RIO_OFFLINE)feedback_impl(state,status,transcript,speaking);}

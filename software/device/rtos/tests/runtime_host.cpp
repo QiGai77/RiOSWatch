@@ -11,7 +11,7 @@
 #include <string>
 #include <openssl/sha.h>
 std::thread::id owner;
-std::atomic<unsigned> poll_count{0},voice_begin{0},voice_end{0},http_calls{0},talk_start{0},talk_end{0},minus_count{0},crown_count{0},sensor_count{0};
+std::atomic<unsigned> poll_count{0},voice_begin{0},voice_end{0},capture_reads{0},http_calls{0},talk_start{0},talk_end{0},minus_count{0},crown_count{0},sensor_count{0};
 std::atomic<bool> http_inflight{false},got_reply{false};
 RioEspVoiceHook hook=nullptr;void* hookctx=nullptr;
 uint32_t cid=0,next_id=0;
@@ -20,7 +20,8 @@ RioDailySettings settings{50,0,1,80,0,420,-1};
 std::atomic<unsigned> storage_writes{0},clock_updates{0},alert_on{0},panel_updates{0};
 std::atomic<bool> invalid_prefs{false},settings_read{false},tts_subtitle{false};
 std::atomic<unsigned> tts_calls{0},play_calls{0},play_ends{0},play_stopped{0};
-std::atomic<bool> cancel_play{false},playing_busy{false},fail_play{false},verified_audio_failure{false};
+std::atomic<bool> cancel_play{false},playing_busy{false},fail_play{false},verified_audio_failure{false},lose_plan_reply{false},plan_unknown{false},drop_ready_after_asr{false},transport_unready{false},preflight_failure{false};
+std::atomic<unsigned> attempted_plan_side_effect{0};
 std::atomic<unsigned> terminal_turns{0};bool stress_mode=false,speaker_alert_mode=false,power_idle_mode=false,gateway_retry_mode=false,prefs_retry_mode=false,prefs_permanent_mode=false,fitness_retry_mode=false,fitness_permanent_mode=false;
 std::atomic<unsigned> fitness_attempts{0},saved_health_count{0};
 std::atomic<unsigned> prefs_attempts{0},saved_volume{0};
@@ -51,7 +52,7 @@ void rio_app_input_plus(){assert_ui();settings.volume=65;model.volume=65;model.a
 void rio_app_input_minus(){assert_ui();minus_count++;if(speaker_alert_mode)model.alarm_ringing=false;if(cid){cid=0;if(hook)hook(RIO_ACT_STOP,1,77,0,false,hookctx);}}
 void rio_app_input_talk(bool p){assert_ui();if(p){++talk_start;cid=++next_id;if(hook&&!hook(RIO_ACT_TALK_START,1,77,cid,false,hookctx))cid=0;}else{++talk_end;if(cid&&hook)hook(RIO_ACT_TALK_END,1,77,cid,false,hookctx);}}
 uint32_t rio_app_conversation_id(){assert_ui();return cid;}
-bool rio_app_conversation_feedback(uint32_t e,uint32_t id,RioState state,const char* status,const char* t,bool){if(state==RIO_IDLE&&status&&strstr(status,"audio output interrupted")&&t&&strstr(t,"reply-ready"))verified_audio_failure=true;assert_ui();assert(e==1&&id==cid);if(t&&strstr(t,"reply-ready"))got_reply=true;if(t&&strlen(t)<184&&strstr(t,"字幕"))tts_subtitle=true;return true;}
+bool rio_app_conversation_feedback(uint32_t e,uint32_t id,RioState state,const char* status,const char* t,bool){if(state==RIO_IDLE&&status&&strstr(status,"audio output interrupted")&&t&&strstr(t,"reply-ready"))verified_audio_failure=true;if(state==RIO_IDLE&&status&&strstr(status,"Plan outcome unconfirmed")&&(!t||!*t))plan_unknown=true;if(state==RIO_IDLE&&status&&!strcmp(status,"Agent plan unavailable")&&(!t||!*t))preflight_failure=true;assert_ui();assert(e==1&&id==cid);if(t&&strstr(t,"reply-ready"))got_reply=true;if(t&&strlen(t)<184&&strstr(t,"字幕"))tts_subtitle=true;return true;}
 bool rio_app_end_conversation_scoped(uint32_t e,uint32_t id){assert_ui();assert(e==1&&id==cid);cid=0;++terminal_turns;return true;}
 void rio_app_set_battery(uint8_t){assert_ui();}
 void rio_app_set_gps_sources(uint8_t mask){assert_ui();assert((mask&RIO_GPS_LOCAL)!=0);}
@@ -80,10 +81,10 @@ void rio_esp_gateway_stop(){assert_ui();fixture_gateway_running=false;}
 bool rio_esp_gateway_worker_active(){return fixture_gateway_running.load();}
 bool rio_esp_gateway_cancel_plan(uint32_t remote,const char* rid){assert_ui();assert(remote==77&&rid&&strstr(rid,"-plan"));return true;}
 bool begin(void*,uint32_t rate){assert(std::this_thread::get_id()!=owner);assert(rate==16000);voice_begin++;return true;}
-int capture(void*,int16_t* p,size_t n){assert(std::this_thread::get_id()!=owner);for(size_t i=0;i<n;i++)p[i]=i%2?11:-11;return (int)n;}
+int capture(void*,int16_t* p,size_t n){assert(std::this_thread::get_id()!=owner);++capture_reads;for(size_t i=0;i<n;i++)p[i]=i%2?11:-11;return (int)n;}
 void end(void*){assert(std::this_thread::get_id()!=owner);voice_end++;}
 uint32_t now_ms(void*){return xTaskGetTickCount();}
-bool ready(void*){return true;}
+bool ready(void*){return !transport_unready.load();}
 bool hash(const uint8_t*p,size_t n,uint8_t out[32]){return SHA256(p,n,out)!=nullptr;}
 bool play_begin(void*,uint32_t rate,size_t n){assert(std::this_thread::get_id()!=owner);assert(rate==24000&&n==(speaker_alert_mode?24000u:cancel_play?8192u:4u));play_calls++;playing_busy=true;return true;}
 bool play_write(void*,const int16_t* p,size_t n){assert(std::this_thread::get_id()!=owner);if(speaker_alert_mode){assert(n==480);bool nonzero=false;for(size_t i=0;i<n;i++){assert(p[i]>=-3000&&p[i]<=3000);nonzero|=p[i]!=0;}if(nonzero)tone_chunks++;vTaskDelay(20);return true;}assert(n==(cancel_play?512:4)&&p[0]==10);if(cancel_play)vTaskDelay(25);return !fail_play.load();}
@@ -93,6 +94,7 @@ bool http(void*,const RioVoiceHttpRequest* req,RioVoiceHttpResponse* r,RioVoiceC
  http_inflight=true;
  for(int i=0;i<(stress_mode?1:12);i++){if(cancelled(ctx)){http_inflight=false;return false;}vTaskDelay(stress_mode?1:10);}
  http_inflight=false;
+ if(!strcmp(req->path,"/v1/plan")&&lose_plan_reply){++attempted_plan_side_effect;return false;}
  if(!strcmp(req->path,"/v1/tts")){
   ++tts_calls;assert(strstr(req->request_id,"tts-")&&tts_ids.insert(req->request_id).second);
   std::vector<uint8_t> pcm(cancel_play?16384:8);for(size_t i=0;i<pcm.size();i+=2)pcm[i]=10;
@@ -101,7 +103,7 @@ bool http(void*,const RioVoiceHttpRequest* req,RioVoiceHttpResponse* r,RioVoiceC
   uint8_t d[32];hash(pcm.data(),pcm.size(),d);for(int i=0;i<32;i++)snprintf(r->sha256+i*2,3,"%02x",d[i]);return true;
  }
  const char* ans=!strcmp(req->path,"/v1/asr")?"{\"ok\":true,\"text\":\"test speech\",\"duration_ms\":40}":"{\"ok\":true,\"text\":\"字幕测试，语音分段播放。这里是真实 UTF-8 文本，不应在码点中间拆开。第一句包含足够长的内容，保持文本完整。第二句继续独立播报，字幕与音频对应，测试可用。第三句必须有完整结果。reply-ready\",\"proposal\":null}";
- if(!strcmp(req->path,"/v1/asr"))assert(req->body_size>=46&&!memcmp(req->body,"RIFF",4));
+ if(!strcmp(req->path,"/v1/asr")){assert(req->body_size>=46&&!memcmp(req->body,"RIFF",4));if(drop_ready_after_asr)transport_unready=true;}
  else if(stress_mode)ans="{\"ok\":true,\"text\":\"reply-ready\",\"proposal\":null}";
  auto n=strlen(ans);assert(n<=r->capacity);memcpy(r->data,ans,n);r->used=n;r->status=200;strcpy(r->content_type,"application/json");return true;
 }
@@ -223,8 +225,11 @@ int main(int argc,char** argv){
    // The prior worker may still be wiping its buffers and the final
    // UI event may be pending; the next PTT must not be lost.
    for(unsigned i=1;i<=100;++i){
+     const auto reads_before=capture_reads.load();
      assert(rio_rtos_post({RioInputKind::Ptt,1}));
-     until([&]{return voice_begin>=i;});vTaskDelay(20);
+     // A host scheduling delay can exceed 20 ms before the first PCM read.
+     // Wait for a real captured block, not a guessed wall-clock delay.
+     until([&]{return voice_begin>=i&&capture_reads>reads_before;});
      assert(rio_rtos_post({RioInputKind::Ptt,0}));
      until([&]{return play_ends>=i;});
    }
@@ -242,21 +247,32 @@ int main(int argc,char** argv){
  // Real voice core: capture fixed sample data, release, ASR/planning fixture stalls only the voice worker.
  assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return voice_begin>0;});vTaskDelay(40);
  assert(rio_rtos_post({RioInputKind::Ptt,0}));until([]{return http_inflight.load();});auto p=poll_count.load();vTaskDelay(65);assert(poll_count.load()>p+3);
- until([]{return got_reply.load();});assert(http_calls>=4&&voice_end==1);until([]{return tts_calls>=2&&play_ends>=2&&tts_subtitle.load();});
+ until([]{return got_reply.load();});assert(http_calls>=4&&voice_end==1);until([]{return tts_calls>=2&&play_ends>=2&&tts_subtitle.load();});until([]{return terminal_turns>=1;});
  // The agent reply is already verified before speaker I/O. A physical
  // output failure must retain that reply as text rather than erase it.
  const auto completed=terminal_turns.load();const auto before_failure=play_stopped.load();fail_play=true;
  assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return voice_begin>=2;});vTaskDelay(35);
  assert(rio_rtos_post({RioInputKind::Ptt,0}));until([&]{return terminal_turns>completed&&play_stopped>before_failure;});
  assert(verified_audio_failure.load());fail_play=false;
+ // The plan fixture has already performed its simulated operation before
+ // losing the HTTP response. No TTS, automatic replay or definite failure.
+ auto prior_terminal=terminal_turns.load();auto prior_tts=tts_calls.load();lose_plan_reply=true;
+ assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return voice_begin>=3;});vTaskDelay(35);
+ assert(rio_rtos_post({RioInputKind::Ptt,0}));until([&]{return terminal_turns>prior_terminal;});
+ assert(plan_unknown.load()&&attempted_plan_side_effect==1&&tts_calls==prior_tts);lose_plan_reply=false;
+ // Preflight loss after successful ASR, before the plan transport call,
+ // remains a definite local unavailable result, not a remote outcome guess.
+ prior_terminal=terminal_turns.load();drop_ready_after_asr=true;assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return voice_begin>=4;});vTaskDelay(35);
+ assert(rio_rtos_post({RioInputKind::Ptt,0}));until([&]{return terminal_turns>prior_terminal;});
+ assert(preflight_failure.load()&&attempted_plan_side_effect==1&&tts_calls==prior_tts);drop_ready_after_asr=false;transport_unready=false;
  // Stop during playback: no later TTS segment should execute. Every segment has its own request ID.
- cancel_play=true;assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return voice_begin>=3;});vTaskDelay(35);
+ cancel_play=true;assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return voice_begin>=5;});vTaskDelay(35);
  assert(rio_rtos_post({RioInputKind::Ptt,0}));until([]{return playing_busy.load();});auto before=tts_calls.load();auto stopped_before=play_stopped.load();
  rio_rtos_request_stop();until([&]{return play_stopped>stopped_before;});vTaskDelay(60);assert(tts_calls==before);
  cancel_play=false;
  // Flood navigation; PTT end is not queued and cannot be lost behind full navigation queue.
- assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return voice_begin>=4;});for(int i=0;i<400;i++)rio_rtos_post({RioInputKind::CrownTurn,1});
- rio_rtos_request_stop();until([]{return minus_count>1&&voice_end>=4;});
+ assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return voice_begin>=6;});for(int i=0;i<400;i++)rio_rtos_post({RioInputKind::CrownTurn,1});
+ rio_rtos_request_stop();until([]{return minus_count>1&&voice_end>=6;});
  assert(rio_rtos_stats().dropped_inputs>0);until([]{return sensor_count>0;});
  rio_rtos_shutdown();shim_join();assert(rio_rtos_stats().drained);assert(!rio_rtos_post({RioInputKind::Plus,0}));
  printf("PASS host threaded fixture: scoped GPS start/stop + fitness record persistence/corruption + RTC/settings/alerts; segmented TTS/UTF8 + digest + subtitle; one UI owner; bounded queue overflow; PTT release; real voice core + mocked ASR/plan; UI continues during blocked network; sensor mailbox; cooperative stop; no physical device. UI polls=%u dropped=%u voice events=%u\n",poll_count.load(),rio_rtos_stats().dropped_inputs,rio_rtos_stats().voice_events);

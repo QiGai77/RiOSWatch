@@ -1,6 +1,7 @@
 #include "rio_ui.h"
 #include "rio_chat_text.h"
 #include "rio_ui_fonts.h"
+#include "rio_ui_i18n.h"
 #include "rio_svg_native.h"
 #if __has_include("src/misc/cache/instance/lv_image_cache.h")
 #include "src/misc/cache/instance/lv_image_cache.h"
@@ -250,6 +251,8 @@ extern "C" void rio_home_refresh(lv_obj_t* view,const RioModel* model){
  const char* status=state_name(state);
  if(!v5&&model->status[0])status=model->status;
  if(speak&&model->status[0])status=model->status;
+ const bool plan_unknown=state==RIO_IDLE&&!std::strncmp(model->status,"Plan outcome unconfirmed",24);
+ if(plan_unknown)status=rio_ui_i18n::caption("Plan unconfirmed");
  // Localized speech labels and model-supplied text remain live, never part of the image.
  lv_label_set_text(h->status,status);
  lv_obj_set_style_text_color(h->status,color((approve||done||off||state==RIO_CODE)?a:0xE8E7ED),0);
@@ -263,6 +266,7 @@ extern "C" void rio_home_refresh(lv_obj_t* view,const RioModel* model){
  else if(speak)snprintf(hint,sizeof hint,"Tap to stop");
  else if(music(h))snprintf(hint,sizeof hint,"%.63s",model->track);
  else if(focus&&active(h)&&state!=RIO_THINKING&&focus->progress>=0&&focus->progress<=100)snprintf(hint,sizeof hint,count>1?"%d%% done · %u active":"%d%% done",focus->progress,count);
+ else if(plan_unknown)snprintf(hint,sizeof hint,"Check Tasks or schedules");
  else if(state==RIO_IDLE&&!model->transcript[0])snprintf(hint,sizeof hint,"Tap: chat   Hold: apps");
  else if(count>1)snprintf(hint,sizeof hint,"%u tasks in progress",count);
  else if(active(h))snprintf(hint,sizeof hint,"Working on your request");

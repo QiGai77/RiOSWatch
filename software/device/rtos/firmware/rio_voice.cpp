@@ -50,10 +50,11 @@ bool has_speaker(RioVoice* v){return v->c.bsp.playback_begin&&v->c.bsp.playback_
 void rid(RioVoice* v,const char* op,char (&id)[80]){
  snprintf(id,sizeof id,"rv-%08lx-%08lx-%08lx-%s",(unsigned long)v->c.boot_nonce,(unsigned long)v->local.load(),(unsigned long)v->turn.load(),op);
 }
-bool http(RioVoice* v,const char* path,const char* type,const char* id,const uint8_t* body,size_t n,RioVoiceHttpResponse& response){
+bool http(RioVoice* v,const char* path,const char* type,const char* id,const uint8_t* body,size_t n,RioVoiceHttpResponse& response,bool* attempted=nullptr){
  if(stopped(v)||!v->c.ready(v->c.transport_ctx))return false;
  RioVoiceHttpRequest req{path,type,id,v->remote.load(),body,n};
  const auto* original=response.data;size_t capacity=response.capacity;
+ if(attempted)*attempted=true;
  bool ok=v->c.http(v->c.transport_ctx,&req,&response,stopped,v);
  return ok&&!stopped(v)&&response.status==200&&response.data==original&&response.capacity==capacity&&response.used>0&&response.used<=capacity;
 }
@@ -85,8 +86,16 @@ void process(RioVoice* v){
  rid(v,"plan",id);voice_json::Builder plan(body,HALF);
  if(!json_body(v,plan,id,v->transcript,false)){fail(v,"Transcript too long");return;}
  RioVoiceHttpResponse response{};response.data=response_body;response.capacity=HALF;
- if(!http(v,"/v1/plan","application/json",id,body,plan.size(),response)||!content(response.content_type,"application/json")||
-    !voice_json::Json(response_body,response.used).reply(true,v->reply,sizeof v->reply,v->approval)){fail(v,"Agent plan unavailable");return;}
+ bool attempted=false;
+ if(!http(v,"/v1/plan","application/json",id,body,plan.size(),response,&attempted)||!content(response.content_type,"application/json")||
+    !voice_json::Json(response_body,response.used).reply(true,v->reply,sizeof v->reply,v->approval)){
+  // A plan may have executed a fast-path reminder or opened an approval
+  // before its response was lost. Never claim it did not run or replay it.
+  v->approval=false;
+  if(attempted&&!stopped(v))finish(v,RIO_VOICE_ERROR,"Plan outcome unconfirmed; check Tasks or schedules");
+  else fail(v,"Agent plan unavailable");
+  return;
+ }
  if(stopped(v)){fail(v,"Voice stopped");return;}
  if(!has_speaker(v)){finish(v,RIO_VOICE_DONE,v->approval?"Awaiting approval (audio unavailable)":"Reply ready (audio unavailable)",v->reply);return;}
  // Chunk on UTF-8 codepoint boundaries. Every chunk fits the 192-byte watch

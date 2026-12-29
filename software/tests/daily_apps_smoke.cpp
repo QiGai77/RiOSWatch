@@ -105,6 +105,11 @@ int main(int argc,char** argv){
  CHECK(rio_app_conversation_feedback(1,voice_turn,RIO_IDLE,"Reply ready","duplicate terminal",false));CHECK(rio_app_model()->chat_count==1);
  CHECK(rio_app_end_conversation_scoped(1,voice_turn));CHECK(!rio_app_conversation_feedback(1,voice_turn,RIO_IDLE,"Late","duplicate",false));
  act(RIO_ACT_CHAT);CHECK(label_prefix(lv_screen_active(),"实际回复"));CHECK(snapshot((out/"voice-reply-after-audio-error.png").string(),true));
+ CHECK(rio_app_set_conversation_active(1,true));voice_turn=rio_app_conversation_id();
+ CHECK(rio_app_conversation_feedback(1,voice_turn,RIO_IDLE,"Plan outcome unconfirmed; check Tasks","",false));
+ CHECK(rio_app_model()->chat_count==2&&rio_app_model()->chat[1].role==RIO_CHAT_NOTICE&&std::strstr(rio_app_model()->chat[1].text,"Plan outcome unconfirmed"));
+ CHECK(rio_app_end_conversation_scoped(1,voice_turn));act(RIO_ACT_CHAT);CHECK(label_prefix(lv_screen_active(),"Plan outcome unconfirmed"));
+ CHECK(snapshot((out/"voice-plan-unconfirmed.png").string(),true));
  // Native 412 profile: an external resolution during the local decision
  // must remove the waiting card while keeping the authenticated link alive.
  RioApproval pending{};pending.id=1;pending.expires_in_ms=15000;
