@@ -50,7 +50,8 @@ def integer(value,lo,hi):
 def canonical(value):return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",",":"))
 
 class Reminders:
-    def __init__(self,root,clock=time.time,agent_sources=()):
+    def __init__(self,root,clock=time.time,agent_sources=(),run_id=None):
+        self.run_id=run_id
         self.agent_sources=tuple(sorted(set(agent_sources)))
         self.db=Path(root)/"reminders.sqlite3";self.clock=clock
         if self.db.is_symlink():raise ValueError("reminder db symlink")
@@ -60,6 +61,11 @@ class Reminders:
             c.execute("CREATE TABLE IF NOT EXISTS quiet (singleton INTEGER PRIMARY KEY CHECK(singleton=1),enabled INTEGER NOT NULL,start INT NOT NULL,end INT NOT NULL,offset INT NOT NULL)")
             c.execute("INSERT OR IGNORE INTO quiet VALUES(1,0,1320,420,0)")
             c.execute("CREATE TABLE IF NOT EXISTS task_events (id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,due INTEGER NOT NULL,delivered INTEGER,read_at INTEGER)")
+            # Keep the six-column receipt table readable/writable by older
+            # gateways during rollback. The side table is bounded by its
+            # parent receipts and is cleaned by the same deletion transaction.
+            c.execute("CREATE TABLE IF NOT EXISTS task_event_sessions (id TEXT PRIMARY KEY,run_id TEXT NOT NULL)")
+            c.execute("CREATE TRIGGER IF NOT EXISTS task_event_session_delete AFTER DELETE ON task_events BEGIN DELETE FROM task_event_sessions WHERE id=OLD.id; END")
             c.execute("CREATE TABLE IF NOT EXISTS task_settings (singleton INTEGER PRIMARY KEY CHECK(singleton=1),enabled INTEGER NOT NULL)")
             c.execute("INSERT OR IGNORE INTO task_settings VALUES(1,1)")
             c.execute("CREATE TABLE IF NOT EXISTS external_events (id TEXT PRIMARY KEY,source TEXT NOT NULL,event_id TEXT NOT NULL,created INTEGER NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,delivered INTEGER,read_at INTEGER)")
@@ -143,7 +149,7 @@ class Reminders:
         clean=" ".join("".join(c if c.isprintable() else " " for c in task["title"]).split())
         title=("Completed: " if task["state"]=="completed" else "Failed: ")+clean
         title=title.encode("utf-8","replace")[:79].decode("utf-8","ignore")
-        body="Result ready in Tasks" if task["state"]=="completed" else "Check task details"
+        body="Task completed" if task["state"]=="completed" else "Task failed"
         with self.conn(timeout=.05) as c:
             c.execute("BEGIN IMMEDIATE")
             if not c.execute("SELECT enabled FROM task_settings WHERE singleton=1").fetchone()[0]:return True
@@ -151,7 +157,8 @@ class Reminders:
             if c.execute("SELECT COUNT(*) FROM task_events").fetchone()[0]>=128:
                 c.execute("DELETE FROM task_events WHERE id=(SELECT id FROM task_events WHERE read_at IS NOT NULL ORDER BY read_at,id LIMIT 1)")
                 if c.execute("SELECT COUNT(*) FROM task_events").fetchone()[0]>=128:return False
-            c.execute("INSERT INTO task_events VALUES(?,?,?,?,NULL,NULL)",(nid,title,body,int(self.clock())))
+            c.execute("INSERT INTO task_events(id,title,body,due) VALUES(?,?,?,?)",(nid,title,body,int(self.clock())))
+            c.execute("INSERT INTO task_event_sessions VALUES(?,?)",(nid,run_id))
             return True
     def _record_automation(self,c,oid,title,body):
         # Explicit schedule/hook notices share the existing bounded feed and read receipt;
@@ -166,7 +173,7 @@ class Reminders:
         if c.execute("SELECT COUNT(*) FROM task_events").fetchone()[0]>=128:
             c.execute("DELETE FROM task_events WHERE id=(SELECT id FROM task_events WHERE read_at IS NOT NULL ORDER BY read_at,id LIMIT 1)")
             if c.execute("SELECT COUNT(*) FROM task_events").fetchone()[0]>=128:return False
-        c.execute("INSERT INTO task_events VALUES(?,?,?,?,NULL,NULL)",(nid,title,body,int(self.clock())))
+        c.execute("INSERT INTO task_events(id,title,body,due) VALUES(?,?,?,?)",(nid,title,body,int(self.clock())))
         return True
     def record_external(self,source,data):
         # The source name is authenticated by the transport; never accept one in the payload.
@@ -221,7 +228,7 @@ class Reminders:
                     if quota:
                         c.execute("UPDATE external_events SET delivered=? WHERE id IN (SELECT id FROM external_events WHERE source IN ("+marks+") AND delivered IS NULL ORDER BY created,id LIMIT ?)",(now,*self.agent_sources,quota))
             rows=[self._notice(r) for r in c.execute("SELECT * FROM reminders WHERE delivered IS NOT NULL ORDER BY read_at IS NOT NULL,delivered DESC,id LIMIT 8")]
-            rows += [self._task_notice(r) for r in c.execute("SELECT * FROM task_events WHERE delivered IS NOT NULL ORDER BY read_at IS NOT NULL,delivered DESC,id LIMIT 8")]
+            rows += [self._task_notice(r) for r in c.execute("SELECT t.*,s.run_id FROM task_events t LEFT JOIN task_event_sessions s ON t.id=s.id WHERE t.delivered IS NOT NULL ORDER BY t.read_at IS NOT NULL,t.delivered DESC,t.id LIMIT 8")]
             if marks:
                 rows += [self._external_notice(r) for r in c.execute("SELECT * FROM external_events WHERE source IN ("+marks+") AND delivered IS NOT NULL ORDER BY read_at IS NOT NULL,delivered DESC,id LIMIT 8",self.agent_sources)]
             return sorted(rows,key=lambda r:(r["read"],-r["received_at"],r["id"]))[:8]
@@ -237,10 +244,14 @@ class Reminders:
             else: late=f"{minutes}m"
             body=f"Scheduled reminder; delivered {late} late"
         return {"id":self._notice_id(r),"app":"RiOS Reminder","title":r["title"],"body":body,"received_at":r["delivered"],"read":r["read_at"] is not None,"source":"personal_reminder"}
-    @staticmethod
-    def _task_notice(r):
+    def _task_notice(self,r):
         automation=r["id"].startswith(PREFIX+"task.auto.")
-        return {"id":r["id"],"app":"RiOS Automation" if automation else "RiOS Agent","title":r["title"],"body":r["body"],"received_at":r["delivered"],"read":r["read_at"] is not None,"source":"personal_automation" if automation else "personal_task"}
+        body=r["body"]
+        if not automation:
+            if not self.run_id or r["run_id"]!=self.run_id:
+                body="Previous session; task details unavailable" if r["run_id"] else "Session unknown; task details unavailable"
+            else:body="Completed in current session" if body=="Task completed" else "Failed in current session"
+        return {"id":r["id"],"app":"RiOS Automation" if automation else "RiOS Agent","title":r["title"],"body":body,"received_at":r["delivered"],"read":r["read_at"] is not None,"source":"personal_automation" if automation else "personal_task"}
     def acknowledge(self,nid):
         with self.conn() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -250,7 +261,7 @@ class Reminders:
                     c.execute("UPDATE external_events SET read_at=COALESCE(read_at,?) WHERE id=?",(int(self.clock()),nid))
                     result=self._external_notice(r);result["read"]=True;return result
             elif nid.startswith(PREFIX+"task."):
-                r=c.execute("SELECT * FROM task_events WHERE id=? AND delivered IS NOT NULL",(nid,)).fetchone()
+                r=c.execute("SELECT t.*,s.run_id FROM task_events t LEFT JOIN task_event_sessions s ON t.id=s.id WHERE t.id=? AND t.delivered IS NOT NULL",(nid,)).fetchone()
                 if r:
                     c.execute("UPDATE task_events SET read_at=COALESCE(read_at,?) WHERE id=?",(int(self.clock()),nid))
                     result=self._task_notice(r);result["read"]=True;return result
@@ -268,18 +279,18 @@ class PersonalContext:
         personal=Path(root)/"personal";personal.mkdir(mode=0o700,exist_ok=True)
         if personal.is_symlink() or not personal.is_dir():raise ValueError("invalid personal root")
         os.chmod(personal,0o700)
-        self.reminders=Reminders(personal,agent_sources=gateway.agent_notice_tokens)
+        self.reminders=Reminders(personal,agent_sources=gateway.agent_notice_tokens,run_id=gateway.run.name)
         from gateway.owner_automation import Automations
         self.automations=Automations(personal,gateway,self.reminders)
         self.secret=secrets.token_bytes(32)
         self.lock=threading.RLock()
         self.requests=RequestLedger(gateway.run,"personal-ask",64,APIError)
         self.active={}
-    def _preview(self,message,ids):
+    def _preview(self,message,ids,provider=None):
         bounded(message,2048)
         records=self.memory.select_records(ids)
         if not records:fail("no_selected_memory")
-        provider=self.gateway.planner.provider
+        if provider is None:provider=self.gateway.planner.provider
         if not callable(getattr(provider,"choose_scoped",None)):fail("pi_required",503)
         model_provider=getattr(provider,"model_provider","deepseek")
         payload={"epoch":self.gateway.epoch,"provider":model_provider,"message":message,"records":records}
@@ -300,41 +311,65 @@ class PersonalContext:
                 if prior[1] is None:fail("request_in_progress",409)
                 if prior[1].get("error"):fail(prior[1]["error"],prior[1]["status"])
                 return prior[1]
-            preview,prompt=self._preview(b["message"],b["ids"])
+            provider=self.gateway.planner.provider
+            preview,prompt=self._preview(b["message"],b["ids"],provider)
             if not hmac.compare_digest(preview["digest"],b["digest"]):fail("memory_changed_or_missing_consent",409)
             self.requests[rid]=(sig,None)
             namespace="personal-"+hashlib.sha256((rid+preview["digest"]).encode()).hexdigest()[:48]
-            self.active[rid]=namespace
-        provider=self.gateway.planner.provider
+            # Capture the exact provider used to validate the consent digest.
+            self.active[rid]=(namespace,provider)
         try:
             # One-off scope: revealed memory never silently re-enters ordinary
             # conversations; model provider may retain previously approved text.
-            result=provider.choose_scoped([{"role":"user","content":prompt}],cid=namespace,rid=namespace,epoch=self.gateway.epoch,cancelled=lambda:self.requests.cancelled(rid))
-            if set(result)!={"text"}:provider.cancel_request(namespace);fail("personal_text_only",409)
-            reply={"ok":True,"text":result["text"],"shared_ids":list(b["ids"]),"provider":preview["provider"]}
+            try:
+                result=provider.choose_scoped([{"role":"user","content":prompt}],cid=namespace,rid=namespace,epoch=self.gateway.epoch,cancelled=lambda:self.requests.cancelled(rid))
+                if type(result) is not dict or set(result)!={"text"}:
+                    self._cancel_provider(provider,namespace);fail("personal_text_only",409)
+                if not isinstance(result["text"],str) or not result["text"] or len(result["text"])>8192:
+                    fail("personal_model_error",502)
+                reply={"ok":True,"text":result["text"],"shared_ids":list(b["ids"]),"provider":preview["provider"]}
+            except APIError as e:
+                with self.lock:
+                    if self.requests.cancelled(rid):fail("plan_cancelled",409)
+                    self.requests[rid]=(sig,{"error":e.code,"status":e.status})
+                raise
+            except Exception:
+                # Provider failures must settle the request, not strand a
+                # reserved identity or expose a traceback to the client.
+                with self.lock:
+                    if self.requests.cancelled(rid):fail("plan_cancelled",409)
+                    self.requests[rid]=(sig,{"error":"personal_model_error","status":502})
+                fail("personal_model_error",502)
             with self.lock:
                 if self.requests.cancelled(rid):fail("plan_cancelled",409)
                 self.requests[rid]=(sig,reply)
             return reply
-        except APIError as e:
-            with self.lock:self.requests[rid]=(sig,{"error":e.code,"status":e.status})
-            raise
-        except (ValueError,OSError,TypeError,KeyError):
-            with self.lock:self.requests[rid]=(sig,{"error":"personal_model_error","status":502})
-            fail("personal_model_error",502)
         finally:
             with self.lock:self.active.pop(rid,None)
+
+    @staticmethod
+    def _cancel_provider(provider,namespace):
+        try:
+            cancel=getattr(provider,"cancel_request",None)
+            return callable(cancel) and cancel(namespace) is not False
+        except Exception:return False
+
     def cancel(self,rid):
         if not isinstance(rid,str) or not RID.fullmatch(rid):fail("bad_request_id")
         with self.lock:
             if self.requests.cancelled(rid):return {"ok":True,"status":"cancelled"}
-            namespace=self.active.get(rid)
+            active=self.active.get(rid)
             prior=self.requests.peek(rid)
-            if prior and prior[1] is not None:return {"ok":True,"status":"completed"}
+            if (prior and prior[1] is not None) or (not active and self.requests.known(rid)):
+                return {"ok":True,"status":"completed"}
             self.requests.cancel(rid)
-        if namespace:
-            self.gateway.planner.provider.cancel_request(namespace)
-        return {"ok":True,"status":"cancelled"}
+        result={"ok":True,"status":"cancelled"}
+        # No transport while holding the local lock. The fence is durable even
+        # when the original provider disconnects or cannot confirm termination.
+        if active:
+            namespace,provider=active
+            if not self._cancel_provider(provider,namespace):result["provider_cancel"]="unconfirmed"
+        return result
     def handle(self,method,path,b=None):
         if path.startswith("/v1/personal/automations"):
             from gateway.owner_automation import AutomationError
