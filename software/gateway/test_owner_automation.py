@@ -49,6 +49,35 @@ class AutomationHTTP(unittest.TestCase):
             time.sleep(.05)
         self.fail("automation timeout"+(f"; last storage response: {last_busy}" if last_busy else ""))
     def occurrence(self,rid,state):return next((o for o in self.rules()["recent"] if o["rule_id"]==rid and o["state"]==state),None)
+    def watch_action(self,rid,message):
+        return self.req("/v1/watch/action",{"request_id":rid,"conversation_id":"watch-replay-fixture","session_epoch":self.g.epoch,"message":message})
+    def test_watch_daily_replay_cannot_change_schedule_or_action(self):
+        a="action\ndaily_reminder\n480\n480\nDaily reminder\nconfirm"
+        self.assertEqual(self.watch_action("daily-id",a)[0],200)
+        self.assertEqual(self.watch_action("daily-id",a)[0],200)
+        original=self.rules()["rules"]
+        self.assertEqual(len(original),1)
+        self.assertIn(self.watch_action("daily-id",a.replace("480\n480","485\n480"))[0],(400,409))
+        self.assertIn(self.watch_action("daily-id","action\nweekly_reminder\n480\n480\nDaily reminder\n1\nconfirm")[0],(400,409))
+        self.assertEqual(self.rules()["rules"],original)
+        self.assertIn(self.watch_action("invalid-first",a.replace("480\n480","2000\n480"))[0],(400,409))
+        self.assertEqual(self.watch_action("invalid-first",a)[0],200)
+    def test_watch_quiet_replay_cannot_revert_newer_setting(self):
+        a="action\nquiet\n1\n1320\n420\n480\nconfirm"
+        b="action\nquiet\n0\n1320\n420\n480\nconfirm"
+        self.assertEqual(self.watch_action("quiet-old",a)[0],200)
+        self.assertEqual(self.watch_action("quiet-new",b)[0],200)
+        self.assertEqual(self.watch_action("quiet-old",a)[0],200)
+        self.assertFalse(self.g.personal.reminders.quiet()["enabled"],"old HTTP replay reverted the newer owner setting")
+        self.assertIn(self.watch_action("quiet-old",a.replace("1320","1200"))[0],(400,409))
+        self.assertFalse(self.g.personal.reminders.quiet()["enabled"])
+    def test_watch_reminder_replay_cannot_resurrect_deleted_rule(self):
+        a="action\ndaily_reminder\n480\n480\nStudy reminder\nconfirm"
+        self.assertEqual(self.watch_action("deleted-id",a)[0],200)
+        rule=self.rules()["rules"][0]
+        self.assertEqual(self.req("/v1/personal/automations/delete",{"id":rule["id"],"confirm":True,"expected_revision":rule["revision"]})[0],200)
+        self.assertEqual(self.watch_action("deleted-id",a)[0],200)
+        self.assertEqual(self.rules()["rules"],[],"lost-response replay recreated an owner-deleted reminder")
     def test_owner_list_waits_for_brief_sqlite_writer_contention(self):
         manager=self.g.personal.automations
         orig_conn=manager.conn

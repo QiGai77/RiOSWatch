@@ -135,6 +135,24 @@ def configure(planner, data):
     return {"ok":True, "engine":"local", "text":safe, "proposal":None}
 
 def configure_action(planner, data):
+    """Bind the entire authenticated watch mutation to one request receipt.
+
+    A lost HTTP response may be retried after another setting or deletion.
+    Return the original receipt rather than reapplying an old mutation or
+    allowing the same request ID to acquire different authority.
+    """
+    from gateway.rio_gateway import APIError
+    if not isinstance(data,dict):raise ValueError("invalid watch action")
+    planner._epoch(data.get("session_epoch"))
+    def work():
+        if planner.gateway.closing:raise APIError(503,"gateway_closing")
+        try:return _configure_action(planner,data)
+        except APIError:raise
+        except Exception:raise APIError(400,"watch_action_rejected") from None
+    return planner.gateway._idempotent("watch_action",data,work)
+
+
+def _configure_action(planner, data):
     """Narrow authenticated owner-watch commands. No freeform execution or model.
     The native Save button is explicit consent; replay IDs are deterministic.
     """
@@ -156,7 +174,7 @@ def configure_action(planner, data):
         existing=next((r for r in personal.automations.list()["rules"] if r["id"]==rule_id),None)
         if existing is not None:
             config=existing["config"]
-            if existing["title"]!=title or config["interval_s"]!=86400 or config["action"]!={"kind":"reminder"}:
+            if existing["title"]!=title or config["interval_s"]!=86400 or config["action"]!={"kind":"reminder"} or (config["first_due"]+offset*60)%86400!=minute*60:
                 raise ValueError("request conflict")
         else:
             now=int(time.time());local=now+offset*60
