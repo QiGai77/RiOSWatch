@@ -11,11 +11,11 @@ import threading
 import time
 from dataclasses import dataclass
 if __package__:
-    from .rio_gateway import APIError, REQUEST, checked_name, checked_id, context_size, bounded_context, bounded_history
+    from .rio_gateway import APIError, REQUEST, checked_name, checked_id, context_size, bounded_context, bounded_history, publish_json_archive
     from .lifecycle import RequestLedger
     from .fast_path import match_fast_path, execute_fast_path
 else:
-    from rio_gateway import APIError, REQUEST, checked_name, checked_id, context_size, bounded_context, bounded_history
+    from rio_gateway import APIError, REQUEST, checked_name, checked_id, context_size, bounded_context, bounded_history, publish_json_archive
     from lifecycle import RequestLedger
     from fast_path import match_fast_path, execute_fast_path
 
@@ -321,11 +321,10 @@ class Planner:
             if self._current(pid)["state"] in ("pending","submitting"):continue
             archive=self._current(pid);archive["expires_in_ms"]=0
             folder=self.gateway.run/"planner-history"
-            folder.mkdir(mode=0o700,exist_ok=True)
-            path=folder/f"{pid}.json";part=path.with_suffix(".tmp")
+            path=folder/f"{pid}.json"
             try:
-                with part.open("w",encoding="utf-8") as f:json.dump(archive,f,ensure_ascii=False)
-                part.replace(path)
+                folder.mkdir(mode=0o700,exist_ok=True)
+                publish_json_archive(path,archive)
             except OSError:raise APIError(503,"proposal_archive_failed") from None
             self.proposals.pop(pid);self.states.pop(pid);self.tasks.pop(pid,None)
             self.companion_refs.pop(pid,None);self.plan_ids.pop(pid,None);self.plan_conversations.pop(pid,None)

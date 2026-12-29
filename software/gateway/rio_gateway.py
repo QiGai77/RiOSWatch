@@ -101,6 +101,16 @@ def publish_verified_artifact(path, raw, *, private_part=None):
         discard_owned_artifact(part,info)
         raise
 
+def publish_json_archive(path, data):
+    """Keep live state authoritative until a private archive is verified."""
+    try:raw=json.dumps(data,ensure_ascii=False).encode("utf-8")
+    except (TypeError,ValueError,UnicodeError) as exc:
+        raise OSError("invalid archive data") from exc
+    # A uniquely named stage lets a storage retry proceed even if a previous
+    # operation's temporary file could not be removed. Never truncate it.
+    part=path.parent/(".archive-"+path.name+"-"+secrets.token_hex(16)+".part")
+    publish_verified_artifact(path,raw,private_part=part)
+
 def checked_name(value):
     if not isinstance(value, str) or not NAME.fullmatch(value) or value in (".", ".."):
         raise APIError(400, "bad_name")
@@ -455,9 +465,7 @@ class Gateway:
             data={"task":task,"attachment":self.attachments.get(candidate)}
             try:
                 for hook in self.archive_hooks:hook(candidate)
-                temporary=path.with_suffix(".tmp")
-                with temporary.open("w",encoding="utf-8") as out:json.dump(data,out,ensure_ascii=False)
-                temporary.replace(path)
+                publish_json_archive(path,data)
             except OSError:raise APIError(503,"task_archive_failed") from None
             self.tasks.pop(candidate);self.task_alerted.discard(candidate);self.attachments.pop(candidate,None);self.companion_jobs.pop(candidate,None);self.local_workflows.discard(candidate)
 

@@ -1,5 +1,7 @@
 """Long-use and cancellation regressions, no API credentials or external I/O."""
 import http.client
+import os
+from contextlib import contextmanager
 import json
 import tempfile
 import threading
@@ -42,6 +44,46 @@ def partial_artifact_open(original,taskdir,mode,seen):
         return BrokenWriter()
     return opened
 
+@contextmanager
+def archive_storage_fault(part,final,mode):
+    """Write actual malformed archive bytes or inject real path collisions."""
+    from unittest.mock import patch
+    original=Path.open;original_os=os.open;original_fd=os.fdopen
+    seen=[];fds=set()
+    def matches(path):
+        path=Path(path)
+        return path==part or (path.parent==final.parent and path.name.startswith(".archive-"+final.name+"-") and path.name.endswith(".part"))
+    def prepare(actual):
+        seen.append(actual)
+        if mode in ("part","final"):
+            with original(actual if mode=="part" else final,"xb") as f:f.write(b"existing private archive")
+    def writer(f):
+        if mode not in ("short","corrupt","raise"):return f
+        class BrokenWriter:
+            def __enter__(self):return self
+            def __exit__(self,*exc):f.close()
+            def fileno(self):return f.fileno()
+            def write(self,raw):
+                if mode=="corrupt":return f.write(("X" if isinstance(raw,str) else b"X")*len(raw))
+                n=f.write(raw[:max(0,len(raw)-1)])
+                if mode=="raise":raise OSError("synthetic archive disk full")
+                return n
+        return BrokenWriter()
+    def opened(path,*args,**kwargs):
+        if matches(path) and args and args[0]=="w":
+            prepare(path);return writer(original(path,*args,**kwargs))
+        return original(path,*args,**kwargs)
+    def osopened(path,*args,**kwargs):
+        if isinstance(path,(str,os.PathLike)) and matches(path) and args and args[0]&os.O_EXCL:
+            prepare(Path(path));fd=original_os(path,*args,**kwargs);fds.add(fd);return fd
+        return original_os(path,*args,**kwargs)
+    def fdopened(fd,*args,**kwargs):
+        f=original_fd(fd,*args,**kwargs)
+        if fd not in fds:return f
+        fds.remove(fd);return writer(f)
+    with patch.object(Path,"open",opened),patch.object(os,"open",side_effect=osopened),patch.object(os,"fdopen",side_effect=fdopened):
+        yield seen
+
 class ShutdownTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
@@ -79,6 +121,75 @@ class ShutdownTests(unittest.TestCase):
         until=time.monotonic()+timeout
         while tid in self.g.live_workers and time.monotonic()<until:time.sleep(.01)
         return tid not in self.g.live_workers
+    def archive_http(self,path,body=None):
+        c=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=3)
+        try:
+            c.request("GET" if body is None else "POST",path,None if body is None else json.dumps(body),
+                      {"Authorization":"Bearer "+self.token,"Content-Type":"application/json","X-RIO-Session":str(self.g.epoch)})
+            r=c.getresponse();raw=r.read()
+            return r.status,json.loads(raw) if r.getheader("Content-Type")=="application/json" else raw
+        finally:c.close()
+
+    def _assert_task_archive_fault(self,mode):
+        from unittest.mock import patch
+        from gateway import rio_gateway
+        first=self.submit("archive-first",steps=1);self.assertTrue(self.wait_exit(first))
+        old=self.g.attachment(first,first)[1];target=self.g.run/str(first)/".task-archive.json";part=target.with_suffix(".tmp")
+        payload={"request_id":"archive-next","kind":"generate","name":"next.txt","steps":1}
+        with patch.object(rio_gateway,"MAX_TASKS",1):
+            with archive_storage_fault(part,target,mode) as seen:
+                status,result=self.archive_http("/v1/tasks",payload)
+            self.assertEqual(len(seen),1)
+            getstatus,oldbody=self.archive_http(f"/v1/tasks/{first}/attachments/{first}")
+            # Existing final/stage may belong to another operation; retain
+            # it verbatim and do not publish any new task until repaired.
+            files={p.name:p.read_bytes() if p.stat().st_size<32 else b"<large>" for p in (seen[0],target) if p.exists()}
+            expected={(seen[0] if mode=="part" else target).name:b"existing private archive"} if mode in ("part","final") else {}
+            self.assertEqual((status,result.get("error"),first in self.g.tasks,getstatus,oldbody==old,files),
+                             (503,"task_archive_failed",True,200,True,expected))
+            if mode=="final":target.unlink()  # only the synthetic collision fixture
+            # The next attempt uses a fresh stage even if the unrelated
+            # collided temporary file remains; no destructive cleanup needed.
+            accepted=self.post("/v1/tasks",payload);second=accepted["task_id"]
+            self.assertTrue(self.wait_exit(second));self.assertNotIn(first,self.g.tasks)
+            self.assertEqual(self.archive_http(f"/v1/tasks/{first}/attachments/{first}"),(200,old))
+            self.assertEqual(self.post("/v1/tasks",payload),accepted)
+            if mode=="part":
+                self.assertEqual(seen[0].read_bytes(),b"existing private archive")
+            else:self.assertFalse(seen[0].exists())
+            if os.name!="nt":self.assertEqual(target.stat().st_mode&0o777,0o600)
+
+    def test_task_archive_short_write_retains_live_history(self):self._assert_task_archive_fault("short")
+    def test_task_archive_corrupt_write_retains_live_history(self):self._assert_task_archive_fault("corrupt")
+    def test_task_archive_failed_write_is_retryable(self):self._assert_task_archive_fault("raise")
+    def test_task_archive_existing_stage_preserved(self):self._assert_task_archive_fault("part")
+    def test_task_archive_existing_final_preserved(self):self._assert_task_archive_fault("final")
+
+    def test_planner_archive_corrupt_write_retains_rejected_receipt(self):
+        from unittest.mock import patch
+        from gateway import agent_planner
+        provider=Fixture({"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}})
+        self.g.planner.provider=provider;epoch=self.g.epoch
+        first=self.post("/v1/plan",{"request_id":"plan-old","session_epoch":epoch,"message":"Generate audit.txt","conversation_id":"archive"})["proposal"]
+        self.post(f"/v1/proposals/{first['id']}/decision",{"request_id":"reject-old","session_epoch":epoch,"digest":first["digest"],"decision":"reject"})
+        target=self.g.run/"planner-history"/f"{first['id']}.json";part=target.with_suffix(".tmp")
+        payload={"request_id":"plan-new","session_epoch":epoch,"message":"Generate audit.txt","conversation_id":"archive"}
+        with patch.object(agent_planner,"MAX_PROPOSALS",1):
+            with archive_storage_fault(part,target,"corrupt") as seen:
+                status,result=self.archive_http("/v1/plan",payload)
+            self.assertEqual(len(seen),1)
+            getstatus,old=self.archive_http(f"/v1/proposals/{first['id']}")
+            self.assertEqual((status,result.get("error"),first["id"] in self.g.planner.proposals,getstatus,
+                              old.get("proposal",{}).get("state"),seen[0].exists(),target.exists()),
+                             (503,"proposal_archive_failed",True,200,"rejected",False,False))
+            calls=provider.calls
+            self.assertEqual(self.archive_http("/v1/plan",payload)[0],503);self.assertEqual(provider.calls,calls)
+            self.assertEqual(self.post("/v1/plan",dict(payload,request_id="plan-new-explicit"))["proposal"]["state"],"pending")
+            self.assertNotIn(first["id"],self.g.planner.proposals)
+            self.assertEqual(self.archive_http(f"/v1/proposals/{first['id']}")[1]["proposal"]["state"],"rejected")
+            self.assertFalse(self.g.tasks)
+            if os.name!="nt":self.assertEqual(target.stat().st_mode&0o777,0o600)
+
     def _assert_local_file_hazard(self,kind,mode):
         import hashlib,io
         from PIL import Image

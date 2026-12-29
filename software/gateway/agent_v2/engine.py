@@ -9,7 +9,7 @@ import copy, hashlib, hmac, html, io, json, os, re, secrets, sqlite3, threading,
 import urllib.error, zipfile, http.client
 from pathlib import Path
 from xml.sax.saxutils import escape
-from ..rio_gateway import APIError, MAX_TASKS, MAX_ACTIVE, STATES, checked_name, checked_id, safe_open, NoRedirect, publish_verified_artifact
+from ..rio_gateway import APIError, MAX_TASKS, MAX_ACTIVE, STATES, checked_name, checked_id, safe_open, NoRedirect, publish_verified_artifact, publish_json_archive
 from ..lifecycle import RequestLedger
 from ..personal_memory import Memory, MEMORY_ID
 
@@ -256,16 +256,11 @@ class Engine:
             if old is None:err("proposal_limit",429)
             # Persist the terminal decision so capacity cannot resurrect a proposal.
             directory=self.g.run/"agent-v2-history"
-            target=directory/f"{old}.json";part=target.with_suffix(".tmp")
+            target=directory/f"{old}.json"
             try:
                 directory.mkdir(mode=0o700,exist_ok=True)
-                with part.open("w",encoding="utf-8") as f:json.dump(self.proposals[old],f,ensure_ascii=False)
-                part.replace(target)
+                publish_json_archive(target,self.proposals[old])
             except OSError:
-                # A failed archival write must not leave a final record that
-                # permanently prevents this terminal slot from being reclaimed.
-                try:part.unlink(missing_ok=True)
-                except OSError:pass
                 err("proposal_archive_failed",503)
             self.proposals.pop(old)
         if any(s["op"]=="search" for s in plan["steps"][start_index:]) and not self.search.available:err("search_not_configured",503)
@@ -298,9 +293,7 @@ class Engine:
     def _archive_job(self,tid):
         j=self.jobs.get(tid)
         if j is None:return
-        target=self._job_path(tid);part=target.with_suffix(".tmp")
-        with part.open("w",encoding="utf-8") as f:json.dump(j,f,ensure_ascii=False)
-        part.replace(target)
+        publish_json_archive(self._job_path(tid),j)
         self.jobs.pop(tid)
 
     def _job(self,tid):

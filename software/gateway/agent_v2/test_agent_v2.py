@@ -228,6 +228,71 @@ class TestRealHTTP(unittest.TestCase):
         with self.assertRaises(APIError) as err:self.engine.retry({"request_id":"unsafe-retry","session_epoch":g.epoch,"job_id":tid})
         self.assertEqual(err.exception.code,"retry_not_available")
 
+    def test_proposal_archive_short_write_retains_rejected_receipt(self):
+        from . import engine
+        from gateway.test_lifecycle import archive_storage_fault
+        steps=[{"op":"text","text":"fixture"},{"op":"emit","input":0,"name":"audit.txt"}]
+        with patch.object(engine,"MAX_PROPOSALS",1):
+            first=self.propose(steps)
+            self.c.decide(first["proposal_id"],first["digest"],"reject")
+            target=self.server.gateway.run/"agent-v2-history"/(first["proposal_id"]+".json")
+            part=target.with_suffix(".tmp")
+            with archive_storage_fault(part,target,"short") as seen:
+                try:self.propose(steps);error="accepted"
+                except ValueError as e:error=str(e)
+            self.assertEqual(len(seen),1)
+            try:old=self.c.request("/v2/agent/proposals/"+first["proposal_id"])["proposal"]["state"]
+            except ValueError as e:old=str(e)
+            self.assertEqual((error,old,first["proposal_id"] in self.engine.proposals,seen[0].exists(),target.exists()),
+                             ("HTTP 503: proposal_archive_failed","rejected",True,False,False))
+            second=self.propose(steps)
+            self.assertNotEqual(second["proposal_id"],first["proposal_id"])
+            self.assertEqual(self.c.request("/v2/agent/proposals/"+first["proposal_id"])["proposal"]["state"],"rejected")
+            self.assertFalse(self.model.calls)
+            if __import__("os").name!="nt":self.assertEqual(target.stat().st_mode&0o777,0o600)
+
+    def test_job_archive_corrupt_write_preserves_retry_prefix(self):
+        from gateway import rio_gateway
+        from gateway.test_lifecycle import archive_storage_fault,partial_artifact_open
+        p=self.propose([{"op":"compose","prompt":"Synthetic archived prefix","inputs":[]},{"op":"emit","input":0,"name":"audit.txt"}])
+        g=self.server.gateway;taskdir=g.run/str(g.next_id);seen=[]
+        with patch.object(Path,"open",partial_artifact_open(Path.open,taskdir,"raise",seen)):
+            tid=self.approve(p);self.assertEqual(self.wait(tid)["task"]["state"],"failed")
+        deadline=time.monotonic()+3
+        while tid in g.live_workers and time.monotonic()<deadline:time.sleep(.01)
+        self.assertEqual(len(self.model.calls),1)
+        target=taskdir/".agent-v2-job.json";part=target.with_suffix(".tmp")
+        payload={"request_id":"archive-job-next","kind":"generate","name":"next.txt","steps":1}
+        with patch.object(rio_gateway,"MAX_TASKS",1):
+            with archive_storage_fault(part,target,"corrupt") as seen:
+                try:self.c.request("/v1/tasks",payload);error="accepted"
+                except ValueError as e:error=str(e)
+            self.assertEqual(len(seen),1)
+            try:old=self.c.job(tid)["completed_step_count"]
+            except ValueError as e:old=str(e)
+            self.assertEqual((error,old,tid in g.tasks,tid in self.engine.jobs,seen[0].exists(),target.exists()),
+                             ("HTTP 503: task_archive_failed",1,True,True,False,False))
+            task_target=taskdir/".task-archive.json"
+            with archive_storage_fault(task_target.with_suffix(".tmp"),task_target,"raise") as task_seen:
+                with self.assertRaisesRegex(ValueError,"HTTP 503: task_archive_failed"):
+                    self.c.request("/v1/tasks",payload)
+            self.assertEqual(len(task_seen),1)
+            # The engine job archive can commit before the gateway task
+            # archive. Keep that verified prefix available; retry must not
+            # overwrite it or rerun the provider.
+            self.assertTrue(target.exists());self.assertNotIn(tid,self.engine.jobs);self.assertIn(tid,g.tasks)
+            self.assertEqual(self.c.job(tid)["completed_step_count"],1)
+            self.assertFalse(task_seen[0].exists());self.assertFalse(task_target.exists())
+            nxt=self.c.request("/v1/tasks",payload)["task_id"]
+            deadline=time.monotonic()+3
+            while nxt in g.live_workers and time.monotonic()<deadline:time.sleep(.01)
+            self.assertNotIn(tid,self.engine.jobs);self.assertEqual(self.c.job(tid)["completed_step_count"],1)
+            if __import__("os").name!="nt":self.assertEqual(target.stat().st_mode&0o777,0o600)
+        retry=self.c.post("/v2/agent/retry",job_id=tid)["proposal"]
+        self.assertEqual(retry["start_index"],1)
+        new=self.approve(retry);self.assertEqual(self.wait(new)["task"]["state"],"completed")
+        self.assertEqual(len(self.model.calls),1)
+
     def test_archive_write_failure_does_not_poison_proposal_capacity(self):
         from . import engine
         workflow=[{"op":"text","text":"fixture"},{"op":"emit","input":0,"name":"audit.txt"}]
@@ -236,15 +301,11 @@ class TestRealHTTP(unittest.TestCase):
             self.c.decide(first["proposal_id"],first["digest"],"reject")
             archive=self.server.gateway.run/"agent-v2-history"
             target=archive/(first["proposal_id"]+".json")
-            original=json.dump
-            def broken_dump(value,fp,*args,**kwargs):
-                if Path(fp.name).parent==archive:
-                    fp.write('{"partial":');fp.flush()
-                    raise OSError("fixture full disk after prefix")
-                return original(value,fp,*args,**kwargs)
-            with patch.object(engine.json,"dump",side_effect=broken_dump):
+            from gateway.test_lifecycle import archive_storage_fault
+            with archive_storage_fault(target.with_suffix(".tmp"),target,"raise") as seen:
                 with self.assertRaisesRegex(ValueError,"HTTP 503: proposal_archive_failed"):
                     self.propose(workflow)
+            self.assertEqual(len(seen),1)
             self.assertEqual(self.c.request("/v2/agent/proposals/"+first["proposal_id"])["proposal"]["state"],"rejected")
             leftovers=[f.name for f in archive.iterdir()]
             was_final=target.exists()
