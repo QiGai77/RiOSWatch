@@ -172,6 +172,16 @@ void run_chat_job(const ChatJob& j){
  heap_caps_free(reply);
  if(chat_current(&j)){xQueueOverwrite(chat_replies,&r);wake_gateway();}
 }
+void run_image_job(const Event& e){
+ if(!live.load()||e.generation!=generation.load()||!e.remote||!e.parent||!e.task)return;
+ auto* p=(Preview*)heap_caps_malloc(sizeof(Preview),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+ if(!p)return;
+ p->generation=e.generation;p->remote=e.remote;p->local=e.local;p->task=e.parent;p->id=e.task;
+ char path[128];snprintf(path,sizeof(path),"/v1/tasks/%lu/attachments/%lu/preview",(unsigned long)e.parent,(unsigned long)e.task);
+ size_t got=0;int code=0;
+ if(http(path,nullptr,(char*)p->pixels,got,code,e.remote,sizeof(p->pixels),true)&&live.load()&&e.generation==generation.load())publish(previews,p);
+ else heap_caps_free(p);
+}
 void run_doc_job(const Event& e){
  if(!live.load()||e.generation!=generation.load())return;
  auto* d=(DocReply*)heap_caps_calloc(1,sizeof(DocReply),MALLOC_CAP_8BIT);
@@ -202,7 +212,7 @@ void chat_worker(void*){
  // TLS worker to the ESP32-S3. Chat remains preferred when both are queued.
  while(live.load()){
    ChatJob j{};if(xQueueReceive(chatq,&j,pdMS_TO_TICKS(100))==pdPASS){run_chat_job(j);continue;}
-   Event e{};if(xQueueReceive(doc_events,&e,0)==pdPASS)run_doc_job(e);
+   Event e{};if(xQueueReceive(doc_events,&e,0)==pdPASS){if(e.action==RIO_ACT_OPEN_ATTACHMENT)run_image_job(e);else run_doc_job(e);}
  }
  chat_worker_running.store(false);vTaskDelete(nullptr);
 }
@@ -247,18 +257,6 @@ void worker(void* context){
          if(e.action==RIO_ACT_APP_ACTION&&e.task==((uint32_t(RIO_APP_WEATHER)<<16)|1)){
            if(online&&e.remote==epoch&&e.generation==generation.load()){
              size_t got=0;int code=0;(void)http("/v1/watch/weather/refresh","{}",body,got,code,e.remote);
-           }
-           continue;
-         }
-         if(e.action==RIO_ACT_OPEN_ATTACHMENT){
-           if(online&&e.remote==epoch&&e.generation==generation.load()&&e.parent&&e.task){
-              auto* p=(Preview*)heap_caps_malloc(sizeof(Preview),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-              if(p){p->generation=e.generation;p->remote=e.remote;p->local=e.local;p->task=e.parent;p->id=e.task;
-                char path[128];snprintf(path,sizeof(path),"/v1/tasks/%lu/attachments/%lu/preview",(unsigned long)e.parent,(unsigned long)e.task);
-                size_t got=0;int code=0;
-                if(http(path,nullptr,(char*)p->pixels,got,code,e.remote,sizeof(p->pixels),true)&&live.load()&&e.generation==generation.load())publish(previews,p);
-                else heap_caps_free(p);
-              }
            }
            continue;
          }
@@ -364,10 +362,13 @@ void worker(void* context){
       wait_gateway(active?200:900);
     }
  }
- drain_docs();drain<Preview>(previews);drain<Services>(watches);heap_caps_free(service_body);heap_caps_free(map);heap_caps_free(body);
+ heap_caps_free(service_body);heap_caps_free(map);heap_caps_free(body);
  // The chat worker may still be unwinding a bounded TLS operation.
  live.store(false);chat_active_turn.store(0);
  while(chat_worker_running.load())vTaskDelay(pdMS_TO_TICKS(20));
+ // Final drain after both producers stop also catches a result that raced
+ // the UI's early shutdown drain.
+ drain_docs();drain<Preview>(previews);drain<Services>(watches);
  WiFi.disconnect(false,false);
  memset(&cfg,0,sizeof(cfg));worker_running.store(false);vTaskDelete(nullptr);
 }
@@ -386,6 +387,11 @@ void hook(RioAction action,uint32_t id,void*){
  if(action==RIO_ACT_DOCUMENT_REQUEST){
     RioDocRequest q{};if(!rio_documents_pending(local_epoch,id,&q))return;Event e{};e.remote=remote_epoch;e.local=local_epoch;e.generation=seen_generation;e.action=action;e.document=q;
     if(!remote_epoch||!live.load()||seen_generation!=generation.load()||!doc_events||xQueueOverwrite(doc_events,&e)!=pdPASS)rio_documents_error(&q,"Watch link busy");return;
+ }
+ if(action==RIO_ACT_OPEN_ATTACHMENT){
+    auto* model=rio_app_model();Event e{};e.remote=remote_epoch;e.local=local_epoch;e.generation=seen_generation;e.task=id;e.parent=model->selected_task;e.action=action;
+    if(!e.parent||!id||!remote_epoch||!live.load()||seen_generation!=generation.load()||!doc_events)return;
+    (void)xQueueOverwrite(doc_events,&e);return;
  }
  if(action==RIO_ACT_CHAT_SEND){
     uint32_t turn=0;if(!rio_app_chat_started_scoped(local_epoch,&turn)){rio_app_chat_abort_scoped(local_epoch,"Gateway link busy");return;}
@@ -427,12 +433,11 @@ void hook(RioAction action,uint32_t id,void*){
     if(id!=model->watch_services_seq||!(action==RIO_ACT_PHONE_ANSWER?rio_phone_can_answer(&p):rio_phone_can_hangup(&p)))return;
     Event e{};e.remote=remote_epoch;e.local=local_epoch;e.generation=seen_generation;e.action=action;e.nonce=++phone_nonce;
     if(!copy(e.key,p.target_id)||enqueue_event(e,true)!=pdPASS)rio_app_feedback_scoped(local_epoch,RIO_IDLE,"Watch link busy","",false);
- }else if(action==RIO_ACT_OPEN_ATTACHMENT||action==RIO_ACT_NOTIFICATION_READ||action==RIO_ACT_TRACK_SELECT||
+ }else if(action==RIO_ACT_NOTIFICATION_READ||action==RIO_ACT_TRACK_SELECT||
     action==RIO_ACT_PLAY_PAUSE||action==RIO_ACT_TRACK_NEXT||action==RIO_ACT_TRACK_PREV||action==RIO_ACT_VOLUME_UP||action==RIO_ACT_VOLUME_DOWN){
     if(!remote_epoch||!live.load()||seen_generation!=generation.load())return;
     auto* model=rio_app_model();Event e{};e.remote=remote_epoch;e.local=local_epoch;e.generation=seen_generation;e.task=id;e.action=action;
-    if(action==RIO_ACT_OPEN_ATTACHMENT){e.parent=model->selected_task;if(!e.parent||!id)return;}
-    else {
+    {
       if(action==RIO_ACT_NOTIFICATION_READ||action==RIO_ACT_TRACK_SELECT){
         bool found=false;for(unsigned i=0;i<visible_count;i++)if(visible[i].id==id&&visible[i].track==(action==RIO_ACT_TRACK_SELECT)){memcpy(e.key,visible[i].key,sizeof(e.key));found=true;break;}if(!found)return;
       }else if(model->page!=RIO_MUSIC||model->watch_services.music_status!=RIO_DATA_AVAILABLE)return;

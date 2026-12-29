@@ -59,8 +59,11 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
     # proof of acceptance. Only explicit re-review may send another decision.
     decision_attempts=[];handler=server.RequestHandlerClass
     hold_weather=threading.Event();weather_entered=threading.Event();weather_release=threading.Event();weather_calls=[];weather_before_stop=[];priority_task=[0];weather_lock=threading.Lock()
+    image_path=[None];image_entered=threading.Event();image_release=threading.Event()
     class DecisionFault(handler):
         def route(self,method):
+            if method=="GET" and self.path==image_path[0]:
+                image_entered.set();image_release.wait(5)
             if method=="POST" and self.path=="/v1/watch/weather/refresh" and hold_weather.is_set():
                 self.data()
                 with weather_lock:
@@ -154,6 +157,24 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
         lines=["assert-online 1",f"assert-task-state {img} DONE","dispatch TASKS",f"dispatch SELECT_TASK {img}",f"dispatch SHOTS {img}",f"dispatch OPEN_ATTACHMENT {shot['id']}","gateway-sync","gateway-sync","snapshot native-preview.png"]
         run(lines,"preview")
         assert (root/"native-preview.png").stat().st_size>1000
+        # Legacy image attachment previews share the document worker too.
+        # This real gateway image conversion must not hold the task Stop lane.
+        server.gateway.delay=.5;slow_image_task=req("/v1/tasks",{"name":"slow-preview-cancel.txt","kind":"generate","steps":20,"request_id":"slow-image-control"},epoch=epoch)["task_id"]
+        wait(slow_image_task,"running");image_path[0]=f"/v1/tasks/{img}/attachments/{shot['id']}/preview"
+        process=subprocess.Popen([str(host),"--panel-pixels","--gateway",endpoint,"--interactive"],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        try:
+            process.stdin.write(f"assert-online 1\nassert-task-state {slow_image_task} RUNNING\ndispatch TASKS\ndispatch SELECT_TASK {img}\ndispatch SHOTS {img}\ndispatch OPEN_ATTACHMENT {shot['id']}\n");process.stdin.flush()
+            assert image_entered.wait(5),"actual image preview HTTP did not start"
+            process.stdin.write(f"dispatch BACK\ndispatch TASKS\ndispatch SELECT_TASK {slow_image_task}\ndispatch STOP {slow_image_task}\n");process.stdin.flush()
+            deadline=time.monotonic()+.9
+            while state(slow_image_task)!="cancelled" and time.monotonic()<deadline:time.sleep(.02)
+            assert state(slow_image_task)=="cancelled" and not image_release.is_set(),"legacy image preview starved task stop"
+            image_release.set();stdout,stderr=process.communicate(f"gateway-sync\ngateway-sync\nassert-task-state {slow_image_task} CANCELLED\nquit\n",timeout=10)
+            assert process.returncode==0,stdout+stderr
+            print("PASS actual legacy image attachment request held; task Stop reaches real Gateway before preview release")
+        finally:
+            image_release.set();image_path[0]=None;server.gateway.delay=.35
+            if process.poll() is None:process.kill();process.communicate()
         run(["assert-online 0","assert-tasks 0","assert-state OFFLINE"],"denied",secrets.token_urlsafe(32))
         # Personal Agent task alerts from the two completed tasks are now real
         # persistent notices. Verify them and acknowledge before the independent

@@ -453,6 +453,17 @@ struct RioGatewayHost::Impl {
       {std::lock_guard lk(mutex);doc_response=std::move(d);}
         cv.notify_all();
     }
+    void run_image_preview(const Event& e){
+        if(!e.task_id||!e.id)return;
+        auto r=request("/v1/tasks/"+std::to_string(e.task_id)+"/attachments/"+std::to_string(e.id)+"/preview",nullptr,e.remote_epoch);
+        try{
+            auto w=std::stoul(r.width),h=std::stoul(r.height);
+            if(r.status==200&&media_is(r,"application/octet-stream")&&w&&h&&w<=160&&h<=160&&r.body.size()==w*h*2&&r.sha==sha256_hex(r.body)){
+                std::lock_guard lk(mutex);preview=Preview{e.local_epoch,e.task_id,e.id,uint16_t(w),uint16_t(h),std::move(r.body)};
+            }
+        }catch(const std::exception&){}
+        cv.notify_all();
+    }
     void run_chat(){
         for(;;){
             Chat c;std::optional<Event> document;
@@ -461,7 +472,7 @@ struct RioGatewayHost::Impl {
             {std::unique_lock lk(mutex);cv.wait(lk,[&]{return terminate||chat_work.has_value()||doc_work.has_value();});if(terminate)return;
              if(chat_work){c=std::move(*chat_work);chat_work.reset();}
              else{document=std::move(doc_work);doc_work.reset();}}
-            if(document){run_document(*document);continue;}
+            if(document){if(document->action==RIO_ACT_OPEN_ATTACHMENT)run_image_preview(*document);else run_document(*document);continue;}
             json body={{"request_id",c.rid},{"conversation_id","watch-"+nonce+"-"+std::to_string(c.origin_epoch?c.origin_epoch:c.local_epoch)},{"message",c.text},{"session_epoch",c.remote_epoch}};
             const bool attempted=!cancel_chat.load();
             auto r=attempted?request(c.profile?(c.text.rfind("action\n",0)==0?"/v1/watch/action":"/v1/watch/profile"):"/v1/plan",&body,c.remote_epoch,24000,true):Reply{};
@@ -521,16 +532,6 @@ struct RioGatewayHost::Impl {
                   else data={{"action","volume"},{"volume",e.volume}};
                   (void)request("/v1/watch/music/control",&data,e.remote_epoch);continue;
                 }
-                if(e.action==RIO_ACT_OPEN_ATTACHMENT&&e.task_id&&e.id){
-                    auto r=request("/v1/tasks/"+std::to_string(e.task_id)+"/attachments/"+std::to_string(e.id)+"/preview",nullptr,e.remote_epoch);
-                    try{
-                        auto w=std::stoul(r.width),h=std::stoul(r.height);
-                        if(r.status==200&&media_is(r,"application/octet-stream")&&w&&h&&w<=160&&h<=160&&r.body.size()==w*h*2&&r.sha==sha256_hex(r.body)){
-                            std::lock_guard lk(mutex);preview=Preview{e.local_epoch,e.task_id,e.id,uint16_t(w),uint16_t(h),std::move(r.body)};
-                        }
-                    }catch(const std::exception&){}
-                    continue;
-                }
                 const char* cmd=e.action==RIO_ACT_CONTINUE?"resume":e.action==RIO_ACT_STOP?"cancel":nullptr;
                 if(!cmd||!e.id)continue;
                 json body={{"request_id",e.request_id},{"action",cmd},{"task_id",e.id},{"session_epoch",e.remote_epoch}};
@@ -566,6 +567,13 @@ void RioGatewayHost::enqueue(RioAction a,uint32_t id,void* ctx){
       Impl::Event e{};e.action=a;e.id=id;e.remote_epoch=i.applied_epoch;e.local_epoch=i.local_epoch;e.request_id=i.nonce+"-doc-"+std::to_string(++i.requests);e.document=q;
       i.doc_work=std::move(e);i.cv.notify_all();return; // newest preview only; old nonces remain fenced
     }
+    if(a==RIO_ACT_OPEN_ATTACHMENT){
+      auto* model=rio_app_model();const auto task=model->selected_task;
+      if(!task||!id)return;
+      std::lock_guard lk(i.mutex);if(!i.online||i.result!=Impl::Result::Online)return;
+      Impl::Event e{};e.action=a;e.id=id;e.task_id=task;e.remote_epoch=i.applied_epoch;e.local_epoch=i.local_epoch;
+      i.doc_work=std::move(e);i.cv.notify_all();return;
+    }
     if(a==RIO_ACT_STOP&&!id){i.stop_chat();return;}
     if(a==RIO_ACT_TALK_START||a==RIO_ACT_TALK_END){auto turn=rio_app_conversation_id();if(turn){rio_app_conversation_feedback(i.local_epoch,turn,RIO_IDLE,"Microphone not connected","",false);rio_app_end_conversation_scoped(i.local_epoch,turn);}return;}
     if(a==RIO_ACT_APPROVE||a==RIO_ACT_REJECT){
@@ -575,9 +583,9 @@ void RioGatewayHost::enqueue(RioAction a,uint32_t id,void* ctx){
       e.proposal_digest=i.proposal_digest;i.control_events.push_back(std::move(e));i.cv.notify_all();return;
     }
     const bool service_action=(a==RIO_ACT_APP_ACTION&&id==((uint32_t(RIO_APP_WEATHER)<<16)|1))||a==RIO_ACT_PHONE_ANSWER||a==RIO_ACT_PHONE_HANGUP||a==RIO_ACT_NOTIFICATION_READ||a==RIO_ACT_TRACK_SELECT||a==RIO_ACT_PLAY_PAUSE||a==RIO_ACT_TRACK_NEXT||a==RIO_ACT_TRACK_PREV||a==RIO_ACT_VOLUME_UP||a==RIO_ACT_VOLUME_DOWN;
-    if(!service_action&&(a!=RIO_ACT_CONTINUE&&a!=RIO_ACT_STOP&&a!=RIO_ACT_OPEN_ATTACHMENT||!id))return;
+    if(!service_action&&(a!=RIO_ACT_CONTINUE&&a!=RIO_ACT_STOP||!id))return;
     std::lock_guard lk(i.mutex);
-    const bool task_control=!service_action&&a!=RIO_ACT_OPEN_ATTACHMENT;
+    const bool task_control=!service_action;
     const bool phone_control=a==RIO_ACT_PHONE_ANSWER||a==RIO_ACT_PHONE_HANGUP;
     const bool priority=task_control||phone_control;
     auto& queue=priority?i.control_events:i.events;
@@ -598,9 +606,9 @@ void RioGatewayHost::enqueue(RioAction a,uint32_t id,void* ctx){
       volume=std::max(0,std::min(100,volume+(a==RIO_ACT_VOLUME_UP?5:a==RIO_ACT_VOLUME_DOWN?-5:0)));
       queue.push_back({a,id,i.applied_epoch,i.local_epoch,0,0,i.nonce+"-"+std::to_string(++i.requests),remote,volume,model->watch_services.music_playing,i.watch_paused});i.cv.notify_all();return;
     }
-    auto nonce=a==RIO_ACT_OPEN_ATTACHMENT?0:rio_app_pending_request_id(id);
-    if(a!=RIO_ACT_OPEN_ATTACHMENT&&!nonce)return;
-    uint32_t task_id=a==RIO_ACT_OPEN_ATTACHMENT?rio_app_model()->selected_task:id;
+    auto nonce=rio_app_pending_request_id(id);
+    if(!nonce)return;
+    uint32_t task_id=id;
     if(!task_id)return;
     queue.push_back({a,id,i.applied_epoch,i.local_epoch,nonce,task_id,i.nonce+"-"+std::to_string(++i.requests)});i.cv.notify_all();
 }
@@ -608,7 +616,7 @@ void RioGatewayHost::pump(){
  if(rio_app_take_reconnect_request()){auto& i=*impl_;{std::lock_guard lk(i.mutex);i.refresh_requested=true;}i.cv.notify_all();}
     auto& i=*impl_;
     std::optional<Snap> s;Impl::Result result;std::deque<Impl::Ack> acks;std::optional<Impl::Preview> preview;std::optional<Impl::ChatReply> chat;std::optional<Impl::DocResponse> document;
-    {std::lock_guard lk(i.mutex);if(i.received==i.consumed&&!i.chat_reply&&!i.doc_response)return;i.consumed=i.received;result=i.result;s=i.pending;acks.swap(i.acks);preview.swap(i.preview);chat.swap(i.chat_reply);document.swap(i.doc_response);}
+    {std::lock_guard lk(i.mutex);if(i.received==i.consumed&&!i.chat_reply&&!i.doc_response&&!i.preview)return;i.consumed=i.received;result=i.result;s=i.pending;acks.swap(i.acks);preview.swap(i.preview);chat.swap(i.chat_reply);document.swap(i.doc_response);}
     // Match the MCU worker: a regressing task/proposal sequence or a change
     // of digest for the same proposal is a protocol fault, not transport loss.
     // Do not apply any receipts, previews or proposal state from that snapshot.
