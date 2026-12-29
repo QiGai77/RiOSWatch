@@ -160,19 +160,32 @@ class Automations:
         return True
     def record_terminal(self,run_id,task):
         state=task["state"]
-        if state not in ("completed","failed","cancelled") or not self.terminal_interested:return True
+        if state not in ("completed","failed","cancelled"):return True
         now=int(self.clock())
+        complete=True
         with self.conn(timeout=.05) as c:
             c.execute("BEGIN IMMEDIATE")
+            # A scheduled hash has a durable receipt even when no hook is
+            # configured. Never defer its verified terminal state to polling.
             active=bool(c.execute("UPDATE occurrences SET state=?,notice_pending=1,updated=? WHERE run_id=? AND task_id=? AND state='submitted'",(state,now,run_id,task["id"])).rowcount)
+            # Only the entire hook fanout may commit. If capacity runs out
+            # halfway through, rollback all hook inserts/evictions, but keep
+            # the independently verified scheduled completion receipt.
+            c.execute("SAVEPOINT terminal_hooks")
+            hook_active=False
             for r in c.execute("SELECT * FROM rules WHERE kind='hook' AND enabled=1 ORDER BY id").fetchall():
                 cfg=json.loads(r["config"])
                 if cfg["event"]==state and cfg["match"].casefold() in task["title"].casefold():
                     clean=" ".join("".join(ch if ch.isprintable() else " " for ch in task["title"]).split())
-                    if not self._insert(c,r,run_id+":"+str(task["id"]),now,0,"hook",{"event":state,"task":clean[:64]}):return False
-                    active=True
+                    if not self._insert(c,r,run_id+":"+str(task["id"]),now,0,"hook",{"event":state,"task":clean[:64]}):
+                        c.execute("ROLLBACK TO terminal_hooks")
+                        complete=False
+                        break
+                    hook_active=True
+            c.execute("RELEASE terminal_hooks")
+            active=active or (complete and hook_active)
         if active:self.ensure_worker()
-        return True
+        return complete
     def _schedule(self):
         now=int(self.clock())
         with self.conn() as c:

@@ -107,6 +107,53 @@ class AutomationHTTP(unittest.TestCase):
         self.assertEqual(self.rules()["rules"],[]);self.assertFalse(self.g.tasks)
 
 class CrashTest(unittest.TestCase):
+    def test_verified_scheduled_completion_survives_restart_without_hooks(self):
+        class Fake:
+            run=Path("fixture-run")
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);now=[1760000000];clock=lambda:now[0];rem=Reminders(root,clock=clock);g=Fake()
+            a=Automations(root,g,rem,clock=clock,start_worker=False)
+            a.put({"id":"hash-only","kind":"schedule","title":"Local check","interval_s":60,"first_due":now[0],"action":{"kind":"hash","name":"notes.txt"},"confirm":True})
+            a._schedule();job=a._claim()
+            a._result(job["id"],"submitted",g.run.name,17,False)
+            self.assertFalse(a.terminal_interested)
+            self.assertTrue(a.record_terminal(g.run.name,{"id":17,"state":"completed","title":"Hash notes.txt"}))
+            # Simulate restart before the next periodic reconciliation.
+            a.close()
+            a=Automations(root,g,rem,clock=clock,start_worker=False)
+            a.tick()
+            self.assertEqual(a.list()["recent"][0]["state"],"completed")
+            notices=rem.notices()
+            self.assertEqual(len(notices),1)
+            self.assertEqual(notices[0]["body"],"Scheduled action completed")
+            a.close()
+
+    def test_hook_backlog_never_commits_partial_terminal_fanout(self):
+        class Fake:
+            run=Path("fixture-run")
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);now=[1760000000];clock=lambda:now[0];rem=Reminders(root,clock=clock);g=Fake()
+            a=Automations(root,g,rem,clock=clock,start_worker=False)
+            for rid in ("one","two"):
+                a.put({"id":rid,"kind":"hook","title":"Hook "+rid,"event":"completed","match":"notes.txt","confirm":True})
+            a.put({"id":"hash","kind":"schedule","title":"Local check","interval_s":60,"first_due":now[0],"action":{"kind":"hash","name":"notes.txt"},"confirm":True})
+            a._schedule();job=a._claim()
+            a._result(job["id"],"submitted",g.run.name,17,False)
+            task={"id":17,"state":"completed","title":"Hash notes.txt"}
+            # One free slot cannot hold both hooks. A complete task receipt
+            # must persist, but neither hypothetical partial fanout may escape.
+            with patch("gateway.owner_automation.MAX_EVENTS",2):
+                self.assertFalse(a.record_terminal(g.run.name,task))
+                self.assertEqual({r["rule_id"]:r["state"] for r in a.list()["recent"]},{"hash":"completed"})
+            with patch("gateway.owner_automation.MAX_EVENTS",3):
+                self.assertTrue(a.record_terminal(g.run.name,task))
+                self.assertTrue(a.record_terminal(g.run.name,task)) # retry is idempotent
+                a.tick()
+            self.assertEqual({r["rule_id"]:r["state"] for r in a.list()["recent"]},{"hash":"completed","one":"completed","two":"completed"})
+            notices=rem.notices()
+            self.assertEqual(len(notices),3)
+            self.assertEqual({n["title"] for n in notices},{"Local check","Hook one","Hook two"})
+            a.close()
     def test_missing_submitted_task_is_unconfirmed_and_scheduler_continues(self):
         class Fake:
             def __init__(self):self.calls=0;self.run=Path("fixture-run")
