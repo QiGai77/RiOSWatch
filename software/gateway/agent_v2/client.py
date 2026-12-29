@@ -1,5 +1,5 @@
 """Owner-facing RiOS CLI: review exact workflows, approve/reject and retrieve results."""
-import argparse, ipaddress, hashlib, json, os, re, secrets, ssl, sys, urllib.parse, urllib.request, urllib.error
+import argparse, ipaddress, hashlib, http.client, json, os, re, secrets, ssl, stat, sys, urllib.parse, urllib.request, urllib.error
 from pathlib import Path
 from ..rio_gateway import NoRedirect
 
@@ -28,12 +28,28 @@ class Client:
             with self.opener.open(req,timeout=60) as r:
                 payload=r.read(8*1024*1024+1)
                 if len(payload)>8*1024*1024:raise ValueError("response too large")
+                # Bounded HTTPResponse.read may return a syntactically valid
+                # prefix on early EOF without raising IncompleteRead.
+                if type(getattr(r,"length",None)) is int and r.length>0:
+                    raise ValueError("incomplete gateway response")
                 if raw:return payload,r.headers
-                return json.loads(payload)
+                obj=json.loads(payload)
+                if not isinstance(obj,dict):raise ValueError("invalid gateway response")
+                return obj
         except urllib.error.HTTPError as e:
-            try:details=json.loads(e.read(8192))
-            except (ValueError,OSError):details={"error":"unreadable_response"}
-            raise ValueError(f"HTTP {e.code}: "+str(details.get("error","request failed"))) from None
+            code=e.code
+            try:
+                with e:
+                    details=json.loads(e.read(8192))
+                    if not isinstance(details,dict):raise ValueError("invalid error response")
+                    error=details.get("error","request failed")
+                    if not isinstance(error,str) or not 1<=len(error)<=96 or not error.isprintable():
+                        raise ValueError("invalid error response")
+            except (ValueError,OSError,http.client.HTTPException):error="unreadable_response"
+            raise ValueError(f"HTTP {code}: "+error) from None
+        except http.client.HTTPException:
+            # Do not replay a request that may already have reached the gateway.
+            raise ValueError("incomplete or invalid gateway response") from None
     def post(self,path,**fields):
         return self.request(path,dict(request_id=secrets.token_hex(16),session_epoch=self.epoch,**fields))
     def model_plan(self,text,mem):
@@ -45,7 +61,22 @@ class Client:
     def download(self,tid,aid,dest):
         raw,headers=self.request(f"/v1/tasks/{tid}/attachments/{aid}",raw=True)
         if hashlib.sha256(raw).hexdigest()!=headers.get("X-SHA256"):raise ValueError("attachment hash mismatch")
-        with Path(dest).open("xb") as f:f.write(raw)
+        target=Path(dest);created=None
+        try:
+            with target.open("xb") as f:
+                created=os.fstat(f.fileno())
+                if f.write(raw)!=len(raw):raise OSError("incomplete download write")
+        except BaseException:
+            # Exclusive creation never replaces an existing file. Remove only
+            # our own failed output, not a destination replaced by someone
+            # else while this write/close was in progress.
+            if created is not None:
+                try:
+                    current=target.lstat()
+                    if created.st_ino and stat.S_ISREG(current.st_mode) and (current.st_dev,current.st_ino)==(created.st_dev,created.st_ino):
+                        target.unlink()
+                except OSError:pass
+            raise
         return {"ok":True,"file":str(dest),"sha256":headers["X-SHA256"],"size":len(raw)}
 
 def show(d): print(json.dumps(d,ensure_ascii=False,indent=2))

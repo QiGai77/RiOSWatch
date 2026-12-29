@@ -53,6 +53,157 @@ class TestRealHTTP(unittest.TestCase):
         return self.c.direct({"title":title,"steps":steps})["proposal"]
     def approve(self,proposal):
         return self.c.decide(proposal["proposal_id"],proposal["digest"],"approve")["job_id"]
+    def download_fixture(self):
+        p=self.propose([{"op":"text","text":"Actual owner-selected synthetic download bytes"},{"op":"emit","input":0,"name":"audit.txt"}])
+        tid=self.approve(p);self.assertEqual(self.wait(tid)["task"]["state"],"completed")
+        raw,headers=self.c.request(f"/v1/tasks/{tid}/attachments/{tid}",raw=True)
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),headers["X-SHA256"])
+        return tid,raw
+
+    def test_download_write_failure_cleans_created_file_and_same_name_retry(self):
+        tid,raw=self.download_fixture()
+        dest=Path(self.tmp.name)/"local-download.txt"
+        real_open=Path.open
+        class BrokenWriter:
+            def __init__(self,fp):self.fp=fp
+            def fileno(self):return self.fp.fileno()
+            def __enter__(self):return self
+            def __exit__(self,*exc):self.fp.close()
+            def write(self,data):
+                self.fp.write(data[:5]);self.fp.flush()
+                raise OSError("synthetic owner disk full")
+        def fault(path,*args,**kwargs):
+            fp=real_open(path,*args,**kwargs)
+            if path==dest and args and args[0]=="xb":return BrokenWriter(fp)
+            return fp
+        with patch.object(Path,"open",fault):
+            with self.assertRaisesRegex(OSError,"synthetic owner disk full"):self.c.download(tid,tid,dest)
+        partial=dest.read_bytes() if dest.exists() else None
+        try:retry=self.c.download(tid,tid,dest)
+        except OSError as exc:retry=str(exc)
+        self.assertIsInstance(retry,dict,(partial,retry))
+        self.assertIsNone(partial)
+        self.assertEqual(dest.read_bytes(),raw)
+        self.assertEqual(retry["sha256"],hashlib.sha256(raw).hexdigest())
+        self.assertEqual(self.server.gateway.task_record(tid)["state"],"completed")
+
+    def test_download_short_write_is_not_success(self):
+        tid,raw=self.download_fixture()
+        dest=Path(self.tmp.name)/"short-download.txt";real_open=Path.open
+        class ShortWriter:
+            def __init__(self,fp):self.fp=fp
+            def fileno(self):return self.fp.fileno()
+            def __enter__(self):return self
+            def __exit__(self,*exc):self.fp.close()
+            def write(self,data):return self.fp.write(data[:5])
+        def fault(path,*args,**kwargs):
+            fp=real_open(path,*args,**kwargs)
+            if path==dest and args and args[0]=="xb":return ShortWriter(fp)
+            return fp
+        with patch.object(Path,"open",fault):
+            with self.assertRaisesRegex(OSError,"incomplete download write"):self.c.download(tid,tid,dest)
+        self.assertFalse(dest.exists())
+        self.assertEqual(self.c.download(tid,tid,dest)["size"],len(raw))
+        self.assertEqual(dest.read_bytes(),raw)
+
+    def test_download_preserves_existing_destination(self):
+        tid,_=self.download_fixture()
+        dest=Path(self.tmp.name)/"existing-download.txt";dest.write_bytes(b"owner existing file")
+        with self.assertRaises(FileExistsError):self.c.download(tid,tid,dest)
+        self.assertEqual(dest.read_bytes(),b"owner existing file")
+
+    def test_failed_download_does_not_remove_replacement_destination(self):
+        tid,_=self.download_fixture()
+        dest=Path(self.tmp.name)/"replace-download.txt"
+        replacement=Path(self.tmp.name)/"owner-replacement.txt";replacement.write_bytes(b"owner replacement")
+        real_open=Path.open
+        class BrokenWriter:
+            def __init__(self,fp):self.fp=fp
+            def fileno(self):return self.fp.fileno()
+            def __enter__(self):return self
+            def __exit__(self,*exc):
+                self.fp.close()
+                replacement.replace(dest)
+            def write(self,data):
+                self.fp.write(data[:4]);self.fp.flush()
+                raise OSError("synthetic storage failure")
+        def fault(path,*args,**kwargs):
+            fp=real_open(path,*args,**kwargs)
+            if path==dest and args and args[0]=="xb":return BrokenWriter(fp)
+            return fp
+        with patch.object(Path,"open",fault):
+            with self.assertRaisesRegex(OSError,"synthetic storage failure"):self.c.download(tid,tid,dest)
+        self.assertEqual(dest.read_bytes(),b"owner replacement")
+        with self.assertRaises(FileExistsError):self.c.download(tid,tid,dest)
+        self.assertEqual(dest.read_bytes(),b"owner replacement")
+
+    def test_download_rejects_real_http_truncation_even_with_valid_hash(self):
+        tid,raw=self.download_fixture()
+        path=f"/v1/tasks/{tid}/attachments/{tid}"
+        base=self.server.RequestHandlerClass
+        for mode in ("declared","chunked"):
+            with self.subTest(mode=mode):
+                class Fault(base):
+                    def send_payload(self,status,body,ctype,headers=None):
+                        if self.path!=path or status!=200:return super().send_payload(status,body,ctype,headers)
+                        self.send_response(status);self.send_header("Content-Type",ctype)
+                        if mode=="declared":
+                            # All supplied bytes have the correct gateway SHA,
+                            # but the response framing promises more than delivered.
+                            self.send_header("Content-Length",str(len(body)+10))
+                        else:self.send_header("Transfer-Encoding","chunked")
+                        for k,v in (headers or {}).items():self.send_header(k,v)
+                        self.end_headers()
+                        self.wfile.write(body if mode=="declared" else b"20\r\n"+body[:5])
+                        self.close_connection=True
+                dest=Path(self.tmp.name)/(mode+".txt")
+                self.server.RequestHandlerClass=Fault
+                try:
+                    with self.assertRaisesRegex(ValueError,"incomplete|invalid gateway response"):
+                        self.c.download(tid,tid,dest)
+                    self.assertFalse(dest.exists())
+                finally:self.server.RequestHandlerClass=base
+                self.assertEqual(self.c.download(tid,tid,dest)["size"],len(raw))
+                self.assertEqual(dest.read_bytes(),raw)
+
+    def test_parseable_json_with_incomplete_length_is_rejected(self):
+        base=self.server.RequestHandlerClass
+        class Fault(base):
+            def send_payload(self,status,body,ctype,headers=None):
+                if self.path!="/v1/snapshot" or status!=200:return super().send_payload(status,body,ctype,headers)
+                self.send_response(status);self.send_header("Content-Type",ctype)
+                self.send_header("Content-Length",str(len(body)+10));self.end_headers()
+                self.wfile.write(body);self.close_connection=True
+        self.server.RequestHandlerClass=Fault
+        try:
+            with self.assertRaisesRegex(ValueError,"incomplete gateway response"):self.c.request("/v1/snapshot")
+        finally:self.server.RequestHandlerClass=base
+        self.assertEqual(self.c.request("/v1/snapshot")["session_epoch"],self.c.epoch)
+
+    def test_http_error_body_is_bounded_closed_and_non_object_safe(self):
+        base=self.server.RequestHandlerClass
+        for mode in ("long","scalar"):
+            with self.subTest(mode=mode):
+                class Fault(base):
+                    def send_payload(self,status,body,ctype,headers=None):
+                        if self.path!="/v1/fixture-error" or status!=404:return super().send_payload(status,body,ctype,headers)
+                        body=json.dumps({"error":"fixture","padding":"x"*20000} if mode=="long" else "fixture error").encode()
+                        return super().send_payload(status,body,ctype,headers)
+                opened=[];original=self.c.opener.open
+                def capture(*args,**kwargs):
+                    try:return original(*args,**kwargs)
+                    except urllib.error.HTTPError as exc:
+                        opened.append(exc);raise
+                self.server.RequestHandlerClass=Fault
+                try:
+                    with patch.object(self.c.opener,"open",side_effect=capture):
+                        with self.assertRaisesRegex(ValueError,"HTTP 404:"):self.c.request("/v1/fixture-error")
+                    self.assertEqual(len(opened),1)
+                    self.assertTrue(opened[0].fp.closed)
+                finally:
+                    for response in opened:response.close()
+                    self.server.RequestHandlerClass=base
+
     def test_service_close_during_external_step_is_unconfirmed_not_cancelled(self):
         self.model.gate=threading.Event()
         p=self.propose([{"op":"compose","prompt":"Synthetic in-flight request","inputs":[]},{"op":"emit","input":0,"name":"audit.txt"}])
