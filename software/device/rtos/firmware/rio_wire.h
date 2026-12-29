@@ -159,6 +159,9 @@ public:
       if(!string(field(i,"title"),k.title,sizeof(k.title))||!*k.title||!string(field(i,"subtitle"),k.subtitle,sizeof(k.subtitle)))return false;
       if(!u32(i,"shots",v)||v>255)return false;k.shots=v;if(!u32(i,"files",v)||v>255)return false;k.files=v;
       if(!boolean(field(i,"can_resume"),k.can_resume)||!boolean(field(i,"can_stop"),k.can_stop))return false;
+      int unknown=field(i,"outcome_unconfirmed");
+      if(unknown==-2||(unknown>=0&&!boolean(unknown,k.outcome_unconfirmed)))return false;
+      if(k.outcome_unconfirmed&&(k.state!=RIO_TASK_FAILED||k.can_resume||k.can_stop))return false;
       s.count++;
    }
    int attachments=field(0,"attachments");

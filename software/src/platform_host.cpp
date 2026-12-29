@@ -228,7 +228,7 @@ int run_line(const std::string& line,bool demo){
   else if(op=="minus"){rio_app_input_minus();advance_app(120);}
   else if(op=="talk"){std::string mode=arg<std::string>(in);if(mode!="down"&&mode!="up")throw std::runtime_error("talk down|up");rio_app_input_talk(mode=="down");advance_app(120);}
   else if(op=="dispatch"){
-    std::string name=arg<std::string>(in);int a=name=="AGENT_SETTINGS"?int(RIO_ACT_AGENT_SETTINGS):name=="ONBOARDING"?int(RIO_ACT_OPEN_ONBOARDING):name=="ISLAND_CONTROL"?int(RIO_ACT_ISLAND_CONTROL):name=="ONBOARDING_PREF"?int(RIO_ACT_ONBOARDING_PREF):name=="ONBOARDING_DONE"?int(RIO_ACT_ONBOARDING_DONE):index_of(actions,name);uint32_t value=0;
+    std::string name=arg<std::string>(in);int a=name=="AGENT_SETTINGS"?int(RIO_ACT_AGENT_SETTINGS):name=="ONBOARDING"?int(RIO_ACT_OPEN_ONBOARDING):name=="ISLAND_CONTROL"?int(RIO_ACT_ISLAND_CONTROL):name=="TASK_RETRY_DRAFT"?int(RIO_ACT_TASK_RETRY_DRAFT):name=="ONBOARDING_PREF"?int(RIO_ACT_ONBOARDING_PREF):name=="ONBOARDING_DONE"?int(RIO_ACT_ONBOARDING_DONE):index_of(actions,name);uint32_t value=0;
     if(in>>std::ws&&!in.eof()){value=arg<uint32_t>(in);}
     rio_app_dispatch(RioAction(a),value,nullptr);advance_app(120);
   }
@@ -310,6 +310,7 @@ int run_line(const std::string& line,bool demo){
   else if(op=="assert-state"){auto v=arg<std::string>(in);assert_true(rio_app_model()->state==index_of(states,v),v);}
   else if(op=="assert-app"){auto v=arg<std::string>(in);assert_true(rio_app_model()->app==(v=="MINI_APPS"?int(RIO_APP_MINI_APPS):v=="PHONE"?int(RIO_APP_PHONE):v=="FILES"?int(RIO_APP_FILES):index_of(apps,v)),v);}
   else if(op=="assert-task"){auto id=arg<uint32_t>(in);assert_true(rio_app_model()->selected_task==id,"task "+std::to_string(id));}
+  else if(op=="assert-task-unconfirmed"){uint32_t id=arg<uint32_t>(in);bool want=arg<int>(in)!=0;const auto*m=rio_app_model();bool found=false;for(unsigned k=0;k<m->task_count;k++)if(m->tasks[k].id==id){found=true;assert_true(m->tasks[k].outcome_unconfirmed==want,"task outcome unconfirmed");}assert_true(found,"task identity");}
   else if(op=="assert-task-state"){
     auto id=arg<uint32_t>(in);auto state=arg<std::string>(in);bool ok=false;
     const auto*m=rio_app_model();for(unsigned i=0;i<m->task_count;++i)if(m->tasks[i].id==id)

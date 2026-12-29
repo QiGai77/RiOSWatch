@@ -126,6 +126,8 @@ Snap decode(const json& j){
         if(!text_field(k.title,t.at("title"))||!text_field(k.subtitle,t.at("subtitle")))throw std::runtime_error("task text bounds");
         auto shots=u32(t.at("shots")),files=u32(t.at("files"));if(shots>255||files>255)throw std::runtime_error("attachment count");
         k.shots=uint8_t(shots);k.files=uint8_t(files);k.can_resume=t.at("can_resume").get<bool>();k.can_stop=t.at("can_stop").get<bool>();
+        if(t.contains("outcome_unconfirmed"))k.outcome_unconfirmed=t.at("outcome_unconfirmed").get<bool>();
+        if(k.outcome_unconfirmed&&(k.state!=RIO_TASK_FAILED||k.can_resume||k.can_stop))throw std::runtime_error("invalid unconfirmed task state");
         for(auto& prior:s.tasks)if(prior.id==k.id)throw std::runtime_error("duplicate task ID");
         s.tasks.push_back(k);
     }

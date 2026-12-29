@@ -216,8 +216,26 @@ int main(int argc,char**argv){
  std::snprintf(t.subtitle,sizeof t.subtitle,"Writing");t.state=RIO_TASK_DONE;
  CHECK(rio_app_replace_tasks_scoped(4,2,&t,1));advance(60,tick);
  CHECK(find_label(lv_screen_active(),"Writing")&&find_label(lv_screen_active(),"COMPLETE"));
+ // An unresolved remote execution is not a verified failure, and suggesting
+ // retry may duplicate a real side effect. Legacy gateway wire uses failed
+ // state plus an explicit unconfirmed subtitle.
+ t.state=RIO_TASK_FAILED;t.can_stop=t.can_resume=false;t.shots=t.files=0;
+ std::snprintf(t.subtitle,sizeof t.subtitle,"Gateway closed; outcome unconfirmed");
+ CHECK(rio_app_replace_tasks_scoped(4,3,&t,1));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"UNCONFIRMED")&&!find_label(lv_screen_active(),"FAILED"));
+ action(RIO_ACT_TASK_RETRY_DRAFT,1);CHECK(!rio_app_model()->chat_draft[0]);
+ action(RIO_ACT_TASKS);action(RIO_ACT_SELECT_TASK,1);
+ CHECK(find_label(lv_screen_active(),"Outcome unconfirmed")&&!find_label(lv_screen_active(),"Retry…"));
+ // Explicit new flag also works for a non-legacy subtitle; reject invalid
+ // control flags and suppress direct retry even without a visible button.
+ t.outcome_unconfirmed=true;t.can_stop=true;std::snprintf(t.subtitle,sizeof t.subtitle,"Verify remote receipt");
+ CHECK(!rio_app_replace_tasks_scoped(4,4,&t,1));t.can_stop=false;
+ CHECK(rio_app_replace_tasks_scoped(4,4,&t,1));advance(60,tick);
+ CHECK(rio_app_model()->tasks[0].outcome_unconfirmed);
+ action(RIO_ACT_TASK_RETRY_DRAFT,1);CHECK(rio_app_model()->page==RIO_TASKS&&!rio_app_model()->chat_draft[0]);
+ t.outcome_unconfirmed=false;t.state=RIO_TASK_DONE;std::snprintf(t.subtitle,sizeof t.subtitle,"Writing");
  // Bounded authenticated snapshots continue after the 128th task ID.
- for(uint32_t id=2;id<=200;++id){t.id=id;CHECK(rio_app_replace_tasks_scoped(4,id+1,&t,1));}
+ for(uint32_t id=2;id<=200;++id){t.id=id;CHECK(rio_app_replace_tasks_scoped(4,id+3,&t,1));}
  CHECK(rio_app_model()->tasks[0].id==200);
  CHECK(rio_app_set_service_session(nullptr,nullptr,false,4));
  // Owner-opted-in generic cue survives a known transport loss, not a sign-out.

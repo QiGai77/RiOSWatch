@@ -25,6 +25,7 @@ typedef enum {RIO_APP_CLOCK,RIO_APP_WEATHER,RIO_APP_CALENDAR,RIO_APP_ALARM,RIO_A
 typedef struct {
  uint32_t id; RioTaskKind kind; RioTaskState state; int progress; /* -1 is indeterminate, 0..100 measured */
  char title[64],subtitle[96]; uint8_t shots,files; bool can_resume,can_stop; uint8_t pending; /* local: 0 none, 1 resume, 2 stop; ignore inbound */
+ bool outcome_unconfirmed; /* terminal compatibility state is FAILED, outcome is not proven */
 } RioTask;
 typedef struct {uint32_t id,task_id,expires_in_ms; char action[40],scope[96];uint8_t agent_step;} RioApproval;
 #define RIO_MAX_NOTIFICATIONS 8

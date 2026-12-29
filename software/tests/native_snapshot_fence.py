@@ -8,7 +8,7 @@ import json, os, secrets, subprocess, sys, tempfile, threading, time
 host = Path(sys.argv[1]).resolve()
 token = secrets.token_urlsafe(32)
 lock = threading.Lock()
-phase = [10, 1, 'a' * 64, 77, 0, False, False]
+phase = [10, 1, 'a' * 64, 77, 0, False, False, False]
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -18,16 +18,21 @@ class Handler(BaseHTTPRequestHandler):
         duplicate = False
         if self.path == '/v1/snapshot':
             with lock:
-                seq, pid, digest, embedded, scope, has_task, duplicate = phase
+                seq, pid, digest, embedded, scope, has_task, duplicate, unknown = phase
             tasks = [{'id': 7, 'state': 'running', 'kind': 'files', 'progress': 20,
                       'title': 'Scoped task', 'subtitle': 'Fixture', 'shots': 0, 'files': 0,
                       'can_resume': False, 'can_stop': True}] if has_task else []
+            if unknown:
+                tasks[0].update(state='failed', progress=-1, subtitle='Verify remote receipt',
+                                can_stop=False, outcome_unconfirmed=True)
             body = {'session_epoch': 77, 'seq': seq, 'service': 'online',
                     'tasks': tasks, 'attachments': [], 'proposal': {
                         'id': pid, 'session_epoch': embedded, 'task_id': scope,
                         'state': 'pending', 'digest': digest,
                         'expires_in_ms': 300000, 'action': 'Read report',
                         'scope': f'Gateway inbox: report-{pid}.txt'}}
+            if pid == 0:
+                body['proposal'] = None
         elif self.path == '/v1/watch/snapshot':
             body = {}
         else:
@@ -62,9 +67,9 @@ with tempfile.TemporaryDirectory(prefix='rios-native-snapshot-') as tmp:
             if p.poll() is not None:
                 raise AssertionError(p.stdout.read() + p.stderr.read())
             raise AssertionError('Native snapshot marker missing: ' + name)
-    def change(seq, pid, digest, embedded=77, scope=0, has_task=False, duplicate=False):
+    def change(seq, pid, digest, embedded=77, scope=0, has_task=False, duplicate=False, unknown=False):
         with lock:
-            phase[:] = [seq, pid, digest, embedded, scope, has_task, duplicate]
+            phase[:] = [seq, pid, digest, embedded, scope, has_task, duplicate, unknown]
     try:
         step('initial', ['gateway-sync', 'assert-online 1', 'assert-approval 1'])
         # Same sequence, different proposal is not a new authoritative snapshot.
@@ -96,6 +101,10 @@ with tempfile.TemporaryDirectory(prefix='rios-native-snapshot-') as tmp:
         step('epoch-recovered', ['gateway-sync', 'gateway-sync', 'assert-online 1', 'assert-approval 8'])
         change(19, 9, 'd' * 64, has_task=True, duplicate=True)
         step('scope-duplicate', ['gateway-check', 'assert-online 0', 'assert-approval 0'])
+        change(20, 0, 'e' * 64, has_task=True, unknown=True)
+        step('unknown-not-retry', ['gateway-sync', 'gateway-sync', 'assert-online 1',
+              'assert-task-state 7 FAILED', 'assert-task-unconfirmed 7 1', 'dispatch TASKS', 'dispatch SELECT_TASK 7',
+              'dispatch TASK_RETRY_DRAFT 7', 'assert-page TASKS', 'assert-chat-draft ""'])
         out, err = p.communicate('quit\n', timeout=8)
         assert p.returncode == 0, out + err
         print('PASS native snapshot freshness, approval digest fence and recovery through actual localhost HTTP')

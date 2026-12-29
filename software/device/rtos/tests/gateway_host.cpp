@@ -287,6 +287,12 @@ int main(int argc,char** argv){
   const auto bound=with_proposal(R"(,"task_id":7)");assert(rio_wire::Parser(bound.c_str(),bound.size()).snapshot(parsed)&&parsed.proposal.task_id==7);
   const auto ambiguous=with_proposal(R"(,"task_id":7,"task_id":0)");assert(!rio_wire::Parser(ambiguous.c_str(),ambiguous.size()).snapshot(parsed));
   const auto escaped=with_proposal(R"(,"task_id":7,"task_\u0069d":0)");assert(!rio_wire::Parser(escaped.c_str(),escaped.size()).snapshot(parsed));
+  // Optional outcome flag keeps the old FAILED wire state but cannot claim
+  // uncertainty on an active/retryable task or accept ambiguous booleans.
+  auto outcome=[&](const std::string& state,const std::string& field,bool stop=false){return std::string(R"({"session_epoch":1,"seq":1,"service":"online","tasks":[{"id":7,"state":")")+state+R"(","kind":"computer","progress":-1,"title":"Remote action","subtitle":"Check locally","shots":0,"files":0,"can_resume":false,"can_stop":)"+(stop?"true":"false")+field+R"(}],"attachments":[],"proposal":null})";};
+  const auto unknown=outcome("failed",R"(,"outcome_unconfirmed":true)");assert(rio_wire::Parser(unknown.c_str(),unknown.size()).snapshot(parsed)&&parsed.tasks[0].outcome_unconfirmed);
+  const auto old_failure=outcome("failed","");assert(rio_wire::Parser(old_failure.c_str(),old_failure.size()).snapshot(parsed)&&!parsed.tasks[0].outcome_unconfirmed);
+  for(const auto& bad:{outcome("running",R"(,"outcome_unconfirmed":true)"),outcome("failed",R"(,"outcome_unconfirmed":true)",true),outcome("failed",R"(,"outcome_unconfirmed":"true")"),outcome("failed",R"(,"outcome_unconfirmed":true,"outcome_unconfirmed":false)")})assert(!rio_wire::Parser(bad.c_str(),bad.size()).snapshot(parsed));
   // Document wire strings must not pass malformed UTF-8 to the native labels.
   auto manifest=[&](const std::string& name){return std::string(R"({"session_epoch":1,"task_id":7,"attachment_id":2,"pages":1,"display_name":")")+name+R"(","kind":"pdf","sha256":")"+std::string(64,'a')+"\"}";};
   RioDocManifest dm{};
