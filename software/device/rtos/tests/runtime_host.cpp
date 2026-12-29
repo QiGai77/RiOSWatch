@@ -21,7 +21,8 @@ std::atomic<unsigned> storage_writes{0},clock_updates{0},alert_on{0},panel_updat
 std::atomic<bool> invalid_prefs{false},settings_read{false},tts_subtitle{false};
 std::atomic<unsigned> tts_calls{0},play_calls{0},play_ends{0},play_stopped{0};
 std::atomic<bool> cancel_play{false},playing_busy{false};
-std::atomic<unsigned> terminal_turns{0};bool stress_mode=false,speaker_alert_mode=false,power_idle_mode=false;
+std::atomic<unsigned> terminal_turns{0};bool stress_mode=false,speaker_alert_mode=false,power_idle_mode=false,gateway_retry_mode=false;
+std::atomic<unsigned> gateway_starts{0};std::atomic<bool> requested_reconnect{false},fixture_gateway_running{false};
 std::atomic<unsigned> panel_dim{0},panel_off{0},panel_off_zero{0},panel_active{0},touch_forwarded{0};
 std::atomic<bool> touch_pressed{false};RioDeviceTouch actual_touch=nullptr;void* actual_touch_ctx=nullptr;
 std::atomic<unsigned> tone_chunks{0};
@@ -31,6 +32,7 @@ static void assert_ui(){assert(std::this_thread::get_id()==owner);}
 extern "C" {
 bool rio_device_init(const RioDeviceConfig* cfg){owner=std::this_thread::get_id();if(power_idle_mode){actual_touch=cfg->touch;actual_touch_ctx=cfg->driver_ctx;}model={};model.brightness=80;model.volume=50;fitness.init();return true;}
 const RioModel* rio_app_model(){assert_ui();return &model;}
+bool rio_app_take_reconnect_request(){assert_ui();return requested_reconnect.exchange(false);}
 RioDailySettings rio_app_get_daily_settings(){assert_ui();return settings;}
 bool rio_app_set_daily_settings(RioDailySettings s){assert_ui();settings=s;model.brightness=s.brightness;model.volume=s.volume;model.muted=s.muted;model.onboarding_done=s.onboarding_done!=0;return true;}
 void rio_app_set_daily_capabilities(bool,bool,bool,bool err){assert_ui();model.prefs_storage_error=err;}
@@ -67,10 +69,10 @@ void gps_stop(void*){assert(std::this_thread::get_id()!=owner);gps_stop_count++;
 RioPrefsLoad fitness_load(void*,uint8_t*,size_t){return invalid_prefs?RioPrefsLoad::Invalid:RioPrefsLoad::Missing;}
 bool fitness_save(void*,const uint8_t* in,size_t n){assert(std::this_thread::get_id()!=owner);assert(!invalid_prefs&&rio_fitness::valid_record(in,n));fitness_saved++;return true;}
 void rio_esp_gateway_bind_voice(RioEspVoiceHook h,void* x){assert_ui();hook=h;hookctx=x;}
-bool rio_esp_gateway_start(const RioEspGatewayConfig&){assert_ui();return true;}
+bool rio_esp_gateway_start(const RioEspGatewayConfig&){assert_ui();const unsigned n=++gateway_starts;bool ok=!gateway_retry_mode||n>1;fixture_gateway_running=ok;return ok;}
 void rio_esp_gateway_poll(){assert_ui();}
-void rio_esp_gateway_stop(){assert_ui();}
-bool rio_esp_gateway_worker_active(){return false;}
+void rio_esp_gateway_stop(){assert_ui();fixture_gateway_running=false;}
+bool rio_esp_gateway_worker_active(){return fixture_gateway_running.load();}
 bool rio_esp_gateway_cancel_plan(uint32_t remote,const char* rid){assert_ui();assert(remote==77&&rid&&strstr(rid,"-plan"));return true;}
 bool begin(void*,uint32_t rate){assert(std::this_thread::get_id()!=owner);assert(rate==16000);voice_begin++;return true;}
 int capture(void*,int16_t* p,size_t n){assert(std::this_thread::get_id()!=owner);for(size_t i=0;i<n;i++)p[i]=i%2?11:-11;return (int)n;}
@@ -112,7 +114,7 @@ bool alert(void*,bool a,bool v){assert_ui();assert(!a||v);if(v)alert_on++;return
 template<class F>void until_impl(F f,const char* name,int ms=2000){for(int i=0;i<ms/5;i++){if(f())return;vTaskDelay(5);}fprintf(stderr,"Timeout %s polls=%u begun=%u ended=%u http=%u reply=%d minus=%u\n",name,poll_count.load(),voice_begin.load(),voice_end.load(),http_calls.load(),got_reply.load(),minus_count.load());assert(f());}
 #define until(x) until_impl(x,#x)
 int main(int argc,char** argv){
- stress_mode=argc>1&&!strcmp(argv[1],"ptt_stress");speaker_alert_mode=argc>1&&!strcmp(argv[1],"speaker_alert");power_idle_mode=argc>1&&!strcmp(argv[1],"power_idle");invalid_prefs=argc>1&&!stress_mode&&!speaker_alert_mode&&!power_idle_mode;
+ stress_mode=argc>1&&!strcmp(argv[1],"ptt_stress");speaker_alert_mode=argc>1&&!strcmp(argv[1],"speaker_alert");power_idle_mode=argc>1&&!strcmp(argv[1],"power_idle");gateway_retry_mode=argc>1&&!strcmp(argv[1],"gateway_start_retry");invalid_prefs=argc>1&&!stress_mode&&!speaker_alert_mode&&!power_idle_mode&&!gateway_retry_mode;
  std::vector<uint8_t> audio(RIO_VOICE_PLAYBACK_MAX),work(RIO_VOICE_WORK_BYTES);
  RioRtosConfig cfg{};cfg.enable_gateway=true;cfg.enable_voice=true;cfg.read_sensor=sensor;cfg.read_clock=clock_read;cfg.load_settings=load_settings;cfg.save_settings=save_settings;cfg.panel_output=panel;cfg.alert_output=alert;cfg.gps_sources=RIO_GPS_LOCAL;cfg.gps_start=gps_start;cfg.gps_poll=gps_read;cfg.gps_stop=gps_stop;cfg.load_fitness=fitness_load;cfg.save_fitness=fitness_save;
  cfg.voice.http=http;cfg.voice.ready=ready;cfg.voice.sha256=hash;
@@ -121,6 +123,20 @@ int main(int argc,char** argv){
  if(power_idle_mode){cfg.enable_gateway=false;cfg.enable_voice=false;cfg.enable_power_policy=true;cfg.power={1000,1500,1500,25,8,false};cfg.device.touch=touch_fixture;}
  if(speaker_alert_mode){cfg.enable_gateway=false;cfg.enable_voice=false;cfg.alert_output=nullptr;cfg.shared_speaker_alert=true;}
  assert(rio_rtos_start(cfg));assert(!rio_rtos_start(cfg));
+ if(gateway_retry_mode){
+  until([]{return rio_rtos_stats().initialized&&gateway_starts.load()==1;});
+  assert(!rio_rtos_stats().gateway_started);
+  vTaskDelay(100);assert(gateway_starts.load()==1); // no fixed retry spin
+  requested_reconnect=true;
+  until([]{return gateway_starts.load()==2&&rio_rtos_stats().gateway_started;});
+  // A terminal protocol/worker exit must clear the stale capability flag.
+  fixture_gateway_running=false;
+  until([]{return !rio_rtos_stats().gateway_started;});
+  requested_reconnect=true;
+  until([]{return gateway_starts.load()==3&&rio_rtos_stats().gateway_started;});
+  rio_rtos_shutdown();shim_join();assert(rio_rtos_stats().drained);
+  puts("PASS manual reconnect after synchronous gateway startup failure");return 0;
+ }
  if(speaker_alert_mode){
   until([]{return rio_rtos_stats().initialized&&rio_rtos_stats().alert_available;});
   assert(rio_rtos_post({RioInputKind::Plus,0}));

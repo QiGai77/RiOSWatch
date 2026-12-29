@@ -248,7 +248,14 @@ void ui_main(void*){
    if(wake_latched.exchange(false)){user_activity=ms_tick(now);if(c.wake)c.wake(c.sensor_ctx);}
    RioInputEvent e{};bool first_wake=c.enable_power_policy&&power.mode!=RioDisplayMode::Active;
    for(unsigned i=0;i<8&&xQueueReceive(inputq,&e,0)==pdPASS;++i){user_activity=ms_tick(now);if(!first_wake||e.kind==RioInputKind::Minus)input_dispatch(e);}
-   if(gateway_started.load())rio_esp_gateway_poll();
+   if(gateway_started.load()){
+     rio_esp_gateway_poll();
+     if(!rio_esp_gateway_worker_active())gateway_started=false;
+   }
+   // A startup/worker failure leaves the owner offline, not in a fake running
+   // state. Retry only on a deliberate reconnect request, never in a tight loop.
+   if(c.enable_gateway&&!gateway_started.load()&&rio_app_take_reconnect_request())
+     gateway_started.store(rio_esp_gateway_start(c.gateway));
    consume_voice();
    RioSensorSample sample{};if(xQueueReceive(sensorq,&sample,0)==pdPASS){
      if(sample.awake){user_activity=ms_tick(now);if(c.wake)c.wake(c.sensor_ctx);}

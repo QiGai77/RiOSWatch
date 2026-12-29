@@ -7,6 +7,8 @@
 #include "freertos/task.h"
 #include "HTTPClient.h"
 #include "WiFi.h"
+#include <esp_heap_caps.h>
+#include <new>
 #include <cassert>
 #include <atomic>
 #include <chrono>
@@ -17,6 +19,12 @@
 #include <vector>
 #include <cstdio>
 
+// Inject a real allocation failure in the old new[] worker path as well as
+// the heap_caps path; never depend on exhausting the host's actual memory.
+void* operator new[](std::size_t n,const std::nothrow_t&) noexcept {
+ if(n==fixture_heap_fail_size.load())return nullptr;
+ try{return ::operator new[](n);}catch(...){return nullptr;}
+}
 namespace {
 std::thread::id owner;
 RioModel model{};
@@ -117,7 +125,12 @@ bool rio_documents_error(const RioDocRequest*,const char*){ui();return false;}
 int main(){
  owner=std::this_thread::get_id();
  RioEspGatewayConfig cfg{"fixture","pass","https://rio.fixture","-----BEGIN CERTIFICATE-----","012345678901234567890123456789012345"};
- assert(rio_esp_gateway_start(cfg));
+ fixture_heap_fail_size=rio_wire::TASK_BODY;
+ // If the mandatory snapshot buffer cannot be allocated, do not report a
+ // running gateway that immediately dies; a later retry must remain possible.
+ assert(!rio_esp_gateway_start(cfg));assert(!rio_esp_gateway_worker_active());
+ fixture_heap_fail_size=0;fixture_heap_watch_size=rio_wire::TASK_BODY;
+ assert(rio_esp_gateway_start(cfg));assert(fixture_heap_watched.load()!=nullptr);
  until([]{return model.online&&ui_seq;});const uint32_t first_epoch=ui_epoch;
  until([]{return watch_polls>0;});vTaskDelay(70);
  const auto input_time=std::chrono::steady_clock::now();ui_hook(RIO_ACT_STOP,7,ui_context);
@@ -176,7 +189,7 @@ int main(){
  gateway_up=true;manual_request=true;until([&]{return model.online&&ui_epoch>before_failure;},2200);assert(!manual_request.load());
  const auto after_recovery=snapshots.load();until([&]{return snapshots>after_recovery;},1500);
  std::puts("PASS explicit reconnect wakes backoff and restores authenticated healthy poll cadence");
- rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
+ rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());assert(fixture_heap_watched.load()==nullptr);
  {
   rio_wire::Snap parsed{};
   const std::string multi=R"({"session_epoch":1,"seq":1,"service":"online","tasks":[{"id":7,"state":"completed","kind":"files","progress":100,"title":"t","subtitle":"s","shots":1,"files":1,"can_resume":false,"can_stop":false}],"attachments":[{"id":1,"task_id":7,"is_image":true,"name":"a.png","size":10,"mime":"image/png"},{"id":2,"task_id":7,"is_image":false,"name":"b.txt","size":10,"mime":"text/plain"}],"proposal":null})";

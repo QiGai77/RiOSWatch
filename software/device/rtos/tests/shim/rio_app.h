@@ -8,6 +8,7 @@ typedef struct { uint32_t id,task_id; bool is_image; char name[72]; uint32_t siz
 typedef void (*RioServiceHook)(RioAction,uint32_t,void*);
 void rio_app_init(bool demo);
 const RioModel* rio_app_model(void);
+bool rio_app_take_reconnect_request(void);
 void rio_app_dispatch(RioAction action,uint32_t value,void* ctx);
 void rio_app_tick(uint32_t elapsed_ms);
 void rio_app_set_clock(const char *hhmm,const char *date);
