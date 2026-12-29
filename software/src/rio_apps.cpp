@@ -169,12 +169,12 @@ void gallery_focus(AppView* a,uint8_t id){
 void gallery_swipe(lv_event_t* e){
     auto* a=static_cast<AppView*>(lv_event_get_user_data(e));auto* indev=lv_indev_active();
     if(!a||!indev||!a->cb.dispatch)return;
-    const auto& catalog=rio_launcher::catalog(a->profile);auto direction=lv_indev_get_gesture_dir(indev);int next=a->gallery_group;
+    const auto& catalog=rio_launcher::catalog(a->profile,rio_local_view().count>0);auto direction=lv_indev_get_gesture_dir(indev);int next=a->gallery_group;
     if(direction==LV_DIR_LEFT)++next;else if(direction==LV_DIR_RIGHT)--next;else return;
     if(next>=0&&next<catalog.groups){lv_indev_wait_release(indev);a->cb.dispatch(RIO_ACT_GALLERY_FOCUS,catalog.order[catalog.starts[next]],a->cb.ctx);}
 }
 void gallery(AppView* a,const RioModel* m){
-    const auto& catalog=rio_launcher::catalog(m->device_profile);a->profile=m->device_profile;
+    const auto& catalog=rio_launcher::catalog(m->device_profile,rio_local_view().count>0);a->profile=m->device_profile;
     a->gallery_group=catalog.group(m->app_focus);
     a->clock=label(a->main,m->time[0]?m->time:"--:--",153,10,160,20,MUTED);
     if(m->demo)label(a->main,"DEMO",188,34,90,16,MUTED);
@@ -801,6 +801,6 @@ extern "C" void rio_apps_refresh(lv_obj_t* view,const RioModel* m){
     if(!view||!m)return;
     auto* a=static_cast<AppView*>(lv_obj_get_user_data(view));if(!a)return;
     const RioApp app=m->page==RIO_MUSIC?RIO_APP_MUSIC:m->app;
-    if(a->profile!=m->device_profile||a->page!=m->page||(m->page==RIO_APPS&&a->gallery_group!=rio_launcher::catalog(m->device_profile).group(m->app_focus))||(m->page!=RIO_APPS&&a->app!=app))build(a,m);
+    if(a->profile!=m->device_profile||a->page!=m->page||(m->page==RIO_APPS&&a->gallery_group!=rio_launcher::catalog(m->device_profile,rio_local_view().count>0).group(m->app_focus))||(m->page!=RIO_APPS&&a->app!=app))build(a,m);
     update(a,m);
 }

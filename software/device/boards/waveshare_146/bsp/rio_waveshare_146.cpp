@@ -1,5 +1,6 @@
 #include "rio_waveshare_146.h"
 #include "rio_waveshare_scale.h"
+#include "rio_waveshare_peripherals.h"
 #include "rio_rtos_runtime.h"
 #include "rio_esp_board.h"
 #include "rio_voice_esp.h"
@@ -7,6 +8,11 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <Preferences.h>
+#include <SD_MMC.h>
+#include <esp_sntp.h>
+#include <sys/time.h>
+#include <atomic>
+#include <cstdio>
 #include <driver/spi_master.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
@@ -33,6 +39,15 @@ RioEspI2s* sound=nullptr;
 RioEspClockConfig clock_cfg{480,[](void*){return time(nullptr)>=1704067200;},nullptr};
 String ssid,password,origin,token,ca;
 bool running=false;bool pen_down=false;
+// UI task owns these flags; the DMA scratch buffer is never reused after a fault.
+bool display_fault=false,screen_awake=true,wake_touch_blocked=false;
+std::atomic<bool> rtc_sync_pending{false};
+bool rtc_sync_attempted=false;
+uint32_t rtc_last_attempt=0;
+constexpr size_t max_tracks=32;
+RioLocalTrack tracks[max_tracks]{};
+char track_paths[max_tracks][112]{},track_titles[max_tracks][81]{};
+size_t track_count=0;
 constexpr size_t pack_bytes=6555899;
 const esp_partition_t* pack=nullptr;
 constexpr uint8_t pack_sha[32]={0xf3,0xd4,0x9,0xe7,0x96,0x83,0x9,0xb,0xaf,0x55,0x5a,0x26,0x96,0x58,0xf4,0x13,0x32,0x7e,0x3a,0xab,0x4d,0xc8,0x49,0x9e,0x13,0xc7,0xa3,0xe8,0xa8,0xac,0x24,0x90};
@@ -63,9 +78,82 @@ bool i2c_write(uint8_t address,const uint8_t* p,size_t n){
 }
 struct BusLock {
  bool held=false;
- BusLock(){held=i2c_mutex&&xSemaphoreTake(i2c_mutex,pdMS_TO_TICKS(50))==pdTRUE;}
+ explicit BusLock(uint32_t wait_ms=50){held=i2c_mutex&&xSemaphoreTake(i2c_mutex,pdMS_TO_TICKS(wait_ms))==pdTRUE;}
  ~BusLock(){if(held)xSemaphoreGive(i2c_mutex);}
 };
+bool rtc_read_locked(bool require_marker,int64_t& seconds){
+ uint8_t reg=0,control=0,marker=0,r[7]{};
+ if(!i2c_read(rtc,&reg,1,&control,1))return false;
+ reg=3;if(require_marker&&!i2c_read(rtc,&reg,1,&marker,1))return false;
+ reg=4;if(!i2c_read(rtc,&reg,1,r,sizeof r))return false;
+ return require_marker?rtc_trusted(marker,control,r,seconds):decode_rtc(control,r,seconds);
+}
+void restore_rtc(){
+ BusLock lock;int64_t seconds=0;
+ if(!lock.held||!rtc_read_locked(true,seconds))return;
+ timeval tv{time_t(seconds),0};
+ if(settimeofday(&tv,nullptr)==0)Serial.println("RiOS: board RTC restored UTC");
+}
+// SNTP callback does not touch the I2C bus or NVS.
+void ntp_synced(struct timeval*){rtc_sync_pending.store(true,std::memory_order_release);}
+bool write_rtc_locked(int64_t seconds){
+ uint8_t r[7]{},reg=0,control=0;
+ if(!encode_rtc(seconds,r)||!i2c_read(rtc,&reg,1,&control,1))return false;
+ const uint8_t invalidate[]={3,0};
+ if(!i2c_write(rtc,invalidate,sizeof invalidate))return false;
+ // Preserve unrelated control bits, select 24h/running and vendor 12.5 pF load.
+ const uint8_t cfg[]={0,uint8_t((control&~0xa2u)|1u)};
+ if(!i2c_write(rtc,cfg,sizeof cfg))return false;
+ uint8_t tx[8]={4};memcpy(tx+1,r,sizeof r);
+ if(!i2c_write(rtc,tx,sizeof tx))return false;
+ int64_t got=0;
+ if(!rtc_read_locked(false,got)||got<seconds||got-seconds>2)return false;
+ const uint8_t mark[]={3,rtc_utc_tag};
+ if(!i2c_write(rtc,mark,sizeof mark))return false;
+ return rtc_read_locked(true,got)&&got>=seconds&&got-seconds<=2;
+}
+bool read_clock(void* ctx,RioUtcSample* s){
+ uint32_t now=millis();
+ if(rtc_sync_pending.load(std::memory_order_acquire)&&(!rtc_sync_attempted||now-rtc_last_attempt>=30000)){
+  rtc_sync_attempted=true;rtc_last_attempt=now;
+  BusLock lock;
+  if(lock.held&&write_rtc_locked(time(nullptr))){
+   rtc_sync_pending.store(false,std::memory_order_release);
+   Serial.println("RiOS: board RTC synchronized to NTP");
+  }
+ }
+ return rio_esp_clock_read(ctx,s);
+}
+void mount_music(){
+ // Schematic: TF CLK=14, CMD=17, D0=16, D3 via expander P2 already high.
+ // Native SDMMC 1-bit, no format-on-failure and no file writes.
+ if(!SD_MMC.setPins(sd_sck,sd_mosi,sd_miso,-1,-1,-1)||
+    !SD_MMC.begin("/sdcard",true,false)){
+  Serial.println("RiOS: TF card absent or mount failed (not formatted)");return;
+ }
+ if(SD_MMC.cardType()==CARD_NONE){SD_MMC.end();return;}
+ Serial.printf("RiOS: TF mounted, %llu bytes\n",(unsigned long long)SD_MMC.totalBytes());
+ File dir=SD_MMC.open("/rios/music",FILE_READ);
+ if(!dir||!dir.isDirectory())return;
+ for(unsigned scanned=0;scanned<128&&track_count<max_tracks;scanned++){
+  File file=dir.openNextFile(FILE_READ);if(!file)break;
+  const char* name=file.name();
+  if(!file.isDirectory()&&supported_music_name(name)){
+   uint8_t h[44]{};
+   if(file.read(h,sizeof h)==sizeof h&&supported_music_header(h,file.size())){
+    auto& path=track_paths[track_count];auto& title=track_titles[track_count];
+    int n=snprintf(path,sizeof path,"/sdcard/rios/music/%s",name);
+    if(n>0&&size_t(n)<sizeof path){
+     memcpy(title,name,strlen(name)-4);title[strlen(name)-4]=0;
+     tracks[track_count]={path,title,"microSD",nullptr,nullptr,0};++track_count;
+    }
+   }
+  }
+  file.close();
+ }
+ dir.close();
+ Serial.printf("RiOS: %u supported local WAV tracks\n",unsigned(track_count));
+}
 bool init_imu(){
  // Vendor QMI8658 address and register contract; verify chip identity first.
  uint8_t reg=0,id=0;if(!i2c_read(imu,&reg,1,&id,1)||id!=0x05)return false;
@@ -103,12 +191,17 @@ bool init_display(){
  return esp_lcd_new_panel_spd2010(handle,&config,&panel)==ESP_OK&&esp_lcd_panel_reset(panel)==ESP_OK&&esp_lcd_panel_init(panel)==ESP_OK&&esp_lcd_panel_disp_on_off(panel,true)==ESP_OK;
 }
 bool flush(int32_t x1,int32_t y1,int32_t x2,int32_t y2,const uint8_t* p,uint32_t stride,void*){
+ if(display_fault)return false;
  int l=edge(x1),r=edge(x2+1),t=edge(y1),b=edge(y2+1);
  if(l==r||t==b)return true;
  if(!raster(x1,y1,x2,y2,p,stride,dma,dma_bytes))return false;
- if(esp_lcd_panel_draw_bitmap(panel,l,t,r,b,dma)!=ESP_OK)return false;
- // Never return the DMA buffer before the controller has released it.
- return xSemaphoreTake(completed,portMAX_DELAY)==pdTRUE;
+ if(esp_lcd_panel_draw_bitmap(panel,l,t,r,b,dma)!=ESP_OK){display_fault=true;ledcWrite(backlight,0);return false;}
+ // DMA uses a separate scratch buffer, not LVGL's source. If completion is
+ // lost, latch a fault and never touch the possibly owned scratch buffer again.
+ if(xSemaphoreTake(completed,pdMS_TO_TICKS(250))==pdTRUE)return true;
+ display_fault=true;ledcWrite(backlight,0);
+ Serial.println("RiOS: display DMA completion timed out; reboot required");
+ return false;
 }
 bool touch_read(uint16_t reg,uint8_t* p,size_t n){
  uint8_t a[]={uint8_t(reg>>8),uint8_t(reg)};bool ok=i2c_read(touch,a,2,p,n);delayMicroseconds(200);return ok;
@@ -117,13 +210,14 @@ bool command(uint8_t reg,uint8_t arg){
  uint8_t tx[]={reg,0,arg,0};bool ok=i2c_write(touch,tx,4);delayMicroseconds(200);return ok;
 }
 bool pointer(int32_t* x,int32_t* y,bool* pressed,void*){
+ if(display_fault)return false;
  BusLock lock;if(!lock.held)return false;
  uint8_t st[4]{};if(!touch_read(0x2000,st,4))return false;
  const unsigned len=unsigned(st[2])|(unsigned(st[3])<<8);
  if(st[1]&0x40){command(2,1);command(4,1);return false;}
  if(st[1]&0x20){command(0x50,0);command(0x46,0);command(2,1);return false;}
- if((st[1]&8)&&!len){if(!command(2,1))return false;*pressed=pen_down;return true;}
- if(!(st[0]&3)){if((st[0]&8)&&!command(2,1))return false;*pressed=pen_down;return true;}
+ if((st[1]&8)&&!len){if(!command(2,1))return false;*pressed=pen_down;return !wake_touch_blocked;}
+ if(!(st[0]&3)){if((st[0]&8)&&!command(2,1))return false;*pressed=pen_down;return !wake_touch_blocked;}
  if(len<4||len>64)return false;
  uint8_t data[64]{};if(!touch_read(0x0003,data,len))return false;
  bool contact=false;int px=0,py=0;
@@ -142,25 +236,38 @@ bool pointer(int32_t* x,int32_t* y,bool* pressed,void*){
  }
  if(!done)return false;
  if(contact&&(px>=physical||py>=physical))return false;
- pen_down=contact;*pressed=contact;if(contact){*x=touch_coord(px);*y=touch_coord(py);}return true;
+ pen_down=contact;*pressed=contact;
+ if(contact){
+  // Wake on actual fresh contacts, including activity while already awake.
+  rio_rtos_board_emit(nullptr,{RioBoardEvent::Wake,0});
+  if(!screen_awake)wake_touch_blocked=true;
+  if(wake_touch_blocked)return false; // quarantine this entire wake gesture
+  *x=touch_coord(px);*y=touch_coord(py);
+ }else wake_touch_blocked=false;
+ return true;
 }
 bool panel_output(void*,bool awake,uint8_t brightness){
- return ledcWrite(backlight,awake?unsigned(brightness)*1023/100:0);
+ if(display_fault)return false;
+ bool ok=ledcWrite(backlight,awake?unsigned(brightness)*1023/100:0);
+ if(ok)screen_awake=awake;return ok;
 }
 void volume(uint8_t v,bool m,void*){if(sound)rio_esp_i2s_volume(v,m,sound);}
+bool read_accel_locked(float& x,float& y,float& z){
+ uint8_t reg=0x35,b[6]{};
+ if(!i2c_read(imu,&reg,1,b,sizeof b))return false;
+ auto g=[&](int i){return float(int16_t(uint16_t(b[i])|(uint16_t(b[i+1])<<8)))/8192.0f;};
+ x=g(0);y=g(2);z=g(4);return true;
+}
 bool read_sensor(void*,RioSensorSample* s){
  *s={}; // Sensor polling is not a user wake event.
  // Vendor divider 3x / calibration. Voltage only, no invented SoC percent.
- unsigned mv=unsigned(uint64_t(analogReadMilliVolts(battery_adc))*300000u/99048u);
+ uint32_t adc[5]{};for(auto& sample:adc)sample=analogReadMilliVolts(battery_adc);
+ for(unsigned i=1;i<5;i++){uint32_t x=adc[i];unsigned j=i;while(j&&adc[j-1]>x){adc[j]=adc[j-1];--j;}adc[j]=x;}
+ unsigned mv=unsigned(uint64_t(adc[2])*300000u/99048u);
  if(mv>=2500&&mv<=4400){s->battery_mv=uint16_t(mv);s->local.battery_mv=uint16_t(mv);s->local.valid|=RIO_SENSOR_VOLTAGE;}
  if(imu_available){
   BusLock lock;if(lock.held){
-   uint8_t reg=0x35,b[6]{};
-   if(i2c_read(imu,&reg,1,b,sizeof b)){
-    auto g=[&](int i){return float(int16_t(uint16_t(b[i])|(uint16_t(b[i+1])<<8)))/8192.0f;};
-    s->local.accel_x_g=g(0);s->local.accel_y_g=g(2);s->local.accel_z_g=g(4);
-    s->local.valid|=RIO_SENSOR_ACCEL;
-   }
+   if(read_accel_locked(s->local.accel_x_g,s->local.accel_y_g,s->local.accel_z_g))s->local.valid|=RIO_SENSOR_ACCEL;
   }
  }
  return true;
@@ -176,11 +283,14 @@ bool rio_waveshare_start(){
  i2c_mutex=xSemaphoreCreateMutex();if(!i2c_mutex)return false;
  if(!reset_devices()||!init_display())return false;
  imu_available=init_imu();
- RioBoardInputConfig input{};input.shake_wake=false;input.raise_wake=false;
+ restore_rtc();
+ mount_music();
+ RioBoardInputConfig input{};input.shake_wake=imu_available;input.raise_wake=false; // raise-axis orientation still requires a physical calibration
  if(!rio_board_conditioner_init(&keys,input))return false;
  RioRtosConfig c{};c.device.draw_a=draw_a;c.device.draw_b=draw_b;c.device.draw_bytes_each=sizeof draw_a;
  c.device.flush=flush;c.device.touch=pointer;c.device.volume=volume;c.device.demo=false;c.device.profile=RIO_PROFILE_WAVESHARE_146;
- c.read_sensor=read_sensor;c.read_clock=rio_esp_clock_read;c.board_ctx=&clock_cfg;
+ c.read_sensor=read_sensor;c.read_clock=read_clock;c.board_ctx=&clock_cfg;
+ c.idle_timeout_ms=30000; // display blanking, not ESP deep sleep
  c.load_settings=rio_esp_prefs_load;c.save_settings=rio_esp_prefs_save;c.panel_output=panel_output;
  c.load_fitness=rio_esp_fitness_load;c.save_fitness=rio_esp_fitness_save;
  if(validate_assets()){c.svg_asset_read=asset_read;c.svg_asset_bytes=pack_bytes;}
@@ -190,12 +300,17 @@ bool rio_waveshare_start(){
   ssid=prefs.getString("ssid");password=prefs.getString("wifi_pass");origin=prefs.getString("origin");
   token=prefs.getString("token");ca=prefs.getString("ca");prefs.end();
  }
+ // Speaker may be used offline; voice transport remains separately authorized.
+ RioEspI2sConfig audio{mic_bclk,mic_ws,mic_data,spk_bclk,spk_ws,spk_data,true,16,nullptr,nullptr,nullptr,true};
+ sound=rio_esp_i2s_create(audio);
+ if(sound){
+  c.voice.bsp=rio_esp_i2s_callbacks(sound);
+  c.local_tracks=tracks;c.local_track_count=track_count;
+ }
  if(ssid.length()&&origin.startsWith("https://")&&token.length()&&ca.length()){
   c.enable_gateway=true;c.gateway={ssid.c_str(),password.c_str(),origin.c_str(),ca.c_str(),token.c_str()};
+  sntp_set_time_sync_notification_cb(ntp_synced);
   configTime(0,0,"pool.ntp.org");
-  // PCM5101 fixed board amplifier: software mute, never advertise a physical amp-off gate.
-  RioEspI2sConfig audio{mic_bclk,mic_ws,mic_data,spk_bclk,spk_ws,spk_data,true,16,nullptr,nullptr,nullptr,true};
-  sound=rio_esp_i2s_create(audio);
   auto* transport=rio_voice_esp_create({origin.c_str(),ca.c_str(),token.c_str()});
   if(sound&&transport&&rio_voice_esp_allocate(true,&c.voice.audio,&c.voice.audio_capacity,&c.voice.work,&c.voice.work_capacity)){
    c.enable_voice=true;c.voice.transport_ctx=transport;c.voice.http=rio_voice_esp_http;c.voice.ready=rio_voice_esp_ready;
@@ -207,5 +322,15 @@ bool rio_waveshare_start(){
 }
 void rio_waveshare_poll(){
  if(!running)return;RioRawInput raw{};raw.crown_down=digitalRead(boot)==LOW;
- rio_board_conditioner_poll(&keys,raw,millis(),rio_rtos_board_emit,nullptr);
+ // Sample at 25 Hz only when the shared bus is immediately available, so
+ // shake wake never invents motion or monopolizes touch/RTC.
+ static uint32_t last_motion=0;uint32_t now=millis();
+ if(imu_available&&now-last_motion>=40){
+  last_motion=now;BusLock lock(0);
+  if(lock.held){
+   raw.motion_sample=true;
+   raw.motion_valid=read_accel_locked(raw.gx,raw.gy,raw.gz);
+  }
+ }
+ rio_board_conditioner_poll(&keys,raw,now,rio_rtos_board_emit,nullptr);
 }

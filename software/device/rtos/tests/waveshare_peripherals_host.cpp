@@ -1,0 +1,27 @@
+#include "../../boards/waveshare_146/bsp/rio_waveshare_peripherals.h"
+#include <cassert>
+#include <iostream>
+using namespace rio_ws146;
+int main(){
+ uint8_t r[7]{};int64_t t=0;
+ for(int64_t day=rtc_min_utc;day<=rtc_max_utc;day+=86400){
+  for(int64_t sec:{day,day+86399}){
+   assert(encode_rtc(sec,r));assert(decode_rtc(0,r,t)&&t==sec);
+   assert(rtc_trusted(rtc_utc_tag,0,r,t)&&t==sec);
+  }
+ }
+ assert(!encode_rtc(rtc_min_utc-1,r)&&!encode_rtc(rtc_max_utc+1,r));
+ assert(encode_rtc(1709251199,r)); // leap-day end
+ assert(r[3]==0x29&&r[5]==0x02&&r[6]==0x24);
+ assert(!rtc_trusted(0,0,r,t));assert(!decode_rtc(0x20,r,t));assert(!decode_rtc(2,r,t));
+ r[0]|=0x80;assert(!decode_rtc(0,r,t));r[0]=0x5a;assert(!decode_rtc(0,r,t));
+ assert(encode_rtc(1709251199,r));r[3]=0x30;assert(!decode_rtc(0,r,t));
+ assert(encode_rtc(1709251199,r));r[4]=7;assert(!decode_rtc(0,r,t));
+ assert(supported_music_name("track.WAV")&&supported_music_name("study.wav"));
+ assert(!supported_music_name("../a.wav")&&!supported_music_name("a/b.wav")&&!supported_music_name("a.mp3")&&!supported_music_name(".a.wav")&&!supported_music_name(nullptr));
+ uint8_t h[44]{};memcpy(h,"RIFF",4);memcpy(h+8,"WAVEfmt ",8);memcpy(h+36,"data",4);
+ auto put=[&](unsigned i,uint32_t x){for(unsigned j=0;j<4;j++)h[i+j]=uint8_t(x>>(8*j));};
+ put(4,40);put(16,16);put(20,0x10001);put(24,24000);put(28,48000);put(32,0x100002);put(40,4);
+ assert(supported_music_header(h,48));assert(!supported_music_header(h,46));put(24,44100);assert(!supported_music_header(h,48));put(24,24000);put(40,3);assert(!supported_music_header(h,47));
+ std::cout<<"Waveshare RTC calendar, invalid flags, UTC tag and WAV validation passed\n";
+}
