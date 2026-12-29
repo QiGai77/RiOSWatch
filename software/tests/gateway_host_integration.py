@@ -58,8 +58,16 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
     # authenticated proposal pending. A malformed acknowledgement is also not
     # proof of acceptance. Only explicit re-review may send another decision.
     decision_attempts=[];handler=server.RequestHandlerClass
+    hold_weather=threading.Event();weather_entered=threading.Event();weather_release=threading.Event();weather_calls=[];weather_before_stop=[];priority_task=[0];weather_lock=threading.Lock()
     class DecisionFault(handler):
         def route(self,method):
+            if method=="POST" and self.path=="/v1/watch/weather/refresh" and hold_weather.is_set():
+                self.data()
+                with weather_lock:
+                    weather_calls.append(time.monotonic());first=len(weather_calls)==1
+                    if weather_release.is_set() and server.gateway.task_record(priority_task[0])["state"]!="cancelled":weather_before_stop.append(len(weather_calls))
+                if first:weather_entered.set();weather_release.wait(5)
+                return self.send_json(200,{"ok":True})
             if method=="POST" and self.path=="/v1/proposals/2/decision":
                 decision_attempts.append(self.path)
                 if len(decision_attempts)==1:
@@ -111,6 +119,25 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
         run(["assert-online 1","assert-tasks 2",f"assert-task-state {a} PAUSED","dispatch TASKS",f"dispatch SELECT_TASK {a}","plus","gateway-sync","gateway-sync",f"assert-task-state {a} RUNNING",f"dispatch SELECT_TASK {b}","minus","gateway-sync","gateway-sync",f"assert-task-state {b} CANCELLED","snapshot native-tasks.png"],"control")
         wait(a,"completed")
         assert state(b)=="cancelled"
+        # Hold one real auxiliary HTTP request, then fill the ordinary native
+        # queue. Stop must reach the real local Gateway before further weather
+        # refreshes. No external weather provider or unrelated task is used.
+        server.gateway.delay=.5;priority_task[0]=req("/v1/tasks",{"name":"priority.txt","kind":"generate","steps":20,"request_id":"priority-test"},epoch=epoch)["task_id"]
+        wait(priority_task[0],"running");hold_weather.set();marker=root/"priority-queued.png"
+        process=subprocess.Popen([str(host),"--panel-pixels","--gateway",endpoint,"--interactive"],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        try:
+            tid=priority_task[0];process.stdin.write(f"assert-online 1\nassert-task-state {tid} RUNNING\ndispatch DETAIL 1\ndispatch APP_ACTION 65537\n");process.stdin.flush();assert weather_entered.wait(5),"weather did not start"
+            process.stdin.write("\n".join(["dispatch APP_ACTION 65537"]*16+["dispatch TASKS",f"dispatch SELECT_TASK {tid}",f"dispatch STOP {tid}",f"snapshot {marker.name}"])+"\n");process.stdin.flush()
+            deadline=time.monotonic()+2
+            while not marker.exists() and process.poll() is None and time.monotonic()<deadline:time.sleep(.01)
+            assert marker.exists(),"queued control marker missing";weather_release.set();deadline=time.monotonic()+2
+            while state(tid)!="cancelled" and time.monotonic()<deadline:time.sleep(.025)
+            assert state(tid)=="cancelled" and not weather_before_stop,(state(tid),weather_before_stop)
+            stdout,stderr=process.communicate(f"gateway-sync\nassert-task-state {tid} CANCELLED\nquit\n",timeout=10);assert process.returncode==0,stdout+stderr
+            print("PASS actual native Stop wins over saturated auxiliary weather queue")
+        finally:
+            weather_release.set();hold_weather.clear();server.gateway.delay=.35
+            if process.poll() is None:process.kill();process.communicate()
         snap=req("/v1/snapshot")
         attachment=next(x for x in snap["attachments"] if x["task_id"]==a)
         raw=req(f"/v1/tasks/{a}/attachments/{attachment['id']}",epoch=epoch)

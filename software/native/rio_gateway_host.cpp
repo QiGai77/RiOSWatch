@@ -185,7 +185,7 @@ struct RioGatewayHost::Impl {
     struct Ack {uint32_t epoch,id,nonce;bool accepted;bool approval=false;};
     struct Preview {uint32_t epoch,task_id,attachment_id;uint16_t w,h;std::string pixels;};
     std::string base,token;std::mutex mutex;std::condition_variable cv;
-    std::deque<Event> events;std::deque<Ack> acks;struct DocResponse {rio_doc_wire::Result result;std::string pixels;uint32_t remote;};std::optional<DocResponse> doc_response;std::optional<Preview> preview;std::optional<Snap> pending;Result result=Result::Waiting;
+    std::deque<Event> events,control_events;std::deque<Ack> acks;struct DocResponse {rio_doc_wire::Result result;std::string pixels;uint32_t remote;};std::optional<DocResponse> doc_response;std::optional<Preview> preview;std::optional<Snap> pending;Result result=Result::Waiting;
     uint64_t received=0,consumed=0;uint32_t applied_epoch=0,applied_seq=0,local_epoch=0,retained_epoch=0;
     uint64_t requests=0;std::string nonce;uint32_t watch_seq=0,next_watch_id=0;
     std::map<std::string,uint32_t> notice_ids,track_ids;
@@ -208,7 +208,7 @@ struct RioGatewayHost::Impl {
         cancel_worker=std::thread([this]{run_chat_cancel();});
     }
     ~Impl(){
-        {std::lock_guard lk(mutex);terminate=true;cancel_chat.store(true);events.clear();doc_work.reset();}
+        {std::lock_guard lk(mutex);terminate=true;cancel_chat.store(true);events.clear();control_events.clear();doc_work.reset();}
         cv.notify_all();if(worker.joinable())worker.join();if(chat_worker.joinable())chat_worker.join();if(cancel_worker.joinable())cancel_worker.join();
 #ifndef _WIN32
         curl_global_cleanup();
@@ -476,9 +476,16 @@ struct RioGatewayHost::Impl {
     }
     void run(){
         for(;;){
-            std::deque<Event> batch;uint64_t cycle_chat_done;
-            { std::unique_lock lk(mutex); if(terminate)return;batch.swap(events);cycle_chat_done=chat_done;refresh_requested=false; }
-            for(auto& e:batch){
+            uint64_t cycle_chat_done;
+            { std::unique_lock lk(mutex); if(terminate)return;cycle_chat_done=chat_done;refresh_requested=false; }
+            // Own task/approval controls have dedicated capacity, and each
+            // next request rechecks priority even after a blocked auxiliary I/O.
+            // Bound each burst so frequent media/weather requests cannot starve snapshots.
+            for(unsigned processed=0;processed<8;++processed){
+                Event e{};
+                {std::lock_guard lk(mutex);if(terminate)return;
+                 auto& queue=control_events.empty()?events:control_events;
+                 if(queue.empty())break;e=std::move(queue.front());queue.pop_front();}
                 if(e.action==RIO_ACT_APPROVE||e.action==RIO_ACT_REJECT){
                   json body={{"request_id",e.request_id},{"session_epoch",e.remote_epoch},{"digest",e.proposal_digest},{"decision",e.action==RIO_ACT_APPROVE?"approve":"reject"}};
                   auto r=request("/v1/proposals/"+std::to_string(e.id)+"/decision",&body,e.remote_epoch);
@@ -533,7 +540,7 @@ struct RioGatewayHost::Impl {
 
             {std::lock_guard lk(mutex);pending=std::move(next);result=pending?Result::Online:r.transport_unavailable?Result::TransportLost:Result::Offline;received++;}
             cv.notify_all();
-            std::unique_lock lk(mutex);cv.wait_for(lk,250ms,[&]{return terminate||refresh_requested||!events.empty()||chat_done!=cycle_chat_done;});if(terminate)return;
+            std::unique_lock lk(mutex);cv.wait_for(lk,250ms,[&]{return terminate||refresh_requested||!control_events.empty()||!events.empty()||chat_done!=cycle_chat_done;});if(terminate)return;
         }
     }
 };
@@ -558,14 +565,19 @@ void RioGatewayHost::enqueue(RioAction a,uint32_t id,void* ctx){
     if(a==RIO_ACT_TALK_START||a==RIO_ACT_TALK_END){auto turn=rio_app_conversation_id();if(turn){rio_app_conversation_feedback(i.local_epoch,turn,RIO_IDLE,"Microphone not connected","",false);rio_app_end_conversation_scoped(i.local_epoch,turn);}return;}
     if(a==RIO_ACT_APPROVE||a==RIO_ACT_REJECT){
       std::lock_guard lk(i.mutex);
-      if(!id||id!=i.proposal_id||i.proposal_digest.empty()||i.result!=Impl::Result::Online||i.events.size()>=12){rio_app_approval_result(i.local_epoch,id,false);return;}
+      if(!id||id!=i.proposal_id||i.proposal_digest.empty()||i.result!=Impl::Result::Online||i.control_events.size()>=4){rio_app_approval_result(i.local_epoch,id,false);return;}
       Impl::Event e{a,id,i.applied_epoch,i.local_epoch,0,0,i.nonce+"-decision-"+std::to_string(++i.requests)};
-      e.proposal_digest=i.proposal_digest;i.events.push_back(std::move(e));i.cv.notify_all();return;
+      e.proposal_digest=i.proposal_digest;i.control_events.push_back(std::move(e));i.cv.notify_all();return;
     }
     const bool service_action=(a==RIO_ACT_APP_ACTION&&id==((uint32_t(RIO_APP_WEATHER)<<16)|1))||a==RIO_ACT_PHONE_ANSWER||a==RIO_ACT_PHONE_HANGUP||a==RIO_ACT_NOTIFICATION_READ||a==RIO_ACT_TRACK_SELECT||a==RIO_ACT_PLAY_PAUSE||a==RIO_ACT_TRACK_NEXT||a==RIO_ACT_TRACK_PREV||a==RIO_ACT_VOLUME_UP||a==RIO_ACT_VOLUME_DOWN;
     if(!service_action&&(a!=RIO_ACT_CONTINUE&&a!=RIO_ACT_STOP&&a!=RIO_ACT_OPEN_ATTACHMENT||!id))return;
     std::lock_guard lk(i.mutex);
-    if(i.result!=Impl::Result::Online||i.events.size()>=12)return;
+    const bool task_control=!service_action&&a!=RIO_ACT_OPEN_ATTACHMENT;
+    auto& queue=task_control?i.control_events:i.events;
+    if(i.result!=Impl::Result::Online||queue.size()>=(task_control?4:12)){
+      if(task_control)rio_app_task_action_result(i.local_epoch,id,rio_app_pending_request_id(id),false);
+      return;
+    }
     if(service_action){
       auto* model=rio_app_model();
       std::string remote=a==RIO_ACT_NOTIFICATION_READ?i.remote_watch_id(i.notice_ids,id):a==RIO_ACT_TRACK_SELECT?i.remote_watch_id(i.track_ids,id):"";
@@ -582,7 +594,7 @@ void RioGatewayHost::enqueue(RioAction a,uint32_t id,void* ctx){
     if(a!=RIO_ACT_OPEN_ATTACHMENT&&!nonce)return;
     uint32_t task_id=a==RIO_ACT_OPEN_ATTACHMENT?rio_app_model()->selected_task:id;
     if(!task_id)return;
-    i.events.push_back({a,id,i.applied_epoch,i.local_epoch,nonce,task_id,i.nonce+"-"+std::to_string(++i.requests)});i.cv.notify_all();
+    queue.push_back({a,id,i.applied_epoch,i.local_epoch,nonce,task_id,i.nonce+"-"+std::to_string(++i.requests)});i.cv.notify_all();
 }
 void RioGatewayHost::pump(){
  if(rio_app_take_reconnect_request()){auto& i=*impl_;{std::lock_guard lk(i.mutex);i.refresh_requested=true;}i.cv.notify_all();}
@@ -605,7 +617,7 @@ void RioGatewayHost::pump(){
           else{rio_app_set_service_session(nullptr,nullptr,false,i.local_epoch);i.retained_epoch=0;}
         }
         if(!transport){i.retained_epoch=0;rio_app_clear_offline_cues();}
-        {std::lock_guard lk(i.mutex);i.events.clear();i.doc_work.reset();}
+        {std::lock_guard lk(i.mutex);i.events.clear();i.control_events.clear();i.doc_work.reset();}
         i.notice_ids.clear();i.track_ids.clear();i.online=false;i.applied_epoch=i.applied_seq=0;return;
     }
     if(chat&&i.online&&s->epoch==i.applied_epoch&&chat->local_epoch==i.local_epoch){
@@ -622,7 +634,7 @@ void RioGatewayHost::pump(){
     }
     if(!i.online||s->epoch!=i.applied_epoch){
         i.stop_chat();
-        {std::lock_guard lk(i.mutex);i.events.clear();i.doc_work.reset();}
+        {std::lock_guard lk(i.mutex);i.events.clear();i.control_events.clear();i.doc_work.reset();}
         if(i.online)rio_app_set_service_session(nullptr,nullptr,false,i.local_epoch);
         if(i.local_epoch==UINT32_MAX)throw std::runtime_error("gateway session epoch exhausted");
         const bool retain=!i.online&&i.retained_epoch&&i.retained_epoch==s->epoch;
