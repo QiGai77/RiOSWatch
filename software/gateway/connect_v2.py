@@ -10,7 +10,7 @@ from pathlib import Path
 if __package__ in (None,""):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from gateway.rio_gateway import (checked_id, Gateway, Handler, RiOSServer, RiOSTLSServer, APIError, MAX_FILE, MAX_BODY, validate_png,
-    provider_from_environment, REQUEST)
+    provider_from_environment, REQUEST, STATES)
 from gateway.agent_planner import Planner, Proposal, MAX_PROPOSALS, unique_dict
 from companion.connect.gateway_client import ConnectClient, ConnectRef, CompanionClientError
 
@@ -283,17 +283,21 @@ class ConnectGateway(Gateway):
             else:
                 raw=json.dumps(result,ensure_ascii=False,indent=2).encode("utf-8");name="connect-result.json";mime="application/json"
             if len(raw)>MAX_FILE:raise APIError(413,"attachment_limit")
-            with (taskdir/name).open("xb") as f:f.write(raw)
-            attachment={"id":task_id,"task_id":task_id,"is_image":is_image,"name":name,
-                "size":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"mime":mime,**extra}
-            success=p["status"]=="succeeded"
-            terminal_state="completed" if success else "cancelled" if p["status"]=="cancelled" else "failed"
-            subtitle=terminal_subtitle(p) if kind=="terminal.run" else "Verified Connect result"
-            if not self._publish_companion_task(task_id,terminal_state,subtitle,100 if success else -1,attachment):
-                (taskdir/name).unlink(missing_ok=True)
+            with self.cv:
+                if self.tasks[task_id]["state"] not in STATES:return
+                with (taskdir/name).open("xb") as f:f.write(raw)
+                attachment={"id":task_id,"task_id":task_id,"is_image":is_image,"name":name,
+                    "size":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"mime":mime,**extra}
+                success=p["status"]=="succeeded"
+                terminal_state="completed" if success else "cancelled" if p["status"]=="cancelled" else "failed"
+                subtitle=terminal_subtitle(p) if kind=="terminal.run" else "Verified Connect result"
+                if not self._publish_companion_task(task_id,terminal_state,subtitle,100 if success else -1,attachment):
+                    (taskdir/name).unlink(missing_ok=True)
         try:
             while time.monotonic()<deadline:
-                with self.cv:wants_stop=self.companion_jobs[task_id]["stop"]
+                with self.cv:
+                    if self.tasks[task_id]["state"] not in STATES or (self.closing and not execution_sent):return
+                    wants_stop=self.companion_jobs[task_id]["stop"]
                 if wants_stop and not stop_sent:
                     stop_sent=True;p=client.stop(ref)
                 else:p=client.status(ref,summary=True)
@@ -302,11 +306,14 @@ class ConnectGateway(Gateway):
                     # Linearize the local execution claim against a watch stop.
                     # Keep the companion network call outside the state lock.
                     with self.cv:
+                        if self.closing:return
                         if self.companion_jobs[task_id]["stop"]:continue
                         execution_sent=True
                         if not publish("running","Local owner approved; executing"):return
                     p=client.execute(ref);state=p["status"]
                 if state=="succeeded" or p["kind"]=="terminal.run" and (state=="failed" or state=="cancelled" and execution_sent):
+                    with self.cv:
+                        if self.tasks[task_id]["state"] not in STATES:return
                     # A compact polling response never becomes a result artifact. Fetch the
                     # complete, independently authorized terminal snapshot once at completion.
                     if p["kind"]=="terminal.run" and "stdout" not in p:
@@ -361,6 +368,7 @@ class ConnectServer(RiOSServer):
     def server_close(self):
         g=getattr(self,"gateway",None)
         if g:
+            g.begin_shutdown()
             try:g.disconnect_connect()
             except CompanionClientError:pass
         super().server_close()
@@ -369,6 +377,7 @@ class ConnectTLSServer(RiOSTLSServer):
     def server_close(self):
         g=getattr(self,"gateway",None)
         if g:
+            g.begin_shutdown()
             try:g.disconnect_connect()
             except CompanionClientError:pass
         super().server_close()
@@ -423,6 +432,7 @@ def install(server,client,planner_provider=None):
     server.RequestHandlerClass=InstalledHandler
     old_close=server.server_close
     def close():
+        g.begin_shutdown()
         try:g.disconnect_connect()
         except CompanionClientError:pass
         old_close()

@@ -7,9 +7,9 @@ import re
 
 from .registry import ACTIONS, ConnectorRegistry, ConnectorError, SCOPES, MAX_OUTPUT_BYTES
 if __package__ and "." in __package__:
-    from ..rio_gateway import APIError, checked_id
+    from ..rio_gateway import APIError, checked_id, STATES
 else:
-    from rio_gateway import APIError, checked_id
+    from rio_gateway import APIError, checked_id, STATES
 
 _LABELS = {
     "github.repos": "Read GitHub repos",
@@ -106,13 +106,13 @@ def _worker(gateway, registry, tid, action, params, taskdir):
             return
         with gateway.cv:
             task = gateway.tasks[tid]
-            if task["state"] == "cancelled":
+            if task["state"] not in STATES or gateway.closing:
                 return
             task.update(state="running",progress=10,subtitle="Approved MCP request" if mcp else "Approved read-only request")
             gateway.bump()
         if mcp:
             def cancelled():
-                with gateway.cv:return gateway.tasks.get(tid,{}).get("state") in (None,"cancelled")
+                with gateway.cv:return gateway.tasks.get(tid,{}).get("state") not in STATES
             result=registry.invoke(params,cancelled)
             if not cancelled():gateway.mcp_verified_stamp=registry.config_stamp
         else:result=registry.dispatch(action, params)
@@ -123,7 +123,7 @@ def _worker(gateway, registry, tid, action, params, taskdir):
             return
         with gateway.cv:
             task = gateway.tasks[tid]
-            if task["state"] == "cancelled":
+            if task["state"] not in STATES:
                 return
             # The path is fixed, never model-provided. Atomic publication only
             # while holding the state lock; no partial artifact on failure.
@@ -141,7 +141,7 @@ def _worker(gateway, registry, tid, action, params, taskdir):
         # in UI error text / logs.
         with gateway.cv:
             task = gateway.tasks[tid]
-            if task["state"] != "cancelled":
+            if task["state"] in STATES:
                 message = {"connector_reauth_required":"Connector reauthorization required",
                            "connector_scope_denied_or_rate_limit":"Connector scope denied or rate limit",
                            "connector_rate_limit":"Connector rate limit",

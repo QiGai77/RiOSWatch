@@ -299,6 +299,36 @@ class ConnectTests(unittest.TestCase):
             execute.assert_not_called()
             self.assertFalse(self.req("/v1/snapshot")[1]["attachments"])
 
+    def test_shutdown_drains_claimed_connect_result_before_peer_revoke(self):
+        entered,release=threading.Event(),threading.Event()
+        original=self.client.execute
+        def blocked(ref):
+            # Real paired bridge receives the already claimed execute request.
+            result=original(ref);entered.set();release.wait(5);return result
+        closer=None
+        with patch.object(self.client,"execute",side_effect=blocked) as execute:
+            approved,_=self.approve(self.plan("terminal.run",{"argv":[self.python_command,"-c","print('verified shutdown fixture')"],"cwd":".","timeout":5}))
+            tid=approved["task_id"];self.local(approved)
+            try:
+                self.assertTrue(entered.wait(3))
+                self.g.shutdown()
+                closer=threading.Thread(target=self.g.server_close);closer.start()
+                until=time.monotonic()+.5
+                while closer.is_alive() and not getattr(self.g.gateway,"closing",False) and time.monotonic()<until:time.sleep(.005)
+                release.set();closer.join(5)
+                self.assertFalse(closer.is_alive())
+            finally:
+                release.set()
+                if closer:closer.join(5)
+            end=time.monotonic()+3
+            while tid in self.g.gateway.live_workers and time.monotonic()<end:time.sleep(.01)
+            self.assertNotIn(tid,self.g.gateway.live_workers)
+            self.assertEqual(self.g.gateway.task_record(tid)["state"],"completed")
+            a,raw=self.g.gateway.attachment(tid,tid)
+            self.assertEqual(hashlib.sha256(raw).hexdigest(),a["sha256"])
+            self.assertIn("verified shutdown fixture",json.loads(raw)["stdout"])
+            self.assertEqual(execute.call_count,1)
+
     def test_disconnect_fences_active_and_late_registered_jobs(self):
         entered,release=threading.Event(),threading.Event()
         revoking,revoked=threading.Event(),threading.Event()

@@ -400,6 +400,8 @@ class Engine:
             self.g.tasks[tid]={"id":tid,"kind":"code" if Path(plan["steps"][-1]["name"]).suffix.lower() in {".py",".js",".c",".cpp",".h",".ts"} else "document","state":"queued","progress":0,"title":plan["title"],"subtitle":"Approved workflow queued","shots":0,"files":0}
             job={"proposal_id":proposal_id,"plan":plan,"results":results,"error":None,"failed_step":None,"retry_count":old["retry_count"]+1 if old is not None else 0}
             self.jobs[tid]=job
+            if all(step["op"] in ("text","read","emit") for step in plan["steps"]):
+                self.g.local_workflows.add(tid)
             self.g.bump()
             self.g._start_worker(tid,self._worker,tid,taskdir)
             # A failed thread registration is synchronous while cv is held:
@@ -445,6 +447,8 @@ class Engine:
         try:
             for idx in range(idx,len(steps)):
                 if not self.g._ready(tid):return
+                with self.g.cv:
+                    if self.g.closing:return
                 step=steps[idx]
                 if step["op"]=="emit":
                     value=job["results"][step["input"]]
@@ -454,7 +458,7 @@ class Engine:
                     with self.g.cv:
                         t=self.g.tasks[tid]
                         while t["state"]=="paused":self.g.cv.wait()
-                        if t["state"]=="cancelled":return
+                        if t["state"] not in STATES:return
                         output=taskdir/filename;created=False
                         try:
                             with output.open("xb") as f:
@@ -477,14 +481,14 @@ class Engine:
                 with self.g.cv:
                     t=self.g.tasks[tid]
                     while t["state"]=="paused":self.g.cv.wait()
-                    if t["state"]=="cancelled":return
+                    if t["state"] not in STATES:return
                     job["results"].append(value)
                     t.update(progress=min(99,100*(idx+1)//len(steps)),subtitle=f"{idx+1}/{len(steps)} steps completed")
                     self.g.bump()
         except APIError as e:
             with self.g.cv:
                 t=self.g.tasks[tid]
-                if t["state"]!="cancelled":
+                if t["state"] in STATES:
                     job["error"]=e.code;job["failed_step"]=idx
                     t.update(state="failed",subtitle=f"Step {idx+1} failed: {e.code}"[:95])
                     self.g.bump()
@@ -494,7 +498,7 @@ class Engine:
             # Do not expose potentially sensitive exception strings.
             with self.g.cv:
                 t=self.g.tasks[tid]
-                if t["state"]!="cancelled":
+                if t["state"] in STATES:
                     job["error"]="workflow_failure";job["failed_step"]=idx;t.update(state="failed",subtitle="Workflow failed");self.g.bump()
         finally:
             with self.g.cv:self.active_threads.discard(threading.current_thread())
@@ -503,7 +507,9 @@ class Engine:
             j=self._job(tid)
             return {"ok":True,"job_id":tid,"task":self.g.task_record(tid),"steps":j["plan"]["steps"],"completed_step_count":len(j["results"]),"results":list(j["results"]),"error":j["error"],"failed_step":j["failed_step"],"attachment":self.g.attachment_record(tid)}
     def close(self):
+        self.g.begin_shutdown()
         with self.g.cv:
-            for tid in self.jobs:
-                if self.g.tasks[tid]["state"] in STATES:self.g.tasks[tid]["state"]="cancelled"
-            self.g.cv.notify_all()
+            for tid,job in self.jobs.items():
+                if self.g.tasks[tid].get("outcome_unconfirmed"):
+                    # Do not retry an external step with an unknown outcome.
+                    job["error"]="gateway_closed_unconfirmed";job["failed_step"]=None

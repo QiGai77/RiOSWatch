@@ -144,12 +144,12 @@ class Reminders:
             return {**config,"quiet_now":quiet_now(q,self.clock())}
     def record_task(self,run_id,task):
         """Persist a verified terminal state once. Never invoke a model or connector."""
-        if task["state"] not in ("completed","failed"):return True
+        if task["state"] not in ("completed","failed","unconfirmed"):return True
         nid=PREFIX+"task."+hashlib.sha256((run_id+":"+str(task["id"])).encode()).hexdigest()[:32]
         clean=" ".join("".join(c if c.isprintable() else " " for c in task["title"]).split())
-        title=("Completed: " if task["state"]=="completed" else "Failed: ")+clean
+        title={"completed":"Completed: ","failed":"Failed: ","unconfirmed":"Unconfirmed: "}[task["state"]]+clean
         title=title.encode("utf-8","replace")[:79].decode("utf-8","ignore")
-        body="Task completed" if task["state"]=="completed" else "Task failed"
+        body={"completed":"Task completed","failed":"Task failed","unconfirmed":"Outcome unconfirmed; check locally"}[task["state"]]
         with self.conn(timeout=.05) as c:
             c.execute("BEGIN IMMEDIATE")
             if not c.execute("SELECT enabled FROM task_settings WHERE singleton=1").fetchone()[0]:return True
@@ -248,7 +248,9 @@ class Reminders:
         automation=r["id"].startswith(PREFIX+"task.auto.")
         body=r["body"]
         if not automation:
-            if not self.run_id or r["run_id"]!=self.run_id:
+            if body=="Outcome unconfirmed; check locally":
+                if r["run_id"]!=self.run_id:body="Previous session; outcome unconfirmed; check locally"
+            elif not self.run_id or r["run_id"]!=self.run_id:
                 body="Previous session; task details unavailable" if r["run_id"] else "Session unknown; task details unavailable"
             else:body="Completed in current session" if body=="Task completed" else "Failed in current session"
         return {"id":r["id"],"app":"RiOS Automation" if automation else "RiOS Agent","title":r["title"],"body":body,"received_at":r["delivered"],"read":r["read_at"] is not None,"source":"personal_automation" if automation else "personal_task"}

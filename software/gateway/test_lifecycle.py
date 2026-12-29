@@ -22,6 +22,218 @@ class Fixture:
         self.calls+=1
         return "ok"
 
+class ShutdownTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.token="shutdown-fixture-owner-token-xxxx"
+        self.server=serve(self.tmp.name,self.token,port=0,step_delay=.04)
+        self.g=self.server.gateway
+        self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
+        self.closed=False
+    def close_server(self):
+        if not self.closed:
+            self.server.shutdown();self.server.server_close();self.thread.join(2);self.closed=True
+    def tearDown(self):
+        self.close_server()
+        # On a failing baseline, wake any leaked local worker before removal
+        # of its synthetic workspace; never touch a real device.
+        with self.g.cv:
+            for t in self.g.tasks.values():
+                if t["state"] in ("queued","running","paused") and t["kind"]=="files":
+                    t["state"]="cancelled"
+            self.g.cv.notify_all()
+        self.g.cv.acquire()
+        try:self.g.cv.wait_for(lambda:not self.g.live_workers,timeout=2)
+        finally:self.g.cv.release()
+        self.tmp.cleanup()
+    def post(self,path,body):
+        c=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=3)
+        try:
+            c.request("POST",path,json.dumps(body),{"Authorization":"Bearer "+self.token,"Content-Type":"application/json","X-RIO-Session":str(self.g.epoch)})
+            r=c.getresponse();data=json.loads(r.read())
+            self.assertIn(r.status,(200,201),data);return data
+        finally:c.close()
+    def submit(self,rid,steps=20):
+        return self.post("/v1/tasks",{"request_id":rid,"kind":"generate","name":"audit.txt","steps":steps})["task_id"]
+    def wait_exit(self,tid,timeout=3):
+        until=time.monotonic()+timeout
+        while tid in self.g.live_workers and time.monotonic()<until:time.sleep(.01)
+        return tid not in self.g.live_workers
+    def test_paused_local_worker_stops_on_server_close(self):
+        tid=self.submit("paused-close")
+        self.post("/v1/actions",{"request_id":"pause","session_epoch":self.g.epoch,"task_id":tid,"action":"pause"})
+        self.assertEqual(self.g.task_record(tid)["state"],"paused")
+        self.assertIn(tid,self.g.live_workers)
+        self.close_server()
+        exited=self.wait_exit(tid,timeout=.5)
+        self.assertEqual((exited,self.g.task_record(tid)["state"]),(True,"cancelled"))
+        self.assertIsNone(self.g.attachment_record(tid))
+        self.assertFalse(list((self.g.run/str(tid)).iterdir()))
+    def test_running_local_worker_does_not_publish_after_close(self):
+        from unittest.mock import patch
+        reached=threading.Event();release=threading.Event();original=self.g._advance
+        def blocked(*args):
+            reached.set();release.wait(5);return original(*args)
+        with patch.object(self.g,"_advance",side_effect=blocked):
+            tid=self.submit("running-close",steps=1)
+            try:
+                self.assertTrue(reached.wait(2))
+                self.close_server()
+            finally:release.set()
+            self.assertTrue(self.wait_exit(tid))
+        self.assertEqual(self.g.task_record(tid)["state"],"cancelled")
+        self.assertIsNone(self.g.attachment_record(tid))
+        self.assertFalse(list((self.g.run/str(tid)).iterdir()))
+    def test_close_retains_completed_artifact_and_rejects_new_admission(self):
+        tid=self.submit("done-before-close",steps=1)
+        self.assertTrue(self.wait_exit(tid))
+        old=self.g.attachment(tid,tid)
+        self.close_server()
+        self.assertEqual(self.g.task_record(tid)["state"],"completed")
+        self.assertEqual(self.g.attachment(tid,tid),old)
+        replay=self.g.submit({"request_id":"done-before-close","kind":"generate","name":"audit.txt","steps":1})
+        self.assertEqual(replay["task_id"],tid)
+        with self.assertRaises(APIError) as err:self.g.submit({"request_id":"new-after-close","kind":"generate","name":"forbidden.txt","steps":1})
+        self.assertEqual((err.exception.status,err.exception.code),(503,"gateway_closing"))
+        self.assertEqual(len(self.g.tasks),1)
+
+    def test_v2_paused_local_shutdown_commits_terminal_hook(self):
+        from unittest.mock import patch
+        from gateway.agent_v2.api import install
+        from gateway.agent_v2.client import Client
+        install(self.server);engine=self.server.agent_v2
+        manager=self.g.personal.automations
+        manager.put({"id":"shutdown","title":"Local stop receipt","kind":"hook","event":"cancelled","match":"Local shutdown fixture","confirm":True})
+        c=Client("http://127.0.0.1:"+str(self.server.server_port),self.token)
+        p=c.direct({"title":"Local shutdown fixture","steps":[{"op":"text","text":"fixture"},{"op":"emit","input":0,"name":"audit.txt"}]})["proposal"]
+        entered=threading.Event();release=threading.Event();original=engine._execute
+        def blocked(*args):
+            entered.set();release.wait(5);return original(*args)
+        with patch.object(engine,"_execute",side_effect=blocked):
+            tid=c.decide(p["proposal_id"],p["digest"],"approve")["job_id"]
+            try:
+                self.assertTrue(entered.wait(2))
+                c.pause(tid,"pause")
+                seq=self.g.seq
+                self.close_server()
+            finally:release.set()
+            self.assertTrue(self.wait_exit(tid))
+        row=self.g.task_record(tid)
+        self.assertEqual(row["state"],"cancelled")
+        self.assertNotEqual(row["subtitle"],"Paused")
+        self.assertGreater(self.g.seq,seq)
+        self.assertEqual(engine.status(tid)["completed_step_count"],0)
+        self.assertIsNone(self.g.attachment_record(tid))
+        receipts=[r for r in manager.list()["recent"] if r["rule_id"]=="shutdown"]
+        self.assertEqual(len(receipts),1)
+
+    def test_companion_approval_polled_before_close_cannot_dispatch_after_close(self):
+        from unittest.mock import patch
+        from companion.client import CompanionClient
+        from companion.service import Companion,Server,token
+        entered=threading.Event();release=threading.Event();calls=[]
+        class Adapter:
+            def validate(self,kind,params):return params
+            def target(self,kind):return "Synthetic authorized file adapter"
+            def execute(self,*args):calls.append(1);return {"text":"fixture"}
+        peer=Companion(Adapter(),token());server=Server(("127.0.0.1",0),peer)
+        worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
+        try:
+            client=CompanionClient.pair(server.server_port,peer.code()["pairing_code"],"Synthetic watch")
+            ref,p=client.propose("pc.read_text",{"name":"fixture.txt"})
+            peer.approve(ref.id,ref.digest,True)
+            original=client.status
+            def blocked(ref):
+                result=original(ref)
+                if result["status"]=="approved":entered.set();release.wait(5)
+                return result
+            with patch.object(client,"status",side_effect=blocked):
+                tid=self.g.register_companion(ref,"pc.read_text",client)
+                try:
+                    self.assertTrue(entered.wait(2));self.close_server()
+                finally:release.set()
+                self.assertTrue(self.wait_exit(tid))
+            self.assertEqual((peer.status(ref.id)["status"],calls),("approved",[]))
+            self.assertEqual(self.g.task_record(tid)["state"],"failed")
+            self.assertIn("unconfirmed",self.g.task_record(tid)["subtitle"])
+            self.assertIsNone(self.g.attachment_record(tid))
+        finally:release.set();server.shutdown();server.server_close();worker.join(2)
+
+    def test_companion_claimed_result_within_grace_preserved(self):
+        from companion.client import CompanionClient
+        from companion.service import Companion,Server,token
+        entered=threading.Event();release=threading.Event()
+        class Adapter:
+            def validate(self,kind,params):return params
+            def target(self,kind):return "Synthetic authorized adapter"
+            def execute(self,*args):entered.set();release.wait(5);return {"text":"verified fixture"}
+        peer=Companion(Adapter(),token());server=Server(("127.0.0.1",0),peer)
+        worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
+        closer=None
+        try:
+            client=CompanionClient.pair(server.server_port,peer.code()["pairing_code"],"Synthetic watch")
+            ref,p=client.propose("pc.read_text",{"name":"fixture.txt"})
+            peer.approve(ref.id,ref.digest,True)
+            tid=self.g.register_companion(ref,"pc.read_text",client)
+            self.assertTrue(entered.wait(2))
+            self.server.shutdown()
+            closer=threading.Thread(target=self.close_server);closer.start()
+            until=time.monotonic()+.5
+            while closer.is_alive() and not getattr(self.g,"closing",False) and time.monotonic()<until:time.sleep(.005)
+            release.set();closer.join(3)
+            self.assertFalse(closer.is_alive())
+            self.assertTrue(self.wait_exit(tid))
+            self.assertEqual(self.g.task_record(tid)["state"],"completed")
+            a,raw=self.g.attachment(tid,tid)
+            self.assertEqual(json.loads(raw),{"text":"verified fixture"})
+            self.assertEqual(peer.status(ref.id)["status"],"succeeded")
+        finally:
+            release.set()
+            if closer:closer.join(3)
+            server.shutdown();server.server_close();worker.join(2)
+
+    def test_companion_claimed_before_close_retains_peer_result_without_false_cancel(self):
+        from companion.client import CompanionClient
+        from companion.service import Companion,Server,token
+        entered=threading.Event();release=threading.Event();calls=[]
+        class Adapter:
+            def validate(self,kind,params):return params
+            def target(self,kind):return "Synthetic authorized file adapter"
+            def execute(self,kind,params,pid,cancel):
+                calls.append(1);entered.set();release.wait(5)
+                return {"text":"fixture"}
+        peer=Companion(Adapter(),token());server=Server(("127.0.0.1",0),peer)
+        worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
+        manager=self.g.personal.automations
+        for state in ("failed","cancelled"):
+            manager.put({"id":"hook-"+state,"title":"Not an unknown result","kind":"hook","event":state,"match":"pc.read_text","confirm":True})
+        try:
+            client=CompanionClient.pair(server.server_port,peer.code()["pairing_code"],"Synthetic watch")
+            ref,p=client.propose("pc.read_text",{"name":"fixture.txt"})
+            peer.approve(ref.id,ref.digest,True)
+            tid=self.g.register_companion(ref,"pc.read_text",client)
+            try:
+                self.assertTrue(entered.wait(2));self.close_server()
+                self.assertEqual(peer.status(ref.id)["status"],"running")
+            finally:release.set()
+            self.assertTrue(self.wait_exit(tid))
+            self.assertEqual((peer.status(ref.id)["status"],calls),("succeeded",[1]))
+            local=self.g.task_record(tid)
+            self.assertEqual(local["state"],"failed")
+            self.assertIn("unconfirmed",local["subtitle"])
+            self.assertIsNone(self.g.attachment_record(tid))
+            self.assertFalse(list((self.g.run/str(tid)).iterdir()))
+            self.assertEqual(self.g.planner._pi_outcome(tid),{"state":"unconfirmed","artifact_verified":False})
+            self.assertFalse(manager.list()["recent"])
+            notices=self.g.personal.reminders.notices()
+            receipt=next(n for n in notices if n["title"].startswith("Unconfirmed:"))
+            self.assertIn("unconfirmed",receipt["body"].lower())
+            from gateway.personal_context import Reminders
+            reopened=Reminders(manager.db.parent,run_id="new-run")
+            previous=next(n for n in reopened.notices() if n["id"]==receipt["id"])
+            self.assertIn("unconfirmed",previous["body"].lower())
+        finally:release.set();server.shutdown();server.server_close();worker.join(2)
+
 class LongUseTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()

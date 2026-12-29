@@ -816,7 +816,7 @@ class Planner:
                 return row is None or row["state"] not in ("queued","running","paused")
             self.gateway.cv.wait_for(ready,timeout=.18)
         t=self.gateway.task_record(tid)
-        if t is None:return {"state":"unconfirmed","artifact_verified":False}
+        if t is None or t.get("outcome_unconfirmed"):return {"state":"unconfirmed","artifact_verified":False}
         state=t["state"]
         if state in ("queued","running","paused"):return None
         if state=="completed":

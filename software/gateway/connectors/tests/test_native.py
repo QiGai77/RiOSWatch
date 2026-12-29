@@ -153,6 +153,28 @@ class NativeTests(unittest.TestCase):
             self.assertFalse((self.srv.gateway.run/str(tid)/"connector-result.json").exists())
         finally:finish.set()
 
+    def test_shutdown_during_read_preserves_unknown_not_late_attachment(self):
+        started,finish=threading.Event(),threading.Event()
+        real_get=self.fake.get
+        def blocked(*args):
+            started.set();finish.wait(5);return real_get(*args)
+        self.fake.get=blocked
+        try:
+            code,p=self.plan();self.assertEqual(code,200,p)
+            code,r=self.decide(p["proposal"]);self.assertEqual(code,200,r)
+            tid=r["proposal"]["task_id"];self.assertTrue(started.wait(2))
+            self.srv.shutdown();self.srv.server_close();self.thread.join(2)
+        finally:finish.set()
+        end=time.monotonic()+3
+        while tid in self.srv.gateway.live_workers and time.monotonic()<end:time.sleep(.01)
+        self.assertNotIn(tid,self.srv.gateway.live_workers)
+        t=self.srv.gateway.task_record(tid)
+        self.assertEqual(t["state"],"failed")
+        self.assertIn("unconfirmed",t["subtitle"])
+        self.assertIsNone(self.srv.gateway.attachment_record(tid))
+        self.assertFalse(list((self.srv.gateway.run/str(tid)).iterdir()))
+        self.assertEqual(len(self.fake.calls),1)
+
     def test_watch_reauth_status_survives_late_error_and_blocks_new_read(self):
         entered,release=threading.Event(),threading.Event()
         calls=[]

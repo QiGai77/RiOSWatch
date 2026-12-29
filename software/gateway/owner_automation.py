@@ -163,7 +163,7 @@ class Automations:
         return True
     def record_terminal(self,run_id,task):
         state=task["state"]
-        if state not in ("completed","failed","cancelled"):return True
+        if state not in ("completed","failed","cancelled","unconfirmed"):return True
         now=int(self.clock())
         complete=True
         with self.conn(timeout=.05) as c:
@@ -238,7 +238,7 @@ class Automations:
             # task_record returns None for an absent resident/archive record.
             # Missing metadata cannot establish that work failed or succeeded.
             # Settle the existing occurrence as unconfirmed; never redispatch.
-            state="unconfirmed" if t is None else t["state"]
+            state="unconfirmed" if t is None or t.get("outcome_unconfirmed") else t["state"]
             if state in ("completed","failed","cancelled","unconfirmed"):
                 with self.conn() as c:c.execute("UPDATE occurrences SET state=?,notice_pending=1,updated=? WHERE id=? AND state='submitted'",(state,int(self.clock()),e["id"]))
     def _notices(self):

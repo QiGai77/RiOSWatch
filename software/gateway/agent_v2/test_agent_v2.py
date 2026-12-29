@@ -53,6 +53,30 @@ class TestRealHTTP(unittest.TestCase):
         return self.c.direct({"title":title,"steps":steps})["proposal"]
     def approve(self,proposal):
         return self.c.decide(proposal["proposal_id"],proposal["digest"],"approve")["job_id"]
+    def test_service_close_during_external_step_is_unconfirmed_not_cancelled(self):
+        self.model.gate=threading.Event()
+        p=self.propose([{"op":"compose","prompt":"Synthetic in-flight request","inputs":[]},{"op":"emit","input":0,"name":"audit.txt"}])
+        tid=self.approve(p);g=self.server.gateway
+        try:
+            self.assertTrue(self.model.entered.wait(2))
+            self.server.shutdown();self.server.server_close();self.thread.join(2)
+        finally:self.model.gate.set()
+        until=time.monotonic()+3
+        while tid in g.live_workers and time.monotonic()<until:time.sleep(.01)
+        self.assertNotIn(tid,g.live_workers)
+        j=self.engine.status(tid)
+        self.assertEqual(j["task"]["state"],"failed")
+        self.assertTrue(j["task"]["outcome_unconfirmed"])
+        self.assertEqual(j["error"],"gateway_closed_unconfirmed")
+        self.assertIsNone(j["failed_step"])
+        self.assertIsNone(j["attachment"])
+        self.assertEqual(j["completed_step_count"],0)
+        self.assertEqual(len(self.model.calls),1)
+        self.assertFalse(list((g.run/str(tid)).iterdir()))
+        # A closed/unknown remote operation must not be re-approved for replay.
+        with self.assertRaises(APIError) as err:self.engine.retry({"request_id":"unsafe-retry","session_epoch":g.epoch,"job_id":tid})
+        self.assertEqual(err.exception.code,"retry_not_available")
+
     def test_archive_write_failure_does_not_poison_proposal_capacity(self):
         from . import engine
         workflow=[{"op":"text","text":"fixture"},{"op":"emit","input":0,"name":"audit.txt"}]

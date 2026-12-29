@@ -276,6 +276,8 @@ class Gateway:
         self.requests = RequestLedger(self.run,"gateway-replay",MAX_REQUESTS,APIError)
         self.conversations = OrderedDict()
         self.live_workers=set()
+        self.local_workflows=set()
+        self.closing=False
         self.archive_protected=set()
         self.archive_hooks=[]
         self.chat_busy = set()
@@ -311,7 +313,8 @@ class Gateway:
         for tid,t in self.tasks.items():
             if tid not in self.task_alerted and t["state"] not in STATES:
                 try:
-                    if personal.reminders.record_task(self.run.name,t) and personal.automations.record_terminal(self.run.name,t):self.task_alerted.add(tid)
+                    event={**t,"state":"unconfirmed"} if t.get("outcome_unconfirmed") else t
+                    if personal.reminders.record_task(self.run.name,event) and personal.automations.record_terminal(self.run.name,event):self.task_alerted.add(tid)
                     else:break
                 except (OSError,sqlite3.Error):
                     # The next state change or watch poll retries, without replaying the task.
@@ -320,6 +323,38 @@ class Gateway:
         self._record_terminal_alerts()
         self.seq += 1
         self.cv.notify_all()
+
+    def begin_shutdown(self):
+        """Fence new work, wake local workers and drain verified results briefly.
+
+        A local file/static workflow can be stopped by this process. An
+        external operation already claimed may finish independently, so allow
+        its verified result during a bounded grace period and report anything
+        still unresolved as unconfirmed, never as a confirmed remote stop.
+        """
+        with self.cv:
+            if self.closing:return
+            self.closing=True
+            # Stop claiming new scheduled work before draining workers. Durable
+            # terminal receipts can still be inserted; the next run delivers
+            # any pending notice without replaying the completed task.
+            manager=getattr(getattr(self,"personal",None),"automations",None)
+            if manager is not None:manager.stop.set();manager.wake.set()
+            changed=False
+            for tid,t in self.tasks.items():
+                if t["state"] in STATES and (t["kind"]=="files" or tid in self.local_workflows):
+                    t.update(state="cancelled",subtitle="Gateway closed; local task stopped")
+                    changed=True
+            if changed:self.bump()
+            else:self.cv.notify_all()
+            self.cv.wait_for(lambda:not self.live_workers,timeout=1.)
+            changed=False
+            for t in self.tasks.values():
+                if t["state"] in STATES:
+                    t.update(state="failed",subtitle="Gateway closed; outcome unconfirmed",outcome_unconfirmed=True)
+                    changed=True
+            if changed:self.bump()
+            else:self.cv.notify_all()
 
     def snapshot(self):
         with self.cv:
@@ -348,6 +383,7 @@ class Gateway:
     def _make_task_room(self, require_active_slot=True):
         """Archive only exited terminal tasks, never active/cancel-cleanup workers.
         Immutable artifact metadata and files remain accessible by scoped IDs."""
+        if self.closing:raise APIError(503,"gateway_closing")
         if require_active_slot and sum(t["state"] in STATES or tid in self.live_workers for tid,t in self.tasks.items())>=MAX_ACTIVE:
             raise APIError(429,"task_limit")
         if len(self.tasks)>=MAX_TASKS:
@@ -370,7 +406,7 @@ class Gateway:
                 with temporary.open("w",encoding="utf-8") as out:json.dump(data,out,ensure_ascii=False)
                 temporary.replace(path)
             except OSError:raise APIError(503,"task_archive_failed") from None
-            self.tasks.pop(candidate);self.task_alerted.discard(candidate);self.attachments.pop(candidate,None);self.companion_jobs.pop(candidate,None)
+            self.tasks.pop(candidate);self.task_alerted.discard(candidate);self.attachments.pop(candidate,None);self.companion_jobs.pop(candidate,None);self.local_workflows.discard(candidate)
 
     def _archived(self,tid):
         checked_id(tid)
@@ -400,7 +436,8 @@ class Gateway:
         def run():
             try:worker(*args)
             finally:
-                with self.cv:self.live_workers.discard(tid)
+                with self.cv:
+                    self.live_workers.discard(tid);self.cv.notify_all()
         try:threading.Thread(target=run,daemon=True,name=f"rio-task-{tid}").start()
         except RuntimeError:
             self.live_workers.discard(tid)
@@ -514,7 +551,9 @@ class Gateway:
             return self._publish_companion_task(task_id,state,subtitle,progress)
         try:
             while time.monotonic()<deadline:
-                with self.cv: wants_stop=self.companion_jobs[task_id]["stop"]
+                with self.cv:
+                    if self.tasks[task_id]["state"] not in STATES or (self.closing and not execution_sent):return
+                    wants_stop=self.companion_jobs[task_id]["stop"]
                 if wants_stop and not stop_sent:
                     stop_sent=True;p=client.stop(ref)
                 else:p=client.status(ref)
@@ -523,21 +562,26 @@ class Gateway:
                     # Status was obtained outside the lock. Claim execution only
                     # if cancellation has not won while that poll was in flight.
                     with self.cv:
+                        if self.closing:return
                         if self.companion_jobs[task_id]["stop"]:continue
                         execution_sent=True
                         if not publish("running","Operator approved; executing"):return
                     p=client.execute(ref);state=p["status"]
                 if state=="succeeded":
+                    with self.cv:
+                        if self.tasks[task_id]["state"] not in STATES:return
                     if p["action"]["kind"]=="pc.capture_rios_frame":
                         raw,_meta=client.artifact(ref);validate_png(raw);name="companion-frame.png";is_image=True
                     else:
                         raw=json.dumps(p.get("result",{}),ensure_ascii=False,indent=2).encode("utf-8");name="companion-result.json";is_image=False
                         if len(raw)>MAX_FILE:raise APIError(413,"attachment_limit")
-                    with (taskdir/name).open("xb") as f:f.write(raw)
-                    attachment={"id":task_id,"task_id":task_id,"is_image":is_image,"name":name,
-                        "size":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"mime":"image/png" if is_image else "application/json"}
-                    if not self._publish_companion_task(task_id,"completed","Verified companion result",100,attachment):
-                        (taskdir/name).unlink(missing_ok=True)
+                    with self.cv:
+                        if self.tasks[task_id]["state"] not in STATES:return
+                        with (taskdir/name).open("xb") as f:f.write(raw)
+                        attachment={"id":task_id,"task_id":task_id,"is_image":is_image,"name":name,
+                            "size":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"mime":"image/png" if is_image else "application/json"}
+                        if not self._publish_companion_task(task_id,"completed","Verified companion result",100,attachment):
+                            (taskdir/name).unlink(missing_ok=True)
                     return
                 if state in ("cancelled","rejected","expired"):
                     publish("cancelled","Companion "+state);return
@@ -561,6 +605,7 @@ class Gateway:
         if not isinstance(action,str) or action not in ("pause","resume","cancel"):
             raise APIError(400,"bad_action")
         def update():
+            if self.closing:raise APIError(503,"gateway_closing")
             t = self.tasks.get(task_id)
             if not t:
                 raise APIError(404,"task_not_found")
@@ -589,7 +634,7 @@ class Gateway:
             t = self.tasks[task_id]
             while t["state"] == "paused":
                 self.cv.wait()
-            if t["state"] == "cancelled":
+            if t["state"] not in STATES:
                 return False
             if t["state"] == "queued":
                 t["state"] = "running"
@@ -661,7 +706,7 @@ class Gateway:
                 t=self.tasks[task_id]
                 while t["state"]=="paused":
                     self.cv.wait()
-                if t["state"]=="cancelled":
+                if t["state"] not in STATES:
                     return
                 part.rename(taskdir / filename)
                 aid=task_id # one attachment per task, stable and unique in the process
@@ -672,7 +717,7 @@ class Gateway:
         except (OSError,APIError):
             with self.cv:
                 t=self.tasks[task_id]
-                if t["state"]!="cancelled":
+                if t["state"] in STATES:
                     t.update(state="failed",subtitle="File operation failed")
                     self.bump()
         finally:
@@ -1120,6 +1165,7 @@ class Handler(BaseHTTPRequestHandler):
 class RiOSServer(ThreadingHTTPServer):
     def server_close(self):
         if getattr(self,"gateway",None):
+            self.gateway.begin_shutdown()
             personal=getattr(self.gateway,"personal",None)
             manager=getattr(personal,"automations",None)
             if manager is not None:manager.close()
