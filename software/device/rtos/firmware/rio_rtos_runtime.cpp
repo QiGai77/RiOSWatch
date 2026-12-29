@@ -198,7 +198,7 @@ void update_outputs(uint32_t now){
    xQueueOverwrite(settingsq,&s);save_dirty=true;ui_saved=s;ui_saved_valid=true;
   }
  }
- rio_app_set_daily_capabilities(panel_available.load(),alert_available.load(),prefs_allowed.load(),prefs_error.load());
+ rio_app_set_daily_capabilities(panel_available.load(),alert_available.load(),prefs_allowed.load()&&!prefs_error.load(),prefs_error.load());
 }
 void input_dispatch(RioInputEvent e){
  switch(e.kind){
@@ -312,6 +312,7 @@ void voice_main(void*){
 void sensor_main(void*){
  wait_start();if(!running.load()){sensor_exited=true;vTaskDelete(nullptr);return;}
  TickType_t wake=xTaskGetTickCount();uint32_t last=ms_tick(wake)-SENSOR_PERIOD_MS,last_gps=0;bool gps_active=false;
+ unsigned prefs_failures=0;
  while(running.load()||!ui_exited.load()||save_dirty.load()||fitness_dirty.load()){
   bool live=running.load();uint32_t now=ms_tick(xTaskGetTickCount());
   uint32_t command=live?gps_command.load(std::memory_order_acquire):0;
@@ -328,8 +329,16 @@ void sensor_main(void*){
    last=now;RioDailySettings settings{};
    if(save_dirty.exchange(false)&&xQueueReceive(settingsq,&settings,0)==pdPASS&&prefs_allowed.load()){
     uint8_t record[RIO_DAILY_RECORD_BYTES]{};
-    if(rio_daily::prefs_encode(settings,record,sizeof record)&&c.save_settings&&c.save_settings(c.board_ctx,record,sizeof record))prefs_writes.fetch_add(1);
-    else {prefs_error=true;prefs_allowed=false;}
+    if(rio_daily::prefs_encode(settings,record,sizeof record)&&c.save_settings&&c.save_settings(c.board_ctx,record,sizeof record)){
+     prefs_writes.fetch_add(1);prefs_failures=0;prefs_error=false;
+    }else{
+     prefs_error=true;
+     // Retry only a few times at the existing sensor cadence. The queue is
+     // latest-value-only: a newer user setting must win over the failed one.
+     // Sending (not overwriting) leaves any newer queued record intact.
+     if(++prefs_failures>=3)prefs_allowed=false;
+     else{(void)xQueueSend(settingsq,&settings,0);save_dirty=true;}
+    }
    }
    if(fitness_dirty.exchange(false)&&xQueueReceive(fitnessq,&fitness_worker,0)==pdPASS&&fitness_allowed.load()){
     if(rio_fitness::valid_record(fitness_worker.record,sizeof fitness_worker.record)&&c.save_fitness&&c.save_fitness(c.board_ctx,fitness_worker.record,sizeof fitness_worker.record))fitness_writes.fetch_add(1);
@@ -425,4 +434,4 @@ bool rio_rtos_board_emit(void*,RioBoardInput b){
 }
 void rio_rtos_request_stop(){if(running.load()){ptt_desired=false;stop_latched.store(true);}}
 void rio_rtos_shutdown(){shutting=true;ptt_desired=false;running.store(false);}
-RioRtosStats rio_rtos_stats(){return {ticks.load(),overruns.load(),drops.load(),voice_count.load(),sensors.load(),ui_free.load(),voice_free.load(),sensor_free.load(),initialized.load(),gateway_started.load(),voice_available.load(),shutting.load(),ui_exited.load()&&voice_exited.load()&&sensor_exited.load()&&!rio_esp_gateway_worker_active(),prefs_allowed.load(),prefs_error.load(),panel_available.load(),alert_available.load(),prefs_writes.load(),clock_samples.load(),fitness_writes.load(),gps_fixes.load(),fitness_allowed.load(),fitness_error.load()};}
+RioRtosStats rio_rtos_stats(){return {ticks.load(),overruns.load(),drops.load(),voice_count.load(),sensors.load(),ui_free.load(),voice_free.load(),sensor_free.load(),initialized.load(),gateway_started.load(),voice_available.load(),shutting.load(),ui_exited.load()&&voice_exited.load()&&sensor_exited.load()&&!rio_esp_gateway_worker_active(),prefs_allowed.load()&&!prefs_error.load(),prefs_error.load(),panel_available.load(),alert_available.load(),prefs_writes.load(),clock_samples.load(),fitness_writes.load(),gps_fixes.load(),fitness_allowed.load(),fitness_error.load()};}

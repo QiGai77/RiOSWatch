@@ -21,7 +21,8 @@ std::atomic<unsigned> storage_writes{0},clock_updates{0},alert_on{0},panel_updat
 std::atomic<bool> invalid_prefs{false},settings_read{false},tts_subtitle{false};
 std::atomic<unsigned> tts_calls{0},play_calls{0},play_ends{0},play_stopped{0};
 std::atomic<bool> cancel_play{false},playing_busy{false};
-std::atomic<unsigned> terminal_turns{0};bool stress_mode=false,speaker_alert_mode=false,power_idle_mode=false,gateway_retry_mode=false;
+std::atomic<unsigned> terminal_turns{0};bool stress_mode=false,speaker_alert_mode=false,power_idle_mode=false,gateway_retry_mode=false,prefs_retry_mode=false,prefs_permanent_mode=false;
+std::atomic<unsigned> prefs_attempts{0},saved_volume{0};
 std::atomic<unsigned> gateway_starts{0};std::atomic<bool> requested_reconnect{false},fixture_gateway_running{false};
 std::atomic<unsigned> panel_dim{0},panel_off{0},panel_off_zero{0},panel_active{0},touch_forwarded{0};
 std::atomic<bool> offline_cue_fixture{false},offline_cue_dnd_fixture{false};
@@ -41,7 +42,7 @@ void rio_app_set_local_sensors(const RioLocalSensors* s){assert_ui();assert(s->v
 bool rio_app_set_utc_time(int64_t utc,int16_t offset){assert_ui();assert(utc>=1704067200);model.civil_time_valid=true;model.utc_seconds=utc;model.utc_offset_minutes=offset;clock_updates++;return true;}
 bool rio_device_poll(uint32_t){assert_ui();poll_count++;if(power_idle_mode){model.offline_ringing=offline_cue_fixture.load();model.dnd=offline_cue_dnd_fixture.load();}if(power_idle_mode&&actual_touch){int32_t x=0,y=0;bool down=false;if(actual_touch(&x,&y,&down,actual_touch_ctx)&&down)touch_forwarded++;}return true;}
 void rio_app_dispatch(RioAction a,uint32_t value,void*){assert_ui();assert(a==RIO_ACT_OPEN_ONBOARDING&&value==0);}
-void rio_app_input_crown_click(){assert_ui();crown_count++;}
+void rio_app_input_crown_click(){assert_ui();crown_count++;if(prefs_retry_mode||prefs_permanent_mode){settings.volume=75;model.volume=75;}}
 void rio_app_input_crown_turn(int){assert_ui();crown_count++;}
 void rio_app_input_plus(){assert_ui();settings.volume=65;model.volume=65;model.alarm_ringing=true;
  fitness.clock(true,1770000000,480);fitness.health_action(1);RioLocalSensors sensor{};sensor.valid=RIO_SENSOR_STEPS;sensor.steps_today=123;fitness.observe(&sensor);
@@ -104,7 +105,9 @@ bool http(void*,const RioVoiceHttpRequest* req,RioVoiceHttpResponse* r,RioVoiceC
 bool sensor(void*,RioSensorSample* s){assert(std::this_thread::get_id()!=owner);*s={true,73,false,{}};return true;}
 bool clock_read(void*,RioUtcSample* s){assert(std::this_thread::get_id()!=owner);*s={1770000000,480};return true;}
 RioPrefsLoad load_settings(void*,uint8_t* out,size_t n){settings_read=true;RioDailySettings b{30,0,1,60,0,355,-1};assert(rio_daily::prefs_encode(b,out,n));if(invalid_prefs)out[4]^=0x01;return RioPrefsLoad::Read;}
-bool save_settings(void*,const uint8_t* in,size_t n){assert(std::this_thread::get_id()!=owner);assert(!invalid_prefs);RioDailySettings d{};assert(rio_daily::prefs_decode(in,n,d));assert(d.volume==65);storage_writes++;return true;}
+bool save_settings(void*,const uint8_t* in,size_t n){assert(std::this_thread::get_id()!=owner);assert(!invalid_prefs);RioDailySettings d{};assert(rio_daily::prefs_decode(in,n,d));
+ if(prefs_retry_mode||prefs_permanent_mode){assert(d.volume==65||d.volume==75);const unsigned attempt=++prefs_attempts;if(attempt<=2||prefs_permanent_mode)return false;saved_volume=d.volume;}
+ else assert(d.volume==65);storage_writes++;return true;}
 bool panel(void*,bool awake,uint8_t b){assert_ui();
  if(power_idle_mode){if(!awake){if(b==0)panel_off_zero++;panel_off++;}else if(b==25)panel_dim++;else{assert(b>=25&&b<=100);panel_active++;}}
  else assert(b>=25&&b<=100);
@@ -115,7 +118,7 @@ bool alert(void*,bool a,bool v){assert_ui();assert(!a||v);if(v)alert_on++;return
 template<class F>void until_impl(F f,const char* name,int ms=2000){for(int i=0;i<ms/5;i++){if(f())return;vTaskDelay(5);}fprintf(stderr,"Timeout %s polls=%u begun=%u ended=%u http=%u reply=%d minus=%u\n",name,poll_count.load(),voice_begin.load(),voice_end.load(),http_calls.load(),got_reply.load(),minus_count.load());assert(f());}
 #define until(x) until_impl(x,#x)
 int main(int argc,char** argv){
- stress_mode=argc>1&&!strcmp(argv[1],"ptt_stress");speaker_alert_mode=argc>1&&!strcmp(argv[1],"speaker_alert");power_idle_mode=argc>1&&!strcmp(argv[1],"power_idle");gateway_retry_mode=argc>1&&!strcmp(argv[1],"gateway_start_retry");invalid_prefs=argc>1&&!stress_mode&&!speaker_alert_mode&&!power_idle_mode&&!gateway_retry_mode;
+ stress_mode=argc>1&&!strcmp(argv[1],"ptt_stress");speaker_alert_mode=argc>1&&!strcmp(argv[1],"speaker_alert");power_idle_mode=argc>1&&!strcmp(argv[1],"power_idle");gateway_retry_mode=argc>1&&!strcmp(argv[1],"gateway_start_retry");prefs_retry_mode=argc>1&&!strcmp(argv[1],"prefs_retry");prefs_permanent_mode=argc>1&&!strcmp(argv[1],"prefs_permanent_failure");invalid_prefs=argc>1&&!stress_mode&&!speaker_alert_mode&&!power_idle_mode&&!gateway_retry_mode&&!prefs_retry_mode&&!prefs_permanent_mode;
  std::vector<uint8_t> audio(RIO_VOICE_PLAYBACK_MAX),work(RIO_VOICE_WORK_BYTES);
  RioRtosConfig cfg{};cfg.enable_gateway=true;cfg.enable_voice=true;cfg.read_sensor=sensor;cfg.read_clock=clock_read;cfg.load_settings=load_settings;cfg.save_settings=save_settings;cfg.panel_output=panel;cfg.alert_output=alert;cfg.gps_sources=RIO_GPS_LOCAL;cfg.gps_start=gps_start;cfg.gps_poll=gps_read;cfg.gps_stop=gps_stop;cfg.load_fitness=fitness_load;cfg.save_fitness=fitness_save;
  cfg.voice.http=http;cfg.voice.ready=ready;cfg.voice.sha256=hash;
@@ -124,6 +127,24 @@ int main(int argc,char** argv){
  if(power_idle_mode){cfg.enable_gateway=false;cfg.enable_voice=false;cfg.enable_power_policy=true;cfg.power={1000,1500,1500,25,8,false};cfg.device.touch=touch_fixture;}
  if(speaker_alert_mode){cfg.enable_gateway=false;cfg.enable_voice=false;cfg.alert_output=nullptr;cfg.shared_speaker_alert=true;}
  assert(rio_rtos_start(cfg));assert(!rio_rtos_start(cfg));
+ if(prefs_retry_mode||prefs_permanent_mode){
+  until([]{return rio_rtos_stats().initialized&&rio_rtos_stats().prefs_storage_available;});
+  assert(rio_rtos_post({RioInputKind::Plus,0}));
+  until([]{return prefs_attempts==1&&rio_rtos_stats().prefs_storage_error;});
+  // The original implementation disables storage forever on a single false
+  // return. A concurrent user setting change must supersede the failed value.
+  assert(rio_rtos_post({RioInputKind::CrownClick,0}));
+  until_impl([]{return prefs_attempts==3;},"bounded settings save retries",4500);
+  if(prefs_retry_mode){
+   until([]{return storage_writes==1&&!rio_rtos_stats().prefs_storage_error;});
+   assert(saved_volume==75&&rio_rtos_stats().prefs_storage_available);
+  }else{
+   until([]{return !rio_rtos_stats().prefs_storage_available&&rio_rtos_stats().prefs_storage_error;});
+   vTaskDelay(1300);assert(prefs_attempts==3&&storage_writes==0);
+  }
+  rio_rtos_shutdown();shim_join();assert(rio_rtos_stats().drained);
+  puts("PASS bounded settings persistence retry, newest value wins, permanent failure stops writes");return 0;
+ }
  if(gateway_retry_mode){
   until([]{return rio_rtos_stats().initialized&&gateway_starts.load()==1;});
   assert(!rio_rtos_stats().gateway_started);

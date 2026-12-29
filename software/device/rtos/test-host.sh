@@ -10,6 +10,8 @@ g++ -std=c++17 -O2 -pthread -Itests/shim -Ifirmware -I../../include ../../src/ri
 "$out/runtime" speaker_alert
 "$out/runtime" power_idle
 "$out/runtime" gateway_start_retry
+"$out/runtime" prefs_retry
+"$out/runtime" prefs_permanent_failure
 g++ -std=c++17 -O2 -Ifirmware tests/voice_http_host.cpp -o "$out/voice_http"
 "$out/voice_http"
 g++ -std=c++17 -O2 -Ifirmware firmware/rio_board_bsp.cpp tests/board_host.cpp -o "$out/board"
