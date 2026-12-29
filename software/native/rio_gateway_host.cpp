@@ -183,7 +183,7 @@ struct RioGatewayHost::Impl {
     enum class Result { Waiting, Online, Offline, TransportLost };
     struct Event { RioAction action;uint32_t id,remote_epoch,local_epoch,nonce,task_id;std::string request_id;std::string watch_id;int volume=0;bool playing=false,paused=false;std::string proposal_digest; RioDocRequest document{}; };
     struct Ack {uint32_t epoch,id,nonce;bool accepted;bool approval=false;};
-    struct Preview {uint32_t epoch,task_id,attachment_id;uint16_t w,h;std::string pixels;};
+    struct Preview {uint32_t epoch,task_id,attachment_id,nonce;uint16_t w,h;std::string pixels;};
     std::string base,token;std::mutex mutex;std::condition_variable cv;
     std::deque<Event> events,control_events;std::deque<Ack> acks;struct DocResponse {rio_doc_wire::Result result;std::string pixels;uint32_t remote;};std::optional<DocResponse> doc_response;std::optional<Preview> preview;std::optional<Snap> pending;Result result=Result::Waiting;
     uint64_t received=0,consumed=0;uint32_t applied_epoch=0,applied_seq=0,local_epoch=0,retained_epoch=0;
@@ -456,13 +456,11 @@ struct RioGatewayHost::Impl {
     void run_image_preview(const Event& e){
         if(!e.task_id||!e.id)return;
         auto r=request("/v1/tasks/"+std::to_string(e.task_id)+"/attachments/"+std::to_string(e.id)+"/preview",nullptr,e.remote_epoch);
-        try{
-            auto w=std::stoul(r.width),h=std::stoul(r.height);
-            if(r.status==200&&media_is(r,"application/octet-stream")&&w&&h&&w<=160&&h<=160&&r.body.size()==w*h*2&&r.sha==sha256_hex(r.body)){
-                std::lock_guard lk(mutex);preview=Preview{e.local_epoch,e.task_id,e.id,uint16_t(w),uint16_t(h),std::move(r.body)};
-            }
-        }catch(const std::exception&){}
-        cv.notify_all();
+        Preview result{e.local_epoch,e.task_id,e.id,e.nonce,0,0,{}};
+        if(r.status==200&&media_is(r,"application/octet-stream")&&r.width=="160"&&r.height=="160"&&r.body.size()==51200&&r.sha==sha256_hex(r.body)){
+            result.w=result.h=160;result.pixels=std::move(r.body);
+        }
+        {std::lock_guard lk(mutex);preview=std::move(result);}cv.notify_all();
     }
     void run_chat(){
         for(;;){
@@ -568,10 +566,10 @@ void RioGatewayHost::enqueue(RioAction a,uint32_t id,void* ctx){
       i.doc_work=std::move(e);i.cv.notify_all();return; // newest preview only; old nonces remain fenced
     }
     if(a==RIO_ACT_OPEN_ATTACHMENT){
-      auto* model=rio_app_model();const auto task=model->selected_task;
-      if(!task||!id)return;
-      std::lock_guard lk(i.mutex);if(!i.online||i.result!=Impl::Result::Online)return;
-      Impl::Event e{};e.action=a;e.id=id;e.task_id=task;e.remote_epoch=i.applied_epoch;e.local_epoch=i.local_epoch;
+      auto* model=rio_app_model();const auto task=model->selected_task;const auto nonce=rio_app_preview_request_id();
+      if(!task||!id||!nonce)return;
+      std::lock_guard lk(i.mutex);if(!i.online||i.result!=Impl::Result::Online){rio_app_preview_failed(i.local_epoch,task,id,nonce);return;}
+      Impl::Event e{};e.action=a;e.id=id;e.task_id=task;e.nonce=nonce;e.remote_epoch=i.applied_epoch;e.local_epoch=i.local_epoch;
       i.doc_work=std::move(e);i.cv.notify_all();return;
     }
     if(a==RIO_ACT_STOP&&!id){i.stop_chat();return;}
@@ -645,8 +643,9 @@ void RioGatewayHost::pump(){
     }
     for(auto& a:acks) if(a.epoch==i.local_epoch&&i.online){if(a.approval)rio_app_approval_result(a.epoch,a.id,a.accepted);else rio_app_task_action_result(a.epoch,a.id,a.nonce,a.accepted);}
     if(preview&&i.online&&s->epoch==i.applied_epoch&&preview->epoch==i.local_epoch){
-      rio_app_set_preview_rgb565(preview->epoch,preview->task_id,preview->attachment_id,preview->w,preview->h,
+      if(preview->w&&preview->h)rio_app_set_preview_rgb565(preview->epoch,preview->task_id,preview->attachment_id,preview->nonce,preview->w,preview->h,
         reinterpret_cast<const uint8_t*>(preview->pixels.data()),uint32_t(preview->pixels.size()));
+      else rio_app_preview_failed(preview->epoch,preview->task_id,preview->attachment_id,preview->nonce);
     }
     if(!i.online||s->epoch!=i.applied_epoch){
         i.stop_chat();

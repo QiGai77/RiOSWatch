@@ -59,9 +59,11 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
     # proof of acceptance. Only explicit re-review may send another decision.
     decision_attempts=[];handler=server.RequestHandlerClass
     hold_weather=threading.Event();weather_entered=threading.Event();weather_release=threading.Event();weather_calls=[];weather_before_stop=[];priority_task=[0];weather_lock=threading.Lock()
-    image_path=[None];image_entered=threading.Event();image_release=threading.Event()
+    image_path=[None];image_entered=threading.Event();image_release=threading.Event();bad_image_path=[None];bad_image_bytes=[b""]
     class DecisionFault(handler):
         def route(self,method):
+            if method=="GET" and self.path==bad_image_path[0]:
+                raw=bad_image_bytes[0];return self.send_payload(200,raw,"application/octet-stream",{"X-SHA256":hashlib.sha256(raw).hexdigest(),"X-Width":"160junk","X-Height":"160"})
             if method=="GET" and self.path==image_path[0]:
                 image_entered.set();image_release.wait(5)
             if method=="POST" and self.path=="/v1/watch/weather/refresh" and hold_weather.is_set():
@@ -154,9 +156,26 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
         shot=next(x for x in req("/v1/snapshot")["attachments"] if x["task_id"]==img)
         preview=req(f"/v1/tasks/{img}/attachments/{shot['id']}/preview",epoch=epoch)
         assert len(preview)==51200
-        lines=["assert-online 1",f"assert-task-state {img} DONE","dispatch TASKS",f"dispatch SELECT_TASK {img}",f"dispatch SHOTS {img}",f"dispatch OPEN_ATTACHMENT {shot['id']}","gateway-sync","gateway-sync","snapshot native-preview.png"]
+        lines=["assert-online 1",f"assert-task-state {img} DONE","dispatch TASKS",f"dispatch SELECT_TASK {img}",f"dispatch SHOTS {img}",f"dispatch OPEN_ATTACHMENT {shot['id']}","gateway-sync","gateway-sync","assert-preview 2","snapshot native-preview.png"]
         run(lines,"preview")
         assert (root/"native-preview.png").stat().st_size>1000
+        # A malformed legacy image header must not be accepted by stoul
+        # prefix parsing, nor leave the owner looking at Waiting forever.
+        bad_image_path[0]=f"/v1/tasks/{img}/attachments/{shot['id']}/preview";bad_image_bytes[0]=preview
+        process=subprocess.Popen([str(host),"--panel-pixels","--gateway",endpoint,"--interactive"],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        try:
+            marker=root/"native-preview-unavailable.png"
+            commands=["assert-online 1","dispatch TASKS",f"dispatch SELECT_TASK {img}",f"dispatch SHOTS {img}",f"dispatch OPEN_ATTACHMENT {shot['id']}","gateway-sync","gateway-sync","gateway-sync","assert-preview 3",f"snapshot {marker.name}"]
+            process.stdin.write("\n".join(commands)+"\n");process.stdin.flush();deadline=time.monotonic()+5
+            while not marker.exists() and process.poll() is None and time.monotonic()<deadline:time.sleep(.025)
+            assert marker.exists(),"explicit legacy preview error not shown"
+            bad_image_path[0]=None
+            stdout,stderr=process.communicate("tap 206 269\ngateway-sync\ngateway-sync\ngateway-sync\nassert-preview 2\nsnapshot native-preview-retry.png\nquit\n",timeout=12)
+            assert process.returncode==0,stdout+stderr
+            print("PASS malformed legacy image header rejected; actual 412 retry restores verified preview")
+        finally:
+            bad_image_path[0]=None
+            if process.poll() is None:process.kill();process.communicate()
         # Legacy image attachment previews share the document worker too.
         # This real gateway image conversion must not hold the task Stop lane.
         server.gateway.delay=.5;slow_image_task=req("/v1/tasks",{"name":"slow-preview-cancel.txt","kind":"generate","steps":20,"request_id":"slow-image-control"},epoch=epoch)["task_id"]

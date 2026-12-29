@@ -36,8 +36,8 @@ unsigned ui_replies=0,ui_actions=0,transport_detaches=0,transport_rebinds=0,offl
 std::string latest_reply,latest_status;
 std::atomic<uint32_t> remote_epoch{77},snapshots{0},watch_polls{0};
 std::atomic<unsigned> cancel_calls{0};
-std::atomic<unsigned> document_calls{0},document_results{0},document_returned{0},image_calls{0},image_results{0},image_returned{0};
-std::atomic<bool> release_document{false};
+std::atomic<unsigned> document_calls{0},document_results{0},document_returned{0},image_calls{0},image_results{0},image_returned{0},image_errors{0};
+std::atomic<bool> release_document{false},malformed_image{false};
 bool slow_document_mode=false,slow_image_mode=false,priority_mode=false,schedule_mode=false,plan_unknown_mode=false,phone_priority_mode=false;
 std::atomic<bool> watch_blocked{false},release_watch{false};
 std::atomic<unsigned> stop_http_calls{0},approval_http_calls{0},approval_receipts{0},weather_calls{0},weather_before_controls{0},phone_http_calls{0},weather_before_phone{0};
@@ -95,7 +95,7 @@ FixtureReply fixture_request(const std::string& url,const std::string& method,co
    std::unique_lock<std::mutex> lock(request_lock);request_cv.wait_for(lock,std::chrono::seconds(2),[]{return release_document.load();});++image_returned;
    std::string pixels(51200,char(0x34));uint8_t digest[32];SHA256((const uint8_t*)pixels.data(),pixels.size(),digest);char hex[65]{};
    for(unsigned i=0;i<32;++i)snprintf(hex+2*i,3,"%02x",digest[i]);
-   return {200,std::move(pixels),{{"Content-Type","application/octet-stream"},{"X-Width","160"},{"X-Height","160"},{"X-SHA256",hex}}};
+   return {200,std::move(pixels),{{"Content-Type","application/octet-stream"},{"X-Width",malformed_image?"160junk":"160"},{"X-Height","160"},{"X-SHA256",hex}}};
  }
  if(path=="/v1/documents/root"){
    assert(slow_document_mode&&method=="GET");++document_calls;
@@ -166,7 +166,9 @@ bool rio_app_approval_result(uint32_t e,uint32_t id,bool accepted){ui();if(prior
 bool rio_app_revoke_approval_scoped(uint32_t,uint32_t){ui();return true;}
 uint32_t rio_app_pending_request_id(uint32_t id){ui();return id==7?9:0;}
 bool rio_app_task_action_result(uint32_t e,uint32_t id,uint32_t nonce,bool accepted){ui();assert(e==ui_epoch&&id==7&&nonce==9&&accepted);++ui_actions;return true;}
-bool rio_app_set_preview_rgb565(uint32_t epoch,uint32_t task,uint32_t aid,uint16_t w,uint16_t h,const uint8_t* p,uint32_t size){ui();if(slow_image_mode){assert(epoch==ui_epoch&&task==7&&aid==7&&w==160&&h==160&&size==51200&&p[0]==0x34);++image_results;}return true;}
+uint32_t rio_app_preview_request_id(){ui();return image_calls.load()+1;}
+bool rio_app_preview_failed(uint32_t epoch,uint32_t task,uint32_t aid,uint32_t nonce){ui();if(slow_image_mode){assert(nonce&&epoch==ui_epoch&&task==7&&aid==7);++image_errors;}return true;}
+bool rio_app_set_preview_rgb565(uint32_t epoch,uint32_t task,uint32_t aid,uint32_t nonce,uint16_t w,uint16_t h,const uint8_t* p,uint32_t size){ui();if(slow_image_mode){assert(nonce&&epoch==ui_epoch&&task==7&&aid==7&&w==160&&h==160&&size==51200&&p[0]==0x34);++image_results;}return true;}
 uint32_t rio_app_conversation_id(){ui();return 0;}
 bool rio_app_end_conversation_scoped(uint32_t,uint32_t){ui();return true;}
 bool rio_app_chat_started_scoped(uint32_t e,uint32_t* turn){ui();assert(e==ui_epoch&&model.chat_busy&&!model.chat_turn);model.chat_turn=++ui_turn;*turn=model.chat_turn;return true;}
@@ -234,6 +236,16 @@ int main(int argc,char** argv){
   vTaskDelay(150);rio_esp_gateway_poll();assert(image_results==1);
   rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
   puts("PASS MCU slow image preview cannot starve task stop; stale image after epoch change discarded");return 0;
+ }
+ if(argc==2&&!strcmp(argv[1],"image_error")){
+  slow_image_mode=true;release_document=true;malformed_image=true;
+  assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq;});
+  model.selected_task=7;ui_hook(RIO_ACT_OPEN_ATTACHMENT,7,ui_context);
+  until([]{return image_errors==1;});assert(image_results==0&&image_calls==1);
+  malformed_image=false;ui_hook(RIO_ACT_OPEN_ATTACHMENT,7,ui_context);
+  until([]{return image_results==1;});assert(image_errors==1&&image_calls==2);
+  rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
+  puts("PASS MCU malformed legacy preview sends failure receipt; explicit retry succeeds");return 0;
  }
  if(argc==2&&!strcmp(argv[1],"snapshot_mime")){
   assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq;});const auto original_epoch=ui_epoch;

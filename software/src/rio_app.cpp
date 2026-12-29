@@ -34,8 +34,8 @@ RioServiceHook hook=nullptr;void* hook_ctx=nullptr;
 struct Event {RioAction action;uint32_t value,epoch;};
 Event queue[24];unsigned qread=0,qwrite=0;
 RioAttachment files[20]{};uint8_t file_count=0;bool show_images=false;
-uint8_t attachment_page=0;uint32_t preview_id=0, preview_task_id=0;
-alignas(4) uint8_t preview_pixels[160*160*2]{};lv_image_dsc_t preview_dsc{};bool preview_ready=false;
+uint8_t attachment_page=0;uint32_t preview_id=0,preview_task_id=0,preview_nonce=0,next_preview_nonce=0,preview_wait_ms=0;
+alignas(4) uint8_t preview_pixels[160*160*2]{};lv_image_dsc_t preview_dsc{};bool preview_ready=false,preview_failed=false;
 uint32_t last_epoch=0,task_seq=0,attachment_seq=0,last_approval_id=0,next_request_id=0;
 struct SeenTask {uint32_t id,identity;};SeenTask seen[128]{};unsigned seen_count=0;
 bool chat_draft_invalid=false,voice_reply_recorded=false;
@@ -79,7 +79,7 @@ bool has_nul(const char *s,size_t n){return std::memchr(s,0,n)!=nullptr;}
 RioTask* task(uint32_t id){if(!id)return nullptr;for(uint8_t i=0;i<m.task_count;i++)if(m.tasks[i].id==id)return &m.tasks[i];return nullptr;}
 void local_status(const char* s){strcopy(m.status,s);dirty=true;}
 void append_chat(RioChatRole role,const char* text);
-void clear_preview(){preview_id=preview_task_id=0;preview_ready=false;std::memset(preview_pixels,0,sizeof preview_pixels);preview_dsc={};}
+void clear_preview(){preview_id=preview_task_id=preview_nonce=preview_wait_ms=0;preview_ready=preview_failed=false;std::memset(preview_pixels,0,sizeof preview_pixels);preview_dsc={};}
 // A tap/click changes another device's UI. Require a distinct second intent;
 // ordinary read-only hashes retain one explicit approval.
 bool approval_needs_confirmation(){
@@ -96,7 +96,7 @@ void clear_cues(){offline_cues.clear();m.offline_cue_count=0;m.offline_ringing=f
 void clear_service_data(bool retain_schedule=false){
  notice_banner_ms=0;notice_wake_pending=false;m.island_transfer={};m.island_navigation={};
  qread=qwrite=0; m.watch_services={};m.watch_services.music_volume=255;m.watch_services.music_position_ms=-1;m.watch_services_seq=0;strcopy(m.track,"");strcopy(m.artist,"");m.playing=false; std::memset(m.tasks,0,sizeof m.tasks);m.task_count=0;m.selected_task=0;m.task_detail_open=false;
- std::memset(files,0,sizeof files);file_count=attachment_page=0;clear_preview();
+ std::memset(files,0,sizeof files);file_count=attachment_page=0;clear_preview();next_preview_nonce=0;
  for(auto&p:pending)p={};clear_approval();strcopy(m.transcript,"");m.speech_active=false;m.conversation_active=false;conversation_id=next_conversation_id=0;
  // Never carry transcript or unsent input across authenticated service epochs.
  std::memset(m.chat,0,sizeof m.chat);m.chat_count=0;m.chat_busy=false;m.profile_busy=false;m.chat_model[0]=m.chat_base[0]=m.chat_style[0]=0;m.chat_turn=0;
@@ -428,7 +428,11 @@ void process(Event e){
  case RIO_ACT_OPEN_ATTACHMENT:
    if(m.page==RIO_ATTACHMENTS&&m.online&&e.value){auto*f=attachment(m.selected_task,e.value);
     if(f&&f->is_image&&show_images&&preview_ready&&preview_id==f->id&&preview_task_id==f->task_id){document_from_attachment=true;go(RIO_DOCUMENTS);rio_documents_enter_attachment(m.service_epoch,f->task_id,f->id,doc_dispatch,doc_back,nullptr);}
-    else if(f&&f->is_image&&show_images){clear_preview();preview_task_id=f->task_id;preview_id=f->id;dirty=true;request(e.action,f->id);}
+    else if(f&&f->is_image&&show_images){
+      clear_preview();preview_task_id=f->task_id;preview_id=f->id;dirty=true;
+      if(next_preview_nonce==UINT32_MAX){preview_failed=true;break;}
+      preview_nonce=++next_preview_nonce;preview_wait_ms=40000;request(e.action,f->id);
+    }
     else if(f&&!f->is_image&&!show_images){document_from_attachment=true;go(RIO_DOCUMENTS);rio_documents_enter_attachment(m.service_epoch,f->task_id,f->id,doc_dispatch,doc_back,nullptr);}
    }break;
  }
@@ -617,7 +621,10 @@ lv_obj_t* attachment_view(lv_obj_t* parent){
  auto*t=task(m.selected_task);label(v,show_images?"Screenshots":"Files",62,350,&lv_font_montserrat_28);
  if(preview_id&&preview_task_id==m.selected_task){auto*f=attachment(preview_task_id,preview_id);label(v,f?f->name:"Screenshot",103,300,&lv_font_montserrat_16);
   if(preview_ready){auto*i=lv_image_create(v);lv_image_set_src(i,&preview_dsc);uint32_t scale=std::min<uint32_t>(512,std::min<uint32_t>(256*260/preview_dsc.header.w,256*190/preview_dsc.header.h));lv_image_set_scale(i,scale);lv_obj_align(i,LV_ALIGN_CENTER,0,12);preview_buttons[0]={m.service_epoch,preview_task_id,preview_id};lv_obj_add_flag(i,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(i,preview_click,LV_EVENT_CLICKED,&preview_buttons[0]);}
-  else label(v,"Waiting for authorized image",214,315,&lv_font_montserrat_18,rio_theme::color(0xA6AAB4));
+  else if(preview_failed){
+   label(v,"Preview unavailable",197,315,&lv_font_montserrat_18,rio_theme::color(0xA6AAB4));
+   auto* retry=control(v,"Retry",143,282,180,46,0x425575);preview_buttons[0]={m.service_epoch,preview_task_id,preview_id};lv_obj_add_event_cb(retry,preview_click,LV_EVENT_CLICKED,&preview_buttons[0]);
+  }else label(v,"Waiting for authorized image",214,315,&lv_font_montserrat_18,rio_theme::color(0xA6AAB4));
  }else{
   label(v,t?t->title:"No task",103,340,&lv_font_montserrat_20);uint8_t matched[20]{};unsigned count=0;
   for(unsigned i=0;i<file_count;++i)if(files[i].task_id==m.selected_task&&files[i].is_image==show_images)matched[count++]=uint8_t(i);
@@ -752,6 +759,7 @@ void rio_app_tick(uint32_t elapsed_ms){
  if((music_view||(m.page==RIO_HOME&&local.state==RioPlayState::Playing))&&(local_refresh+=elapsed_ms)>=200){
   local_refresh=0;dirty=true;
  }
+ if(preview_wait_ms){if(elapsed_ms>=preview_wait_ms){preview_wait_ms=0;preview_failed=true;dirty=true;}else preview_wait_ms-=elapsed_ms;}
  if(notice_banner_ms){if(elapsed_ms>=notice_banner_ms){notice_banner_ms=0;dirty=true;}else notice_banner_ms-=elapsed_ms;}
  if(m.local_sensors.valid){sensor_age_ms=uint32_t(std::min<uint64_t>(UINT32_MAX,uint64_t(sensor_age_ms)+elapsed_ms));if(sensor_age_ms>=RIO_LOCAL_SENSOR_MAX_AGE_MS){m.local_sensors={};dirty=true;}}
  rio_documents_tick(elapsed_ms);
@@ -1006,12 +1014,19 @@ bool rio_app_task_action_result(uint32_t epoch,uint32_t id,uint32_t request_id,b
  if(!scoped(epoch)||!request_id)return false;auto*p=find_pending(id);if(!p||p->request_id!=request_id||p->ack)return false;
  if(!accepted){clear_pending(id);local_status("Task request rejected");}else{p->ack=true;local_status("Request accepted; waiting for task state");}return true;
 }
-bool rio_app_set_preview_rgb565(uint32_t epoch,uint32_t tid,uint32_t aid,uint16_t w,uint16_t h,const uint8_t* bytes,uint32_t size){
- if(!scoped(epoch)||m.page!=RIO_ATTACHMENTS||!show_images||!tid||tid!=m.selected_task||tid!=preview_task_id||!aid||aid!=preview_id||
-   !w||w>160||!h||h>160||!bytes||size!=uint32_t(w)*h*2)return false;
+uint32_t rio_app_preview_request_id(){return preview_wait_ms?preview_nonce:0;}
+uint8_t rio_app_preview_status(){return !preview_id?0:preview_ready?2:preview_failed?3:1;}
+static bool preview_matches(uint32_t epoch,uint32_t tid,uint32_t aid,uint32_t nonce){
+ return scoped(epoch)&&m.page==RIO_ATTACHMENTS&&show_images&&tid&&tid==m.selected_task&&tid==preview_task_id&&aid&&aid==preview_id&&nonce&&nonce==preview_nonce&&preview_wait_ms;
+}
+bool rio_app_preview_failed(uint32_t epoch,uint32_t tid,uint32_t aid,uint32_t nonce){
+ if(!preview_matches(epoch,tid,aid,nonce))return false;preview_wait_ms=0;preview_failed=true;dirty=true;return true;
+}
+bool rio_app_set_preview_rgb565(uint32_t epoch,uint32_t tid,uint32_t aid,uint32_t nonce,uint16_t w,uint16_t h,const uint8_t* bytes,uint32_t size){
+ if(!preview_matches(epoch,tid,aid,nonce)||!w||w>160||!h||h>160||!bytes||size!=uint32_t(w)*h*2)return false;
  auto*f=attachment(tid,aid);if(!f||!f->is_image)return false;
  std::memset(preview_pixels,0,sizeof preview_pixels);std::memcpy(preview_pixels,bytes,size);preview_dsc={};preview_dsc.header.magic=LV_IMAGE_HEADER_MAGIC;
- preview_dsc.header.cf=LV_COLOR_FORMAT_RGB565;preview_dsc.header.w=w;preview_dsc.header.h=h;preview_dsc.header.stride=w*2;preview_dsc.data_size=size;preview_dsc.data=preview_pixels;preview_ready=true;dirty=true;return true;
+ preview_dsc.header.cf=LV_COLOR_FORMAT_RGB565;preview_dsc.header.w=w;preview_dsc.header.h=h;preview_dsc.header.stride=w*2;preview_dsc.data_size=size;preview_dsc.data=preview_pixels;preview_ready=true;preview_wait_ms=0;preview_failed=false;dirty=true;return true;
 }
 static void feedback_impl(RioState state,const char* status,const char* transcript,bool speaking){m.state=m.approval_valid?RIO_APPROVAL:state;m.speech_active=speaking||state==RIO_LISTENING;
  // Voice transport buffers are larger than these watch labels. A byte-wise

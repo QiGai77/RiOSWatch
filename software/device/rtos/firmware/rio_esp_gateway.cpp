@@ -39,7 +39,7 @@ struct DocReply {uint32_t generation,remote;rio_doc_wire::Result info;uint8_t* p
 void free_doc(DocReply* d){if(d){heap_caps_free(d->pixels);heap_caps_free(d);}}
 void drain_docs(){if(!documents)return;DocReply* d=nullptr;while(xQueueReceive(documents,&d,0)==pdPASS)free_doc(d);}
 void publish_doc(DocReply* d){drain_docs();if(xQueueSend(documents,&d,0)!=pdPASS)free_doc(d);}
-struct Preview {uint32_t generation,remote,local,task,id;uint8_t pixels[51200];};
+struct Preview {uint32_t generation,remote,local,task,id,nonce;bool ok;uint8_t pixels[51200];};
 struct Services {uint32_t generation,epoch,seq;rio_wire::Watch value;};
 rio_wire::RemoteID visible[RIO_MAX_NOTIFICATIONS+RIO_MAX_TRACKS+1]{};
 uint8_t visible_count=0;uint32_t service_seq=0;bool music_paused=false;
@@ -176,11 +176,11 @@ void run_image_job(const Event& e){
  if(!live.load()||e.generation!=generation.load()||!e.remote||!e.parent||!e.task)return;
  auto* p=(Preview*)heap_caps_malloc(sizeof(Preview),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
  if(!p)return;
- p->generation=e.generation;p->remote=e.remote;p->local=e.local;p->task=e.parent;p->id=e.task;
+ p->generation=e.generation;p->remote=e.remote;p->local=e.local;p->task=e.parent;p->id=e.task;p->nonce=e.nonce;
  char path[128];snprintf(path,sizeof(path),"/v1/tasks/%lu/attachments/%lu/preview",(unsigned long)e.parent,(unsigned long)e.task);
  size_t got=0;int code=0;
- if(http(path,nullptr,(char*)p->pixels,got,code,e.remote,sizeof(p->pixels),true)&&live.load()&&e.generation==generation.load())publish(previews,p);
- else heap_caps_free(p);
+ p->ok=http(path,nullptr,(char*)p->pixels,got,code,e.remote,sizeof(p->pixels),true);
+ if(live.load()&&e.generation==generation.load())publish(previews,p);else heap_caps_free(p);
 }
 void run_doc_job(const Event& e){
  if(!live.load()||e.generation!=generation.load())return;
@@ -390,8 +390,8 @@ void hook(RioAction action,uint32_t id,void*){
  }
  if(action==RIO_ACT_OPEN_ATTACHMENT){
     auto* model=rio_app_model();Event e{};e.remote=remote_epoch;e.local=local_epoch;e.generation=seen_generation;e.task=id;e.parent=model->selected_task;e.action=action;
-    if(!e.parent||!id||!remote_epoch||!live.load()||seen_generation!=generation.load()||!doc_events)return;
-    (void)xQueueOverwrite(doc_events,&e);return;
+    e.nonce=rio_app_preview_request_id();if(!e.parent||!id||!e.nonce)return;
+    if(!remote_epoch||!live.load()||seen_generation!=generation.load()||!doc_events||xQueueOverwrite(doc_events,&e)!=pdPASS)rio_app_preview_failed(local_epoch,e.parent,id,e.nonce);return;
  }
  if(action==RIO_ACT_CHAT_SEND){
     uint32_t turn=0;if(!rio_app_chat_started_scoped(local_epoch,&turn)){rio_app_chat_abort_scoped(local_epoch,"Gateway link busy");return;}
@@ -529,8 +529,10 @@ void rio_esp_gateway_poll(){
  }
  DocReply* document=nullptr;if(xQueueReceive(documents,&document,0)==pdPASS){if(document&&document->generation==generation.load()&&document->remote==remote_epoch&&document->info.request.epoch==local_epoch)rio_doc_wire::apply(document->info,document->pixels);free_doc(document);}
  Preview* preview=nullptr;if(xQueueReceive(previews,&preview,0)==pdPASS){
-    if(preview&&preview->generation==generation.load()&&preview->remote==remote_epoch&&preview->local==local_epoch)
-       rio_app_set_preview_rgb565(local_epoch,preview->task,preview->id,160,160,preview->pixels,sizeof(preview->pixels));
+    if(preview&&preview->generation==generation.load()&&preview->remote==remote_epoch&&preview->local==local_epoch){
+       if(preview->ok)rio_app_set_preview_rgb565(local_epoch,preview->task,preview->id,preview->nonce,160,160,preview->pixels,sizeof(preview->pixels));
+       else rio_app_preview_failed(local_epoch,preview->task,preview->id,preview->nonce);
+    }
     heap_caps_free(preview);
  }
 }

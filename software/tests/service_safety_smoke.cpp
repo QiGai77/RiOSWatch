@@ -161,11 +161,19 @@ int main(int argc,char**argv){
  action(RIO_ACT_TASKS);action(RIO_ACT_SELECT_TASK,11);action(RIO_ACT_SHOTS,11);CHECK(rio_app_model()->page==RIO_ATTACHMENTS&&calls.back().action==RIO_ACT_SHOTS&&calls.back().id==11);
  CHECK(snapshot((dir/"attachment-list.png").string()));tap(327,318,tick);CHECK(snapshot((dir/"attachment-page2.png").string()));
  tap(139,170,tick);CHECK(calls.back().action==RIO_ACT_OPEN_ATTACHMENT&&calls.back().id==103);
+ // A lost legacy preview response must reach a recoverable error,
+ // rather than leaving "Waiting for authorized image" forever.
+ const auto expired_preview=rio_app_preview_request_id();CHECK(expired_preview);
+ rio_app_tick(41000);advance(30,tick);
+ CHECK(find_label(lv_screen_active(),"Preview unavailable")&&find_label(lv_screen_active(),"Retry"));
+ tap(233,305,tick);const auto preview_nonce=rio_app_preview_request_id();CHECK(preview_nonce&&preview_nonce!=expired_preview);
+ CHECK(!rio_app_preview_failed(1,11,103,expired_preview));
  std::vector<uint16_t> rgb(80*80,0xF800);auto*bytes=reinterpret_cast<const uint8_t*>(rgb.data());uint32_t size=uint32_t(rgb.size()*2);
- CHECK(!rio_app_set_preview_rgb565(2,11,103,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,10,103,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,100,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,103,161,1,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,103,80,80,bytes,size-1));
- CHECK(rio_app_set_preview_rgb565(1,11,103,80,80,bytes,size));advance(80,tick);refresh();CHECK(framebuffer()[245*RIO_W+233]==0xF800);CHECK(snapshot((dir/"actual-rgb565-preview.png").string()));
+ CHECK(!rio_app_set_preview_rgb565(2,11,103,preview_nonce,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,10,103,preview_nonce,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,100,preview_nonce,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,103,preview_nonce,161,1,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,103,preview_nonce,80,80,bytes,size-1));
+ CHECK(!rio_app_set_preview_rgb565(1,11,103,expired_preview,80,80,bytes,size));
+ CHECK(rio_app_set_preview_rgb565(1,11,103,preview_nonce,80,80,bytes,size));advance(80,tick);refresh();CHECK(framebuffer()[245*RIO_W+233]==0xF800);CHECK(snapshot((dir/"actual-rgb565-preview.png").string()));
  // On removal clear preview/content/pending, reappearance allowed only same identity.
- CHECK(rio_app_replace_tasks_scoped(1,6,ts,1));advance(30,tick);CHECK(!rio_app_set_preview_rgb565(1,11,103,80,80,bytes,size));
+ CHECK(rio_app_replace_tasks_scoped(1,6,ts,1));advance(30,tick);CHECK(!rio_app_set_preview_rgb565(1,11,103,preview_nonce,80,80,bytes,size));
  CHECK(rio_app_replace_tasks_scoped(1,7,ts,2));action(RIO_ACT_TASKS);action(RIO_ACT_SELECT_TASK,11);action(RIO_ACT_SHOTS,11);size_t n=calls.size();action(RIO_ACT_OPEN_ATTACHMENT,103);CHECK(calls.size()==n);
  // Disconnect clears approvals, sensitive state and queued commands. Stale feedback cannot restore.
  action(RIO_ACT_BACK);action(RIO_ACT_SELECT_TASK,11);rio_app_dispatch(RIO_ACT_STOP,11,nullptr);
