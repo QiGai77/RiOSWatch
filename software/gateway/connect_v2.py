@@ -238,9 +238,21 @@ class ConnectGateway(Gateway):
     def _companion_worker(self,task_id,ref,client,taskdir):
         if not isinstance(ref,ConnectRef):
             return Gateway._companion_worker(self,task_id,ref,client,taskdir)
-        execution_sent=False;stop_sent=False;deadline=time.monotonic()+260
-        def publish(state,subtitle,progress=-1):
-            return self._publish_companion_task(task_id,state,subtitle,progress)
+        execution_sent=False;execution_observed=False;verified_terminal=None;stop_sent=False;deadline=time.monotonic()+260
+        def publish(state,subtitle,progress=-1,*,outcome_unconfirmed=False):
+            return self._publish_companion_task(task_id,state,subtitle,progress,outcome_unconfirmed=outcome_unconfirmed)
+        def interrupted(timeout=False):
+            # A verified failure/cancellation remains authoritative even if
+            # its optional full output cannot be fetched. A success without
+            # a verified artifact cannot be presented as completed.
+            if verified_terminal=="failed":
+                publish("failed","Connect reported failure; output unavailable")
+            elif verified_terminal=="cancelled":
+                publish("cancelled","Connect cancelled; output unavailable")
+            elif execution_sent or execution_observed or verified_terminal=="succeeded":
+                publish("failed","Connect result unconfirmed; "+("status timeout" if timeout else "check locally"),outcome_unconfirmed=True)
+            else:
+                publish("failed","Connect "+("status timeout" if timeout else "unavailable")+" before execution; check locally")
         def terminal_subtitle(p):
             result=p.get("result")
             code=result.get("exit_code") if isinstance(result,dict) else None
@@ -302,6 +314,7 @@ class ConnectGateway(Gateway):
                     stop_sent=True;p=client.stop(ref)
                 else:p=client.status(ref,summary=True)
                 state=p["status"]
+                execution_observed=execution_observed or state in ("running","succeeded")
                 if state=="approved" and not execution_sent and not wants_stop:
                     # Linearize the local execution claim against a watch stop.
                     # Keep the companion network call outside the state lock.
@@ -311,14 +324,20 @@ class ConnectGateway(Gateway):
                         execution_sent=True
                         if not publish("running","Local owner approved; executing"):return
                     p=client.execute(ref);state=p["status"]
+                    execution_observed=execution_observed or state in ("running","succeeded")
                 if state=="succeeded" or p["kind"]=="terminal.run" and (state=="failed" or state=="cancelled" and execution_sent):
                     with self.cv:
                         if self.tasks[task_id]["state"] not in STATES:return
+                    verified_terminal=state
                     # A compact polling response never becomes a result artifact. Fetch the
                     # complete, independently authorized terminal snapshot once at completion.
                     if p["kind"]=="terminal.run" and "stdout" not in p:
                         p=client.status(ref)
-                        if p["status"]!=state:raise ValueError("terminal state changed")
+                        if p["status"]!=state:
+                            # Contradictory authenticated terminal snapshots
+                            # cannot establish either outcome.
+                            verified_terminal=None;execution_observed=True
+                            raise ValueError("terminal state changed")
                     attach(p);return
                 if state in ("cancelled","rejected","expired"):
                     publish("cancelled","Connect "+state);return
@@ -327,9 +346,9 @@ class ConnectGateway(Gateway):
                 if state=="running":publish("running",running_subtitle(p) if p["kind"]=="terminal.run" else "Connect executing")
                 elif state=="proposed":publish("queued","Awaiting local operator approval")
                 with self.cv:self.cv.wait(timeout=.25)
-            publish("failed","Connect status timeout; check locally")
+            interrupted(timeout=True)
         except (CompanionClientError,APIError,OSError,ValueError,KeyError,TypeError,ImportError):
-            publish("failed","Connect result unconfirmed; check locally")
+            interrupted()
 
 def read_connect_body(handler):
     problem(not handler.headers.get("Transfer-Encoding") and handler.headers.get("Content-Type","").split(";")[0].lower()=="application/json","json_required",415)

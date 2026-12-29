@@ -145,10 +145,199 @@ class ConnectTests(unittest.TestCase):
             with patch.object(self.client,"_transport",side_effect=route),patch.object(self.client,"execute",wraps=self.client.execute) as execute:
                 approved,_=self.approve(proposal)
                 task=self.wait_task(approved["task_id"],"failed",seconds=3)
-                self.assertIn("unconfirmed",task["subtitle"])
+                self.assertIn("before execution",task["subtitle"])
+                tid=approved["task_id"]
+                self.assertFalse(self.g.gateway.task_record(tid).get("outcome_unconfirmed",False))
+                self.assertFalse(task.get("outcome_unconfirmed",False))
+                self.assertEqual(self.g.gateway.planner._pi_outcome(tid),{"state":"failed","artifact_verified":False})
+                self.assertEqual(self.bridge.jobs[approved["companion_ref"]["id"]].state,"pending")
                 execute.assert_not_called()
                 self.assertFalse(self.req("/v1/snapshot")[1]["attachments"])
         finally:bad_peer.shutdown();bad_peer.server_close();worker.join(3)
+
+    def test_connect_execute_reply_lost_after_real_write_is_unconfirmed(self):
+        from companion.connect.bridge import HTTP
+        faults=[]
+        class FaultHTTP(HTTP):
+            def send(self,status,obj,content="application/json; charset=utf-8"):
+                if status==200 and self.path.endswith("/execute"):
+                    faults.append(self.path)
+                    self.send_response(200);self.send_header("Content-Type","application/json")
+                    self.send_header("Transfer-Encoding","chunked");self.end_headers()
+                    self.wfile.write(b'20\r\n{"ok":true}');self.close_connection=True
+                else:super().send(status,obj,content)
+        self.peer.RequestHandlerClass=FaultHTTP
+        manager=self.g.gateway.personal.automations
+        for state in ("failed","cancelled"):
+            manager.put({"id":"unknown-"+state,"title":"Not a verified terminal state","kind":"hook","event":state,"match":"workspace.write","confirm":True})
+        p=self.plan("workspace.write",{"path":"fixture.txt","text":"synthetic one-time write","expected_sha256":None})
+        approved,approval_body=self.approve(p);tid=approved["task_id"];job=self.bridge.jobs[approved["companion_ref"]["id"]]
+        self.local(approved)
+        task=self.wait_task(tid,"failed")
+        end=time.monotonic()+3
+        while job.state!="succeeded" and time.monotonic()<end:time.sleep(.01)
+        self.assertEqual(job.state,"succeeded")
+        self.assertEqual((self.project/"fixture.txt").read_text(),"synthetic one-time write")
+        self.assertEqual(len(faults),1)
+        self.assertIn("unconfirmed",task["subtitle"])
+        self.assertFalse(self.req("/v1/snapshot")[1]["attachments"])
+        outcomes={"hooks":[r["rule_id"] for r in manager.list()["recent"]],
+                  "notices":[n["title"] for n in self.g.gateway.personal.reminders.notices() if n["source"]=="personal_task"]}
+        self.assertEqual(self.g.gateway.planner._pi_outcome(tid),{"state":"unconfirmed","artifact_verified":False},outcomes)
+        self.assertTrue(self.g.gateway.task_record(tid)["outcome_unconfirmed"])
+        self.assertIs(task["outcome_unconfirmed"],True)
+        self.assertFalse(task["can_resume"]);self.assertFalse(task["can_stop"])
+        self.assertFalse(outcomes["hooks"])
+        self.assertTrue(any(n.startswith("Unconfirmed:") for n in outcomes["notices"]))
+        self.assertEqual(self.req("/v1/actions",{"request_id":"late-stop","session_epoch":self.epoch,"task_id":tid,"action":"cancel"})[0],409)
+        status,replay=self.req(f"/v1/proposals/{p['id']}/decision",approval_body)
+        self.assertEqual(status,200,replay)
+        self.assertEqual(replay["proposal"]["task_id"],tid)
+        self.assertFalse(self.g.gateway._publish_companion_task(tid,"completed","Stale result",100))
+        self.assertEqual(len(faults),1)
+
+    def test_connect_post_dispatch_status_loss_is_unconfirmed(self):
+        from companion.connect.bridge import HTTP
+        faults=[];executes=[]
+        class FaultHTTP(HTTP):
+            def send(self,status,obj,content="application/json; charset=utf-8"):
+                if status==200 and self.path.endswith("/execute"):executes.append(self.path)
+                if status==200 and self.path.endswith("/status") and isinstance(obj,dict) and obj.get("job",{}).get("state") in ("running","succeeded"):
+                    faults.append(self.path)
+                    self.send_response(200);self.send_header("Content-Type","application/json")
+                    self.send_header("Transfer-Encoding","chunked");self.end_headers()
+                    self.wfile.write(b'20\r\n{"ok":true}');self.close_connection=True
+                else:super().send(status,obj,content)
+        self.peer.RequestHandlerClass=FaultHTTP
+        p=self.plan("terminal.run",{"argv":[self.python_command,"-c","import time;time.sleep(.6)"],"cwd":".","timeout":5})
+        approved,_=self.approve(p);tid=approved["task_id"];job=self.bridge.jobs[approved["companion_ref"]["id"]]
+        self.local(approved)
+        task=self.wait_task(tid,"failed")
+        end=time.monotonic()+3
+        while job.state!="succeeded" and time.monotonic()<end:time.sleep(.01)
+        self.assertEqual(job.state,"succeeded")
+        self.assertEqual((len(executes),len(faults)),(1,1))
+        self.assertIn("unconfirmed",task["subtitle"])
+        self.assertIs(task["outcome_unconfirmed"],True)
+        self.assertFalse(task["can_resume"]);self.assertFalse(task["can_stop"])
+        self.assertEqual(self.g.gateway.planner._pi_outcome(tid),{"state":"unconfirmed","artifact_verified":False})
+        self.assertFalse(self.req("/v1/snapshot")[1]["attachments"])
+
+    def test_verified_success_without_complete_artifact_is_unconfirmed(self):
+        from companion.connect.bridge import HTTP
+        faults=[]
+        class FaultHTTP(HTTP):
+            def send(self,status,obj,content="application/json; charset=utf-8"):
+                if status==200 and self.path.endswith("/file"):
+                    faults.append(self.path)
+                    self.send_response(200);self.send_header("Content-Type","application/octet-stream")
+                    self.send_header("Content-Length",str(len(obj)));self.end_headers()
+                    self.wfile.write(obj[:3]);self.close_connection=True
+                else:super().send(status,obj,content)
+        self.peer.RequestHandlerClass=FaultHTTP
+        data=b"owner selected synthetic export"
+        (self.project/"fixture.txt").write_bytes(data)
+        p=self.plan("workspace.export",{"path":"fixture.txt"})
+        approved,_=self.approve(p);tid=approved["task_id"];job=self.bridge.jobs[approved["companion_ref"]["id"]]
+        self.local(approved)
+        task=self.wait_task(tid,"failed")
+        self.assertEqual(job.state,"succeeded")
+        self.assertEqual(job.file,data)
+        self.assertEqual(len(faults),1)
+        self.assertIs(task["outcome_unconfirmed"],True)
+        self.assertEqual(self.g.gateway.planner._pi_outcome(tid),{"state":"unconfirmed","artifact_verified":False})
+        self.assertFalse(self.req("/v1/snapshot")[1]["attachments"])
+        self.assertFalse(list((self.g.gateway.run/str(tid)).iterdir()))
+
+    def test_lost_stop_response_does_not_claim_remote_cancel(self):
+        from companion.connect.bridge import HTTP
+        faults=[]
+        class FaultHTTP(HTTP):
+            def send(self,status,obj,content="application/json; charset=utf-8"):
+                if status==200 and self.path.endswith("/stop"):
+                    faults.append(self.path)
+                    self.send_response(200);self.send_header("Content-Type","application/json")
+                    self.send_header("Transfer-Encoding","chunked");self.end_headers()
+                    self.wfile.write(b'20\r\n{"ok":true}');self.close_connection=True
+                else:super().send(status,obj,content)
+        self.peer.RequestHandlerClass=FaultHTTP
+        manager=self.g.gateway.personal.automations
+        for state in ("failed","cancelled"):
+            manager.put({"id":"stop-"+state,"title":"Not a verified terminal state","kind":"hook","event":state,"match":"terminal.run","confirm":True})
+        p=self.plan("terminal.run",{"argv":[self.python_command,"-c","import time;time.sleep(5)"],"cwd":".","timeout":8})
+        approved,_=self.approve(p);tid=approved["task_id"];job=self.bridge.jobs[approved["companion_ref"]["id"]]
+        self.local(approved)
+        end=time.monotonic()+3
+        while job.state!="running" and time.monotonic()<end:time.sleep(.01)
+        self.assertEqual(job.state,"running")
+        self.assertEqual(self.req("/v1/actions",{"request_id":"stop-lost","session_epoch":self.epoch,"task_id":tid,"action":"cancel"})[0],200)
+        task=self.wait_task(tid,"failed")
+        end=time.monotonic()+3
+        while job.state!="cancelled" and time.monotonic()<end:time.sleep(.01)
+        self.assertEqual(job.state,"cancelled")
+        self.assertEqual(len(faults),1)
+        self.assertIs(task["outcome_unconfirmed"],True)
+        self.assertFalse(task["can_resume"]);self.assertFalse(task["can_stop"])
+        self.assertEqual(self.g.gateway.planner._pi_outcome(tid),{"state":"unconfirmed","artifact_verified":False})
+        self.assertFalse(manager.list()["recent"])
+        self.assertFalse(self.req("/v1/snapshot")[1]["attachments"])
+
+    def fault_terminal_output(self,terminal):
+        from companion.connect.bridge import HTTP
+        faults=[]
+        class FaultHTTP(HTTP):
+            def send(self,status,obj,content="application/json; charset=utf-8"):
+                if status==200 and re.fullmatch(r"/v1/jobs/[a-f0-9]{12}",self.path) and isinstance(obj,dict) and obj.get("job",{}).get("state")==terminal:
+                    faults.append(self.path)
+                    self.send_response(200);self.send_header("Content-Type","application/json")
+                    self.send_header("Transfer-Encoding","chunked");self.end_headers()
+                    self.wfile.write(b'20\r\n{"ok":true}');self.close_connection=True
+                else:super().send(status,obj,content)
+        import re
+        self.peer.RequestHandlerClass=FaultHTTP
+        return faults
+
+    def test_verified_failed_terminal_missing_output_is_known_failure(self):
+        faults=self.fault_terminal_output("failed")
+        manager=self.g.gateway.personal.automations
+        for state in ("failed","cancelled"):
+            manager.put({"id":"confirmed-"+state,"title":"Verified terminal","kind":"hook","event":state,"match":"terminal.run","confirm":True})
+        p=self.plan("terminal.run",{"argv":[self.python_command,"-c","import time;time.sleep(.4);exit(7)"],"cwd":".","timeout":5})
+        approved,_=self.approve(p);tid=approved["task_id"];job=self.bridge.jobs[approved["companion_ref"]["id"]]
+        self.local(approved)
+        t=self.wait_task(tid,"failed")
+        self.assertEqual(job.state,"failed")
+        self.assertEqual(len(faults),1)
+        self.assertIn("output unavailable",t["subtitle"])
+        self.assertFalse(self.g.gateway.task_record(tid).get("outcome_unconfirmed",False))
+        self.assertFalse(t.get("outcome_unconfirmed",False))
+        self.assertEqual(self.g.gateway.planner._pi_outcome(tid),{"state":"failed","artifact_verified":False})
+        self.assertFalse(self.req("/v1/snapshot")[1]["attachments"])
+        self.assertEqual([r["rule_id"] for r in manager.list()["recent"]],["confirmed-failed"])
+
+    def test_verified_cancelled_terminal_missing_output_is_known_cancel(self):
+        faults=self.fault_terminal_output("cancelled")
+        manager=self.g.gateway.personal.automations
+        for state in ("failed","cancelled"):
+            manager.put({"id":"confirmed-"+state,"title":"Verified terminal","kind":"hook","event":state,"match":"terminal.run","confirm":True})
+        p=self.plan("terminal.run",{"argv":[self.python_command,"-c","import time; time.sleep(5)"],"cwd":".","timeout":8})
+        approved,_=self.approve(p);tid=approved["task_id"];job=self.bridge.jobs[approved["companion_ref"]["id"]]
+        self.local(approved)
+        end=time.monotonic()+3
+        while job.state!="running" and time.monotonic()<end:time.sleep(.01)
+        self.assertEqual(job.state,"running")
+        self.assertEqual(self.req("/v1/actions",{"request_id":"cancel-fixture","session_epoch":self.epoch,"task_id":tid,"action":"cancel"})[0],200)
+        end=time.monotonic()+4
+        while self.g.gateway.task_record(tid)["state"] in ("queued","running","paused") and time.monotonic()<end:time.sleep(.02)
+        t=self.g.gateway.task_record(tid)
+        self.assertEqual((job.state,t["state"]),("cancelled","cancelled"))
+        self.assertEqual(len(faults),1)
+        self.assertIn("output unavailable",t["subtitle"])
+        self.assertFalse(t.get("outcome_unconfirmed",False))
+        self.assertFalse(self.task(tid).get("outcome_unconfirmed",False))
+        self.assertEqual(self.g.gateway.planner._pi_outcome(tid),{"state":"cancelled","artifact_verified":False})
+        self.assertFalse(self.req("/v1/snapshot")[1]["attachments"])
+        self.assertEqual([r["rule_id"] for r in manager.list()["recent"]],["confirmed-cancelled"])
 
     def test_offline_plan_replay_keeps_authoritative_terminal_state(self):
         path="/v1/connect/proposals"

@@ -127,6 +127,63 @@ class ShutdownTests(unittest.TestCase):
         receipts=[r for r in manager.list()["recent"] if r["rule_id"]=="shutdown"]
         self.assertEqual(len(receipts),1)
 
+    def test_legacy_lost_execute_reply_is_unconfirmed_end_to_end(self):
+        from companion.client import CompanionClient
+        from companion.service import Companion,Server,Handler,token
+        calls=[];lost=[]
+        class Adapter:
+            def validate(self,kind,params):return params
+            def target(self,kind):return "Synthetic authorized adapter"
+            def execute(self,*args):calls.append(1);return {"text":"executed fixture"}
+        class FaultHandler(Handler):
+            def _send(self,code,body):
+                if code==200 and self.path.endswith("/execute"):
+                    lost.append(1)
+                    self.send_response(200);self.send_header("Content-Type","application/json")
+                    self.send_header("Transfer-Encoding","chunked");self.end_headers()
+                    self.wfile.write(b'20\r\n{"ok":true}');self.close_connection=True
+                else:super()._send(code,body)
+        peer=Companion(Adapter(),token());server=Server(("127.0.0.1",0),peer);server.RequestHandlerClass=FaultHandler
+        worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
+        manager=self.g.personal.automations
+        for state in ("failed","cancelled"):
+            manager.put({"id":"network-"+state,"title":"Not an unknown result","kind":"hook","event":state,"match":"pc.read_text","confirm":True})
+        try:
+            client=CompanionClient.pair(server.server_port,peer.code()["pairing_code"],"Synthetic watch")
+            ref,p=client.propose("pc.read_text",{"name":"fixture.txt"})
+            peer.approve(ref.id,ref.digest,True)
+            tid=self.g.register_companion(ref,"pc.read_text",client)
+            self.assertTrue(self.wait_exit(tid))
+            self.assertEqual((peer.status(ref.id)["status"],calls,lost),("succeeded",[1],[1]))
+            local=self.g.task_record(tid)
+            self.assertEqual(local["state"],"failed")
+            self.assertIn("unconfirmed",local["subtitle"])
+            self.assertIsNone(self.g.attachment_record(tid))
+            outcomes={"hooks":[r["rule_id"] for r in manager.list()["recent"]],
+                      "notices":[n["title"] for n in self.g.personal.reminders.notices() if n["source"]=="personal_task"]}
+            self.assertEqual(self.g.planner._pi_outcome(tid),{"state":"unconfirmed","artifact_verified":False},outcomes)
+            self.assertTrue(local["outcome_unconfirmed"])
+            c=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=3)
+            try:
+                c.request("GET","/v1/snapshot",headers={"Authorization":"Bearer "+self.token})
+                r=c.getresponse();self.assertEqual(r.status,200)
+                wire=next(t for t in json.loads(r.read())["tasks"] if t["id"]==tid)
+                self.assertIs(wire["outcome_unconfirmed"],True)
+                self.assertFalse(wire["can_resume"]);self.assertFalse(wire["can_stop"])
+            finally:c.close()
+            self.assertFalse(outcomes["hooks"])
+            receipt=next(n for n in self.g.personal.reminders.notices() if n["title"].startswith("Unconfirmed:"))
+            self.assertIn("unconfirmed",receipt["body"].lower())
+            from gateway.personal_context import Reminders
+            reopened=Reminders(manager.db.parent,run_id="new-run")
+            previous=next(n for n in reopened.notices() if n["id"]==receipt["id"])
+            self.assertIn("unconfirmed",previous["body"].lower())
+            with self.assertRaises(APIError) as err:
+                self.g.action({"request_id":"late-stop","session_epoch":self.g.epoch,"task_id":tid,"action":"cancel"})
+            self.assertEqual(err.exception.code,"invalid_transition")
+            self.assertEqual(calls,[1])
+        finally:server.shutdown();server.server_close();worker.join(2)
+
     def test_companion_approval_polled_before_close_cannot_dispatch_after_close(self):
         from unittest.mock import patch
         from companion.client import CompanionClient

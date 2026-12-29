@@ -363,6 +363,10 @@ class Gateway:
                 view = {k:t[k] for k in ("id","kind","state","progress","title","subtitle","shots","files")}
                 view["can_resume"] = t["state"] == "paused"
                 view["can_stop"] = t["state"] in STATES
+                # Keep the existing native task enum; older clients ignore
+                # this optional evidence flag, newer clients can distinguish
+                # an unresolved remote result from confirmed task failure.
+                if t.get("outcome_unconfirmed") is True:view["outcome_unconfirmed"]=True
                 tasks.append(view)
             # Active-first, then most-recent terminal, bounded snapshot.
             tasks.sort(key=lambda t:(t["state"] not in STATES, t["id"] if t["state"] in STATES else -t["id"]))
@@ -517,7 +521,7 @@ class Gateway:
             self._start_worker(task_id,self._companion_worker,task_id,ref,client,taskdir)
         return task_id
 
-    def _publish_companion_task(self,task_id,state,subtitle,progress=-1,attachment=None):
+    def _publish_companion_task(self,task_id,state,subtitle,progress=-1,attachment=None,*,outcome_unconfirmed=False):
         """One publication point for both companion transports.
         The worker authenticates and validates the result first. Terminal states
         cannot be reopened by stale status or error responses; attachment metadata
@@ -529,6 +533,7 @@ class Gateway:
                 return False
             if state not in ("queued","running","completed","failed","cancelled"):
                 return False
+            if outcome_unconfirmed and (state!="failed" or attachment is not None):return False
             if state=="queued" and t["state"]!="queued":
                 return False
             if state in STATES and self.companion_jobs[task_id]["stop"]:
@@ -539,16 +544,24 @@ class Gateway:
                     return False
                 self.attachments[task_id]=attachment
                 t.update(shots=int(attachment["is_image"]),files=int(not attachment["is_image"]))
-            if attachment is not None or (t["state"],t["subtitle"],t["progress"])!=(state,subtitle,progress):
+            if outcome_unconfirmed:t["outcome_unconfirmed"]=True
+            if attachment is not None or outcome_unconfirmed or (t["state"],t["subtitle"],t["progress"])!=(state,subtitle,progress):
                 t.update(state=state,subtitle=subtitle,progress=progress);self.bump()
             return True
 
     def _companion_worker(self,task_id,ref,client,taskdir):
         # No arbitrary shell or automatic remote approval. Execute once only after
         # the independently authenticated local operator approved the exact digest.
-        execution_sent=False;stop_sent=False;deadline=time.monotonic()+180
-        def publish(state,subtitle,progress=-1):
-            return self._publish_companion_task(task_id,state,subtitle,progress)
+        execution_sent=False;execution_observed=False;stop_sent=False;deadline=time.monotonic()+180
+        def publish(state,subtitle,progress=-1,*,outcome_unconfirmed=False):
+            return self._publish_companion_task(task_id,state,subtitle,progress,outcome_unconfirmed=outcome_unconfirmed)
+        def interrupted(timeout=False):
+            # Claiming execution is the uncertainty boundary: the client may
+            # have sent the operation even when its response never arrives.
+            if execution_sent or execution_observed:
+                publish("failed","Companion result unconfirmed; "+("status timeout" if timeout else "check locally"),outcome_unconfirmed=True)
+            else:
+                publish("failed","Companion "+("status timeout" if timeout else "unavailable")+" before execution; check locally")
         try:
             while time.monotonic()<deadline:
                 with self.cv:
@@ -558,6 +571,7 @@ class Gateway:
                     stop_sent=True;p=client.stop(ref)
                 else:p=client.status(ref)
                 state=p["status"]
+                execution_observed=execution_observed or state in ("running","succeeded")
                 if state=="approved" and not execution_sent and not wants_stop:
                     # Status was obtained outside the lock. Claim execution only
                     # if cancellation has not won while that poll was in flight.
@@ -567,6 +581,7 @@ class Gateway:
                         execution_sent=True
                         if not publish("running","Operator approved; executing"):return
                     p=client.execute(ref);state=p["status"]
+                    execution_observed=execution_observed or state in ("running","succeeded")
                 if state=="succeeded":
                     with self.cv:
                         if self.tasks[task_id]["state"] not in STATES:return
@@ -590,11 +605,9 @@ class Gateway:
                 if state=="running":publish("running","Companion executing")
                 elif state=="proposed":publish("queued","Awaiting local operator approval")
                 with self.cv:self.cv.wait(timeout=.4)
-            publish("failed","Companion status timeout; check locally")
+            interrupted(timeout=True)
         except (CompanionClientError,APIError,OSError,ValueError,KeyError,TypeError):
-            # A network failure after sending an action is UNKNOWN, not permission
-            # to repeat it or claim cancellation.
-            publish("failed","Companion result unconfirmed; check locally")
+            interrupted()
 
     def action(self,data):
         if set(data) != {"request_id","action","task_id","session_epoch"}:
