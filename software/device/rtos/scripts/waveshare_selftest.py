@@ -6,15 +6,23 @@ from pathlib import Path
 import time
 
 PREFIX = b"RIO_SELFTEST "
+MAX_LINE = 1024
 BOARD = "waveshare-esp32-s3-touch-lcd-1.46"
 BOOL_FIELDS = ("runtime_ready","display_fault","boot_down","pwr_down","imu_initialized","imu_checked","imu_valid","rtc_checked","rtc_valid","sd_mounted_at_boot","audio_configured","alert_configured","gateway_worker_started","voice_configured")
 COUNTERS = ("uptime_ms","display_flushes","display_errors","touch_reports","sensor_samples","sd_bytes_at_boot","wav_tracks")
 
+def unique_fields(pairs):
+    fields={}
+    for key,value in pairs:
+        if key in fields: raise ValueError("duplicate diagnostic field")
+        fields[key]=value
+    return fields
+
 def parse_line(line):
-    if not line.startswith(PREFIX) or len(line)>1024:
+    if not line.startswith(PREFIX) or not line.endswith(b"\n") or len(line)>MAX_LINE:
         return None
     try:
-        value=json.loads(line[len(PREFIX):])
+        value=json.loads(line[len(PREFIX):],object_pairs_hook=unique_fields)
     except (ValueError,UnicodeDecodeError):
         return None
     if not isinstance(value,dict) or type(value.get("schema")) is not int or value.get("schema")!=1 or value.get("board")!=BOARD:
@@ -35,6 +43,29 @@ def parse_line(line):
     # Whitelist only expected board diagnostics; never retain unknown fields.
     return {k:value[k] for k in ("schema","board",*BOOL_FIELDS,*COUNTERS,"battery_mv")}
 
+def read_response(port,timeout):
+    # read_until can return a fragment on its own shorter timeout. Keep a
+    # bounded line across reads, discard overlong lines until the next LF,
+    # and do not interpret a valid-looking suffix as a new board response.
+    deadline=time.monotonic()+timeout
+    line=bytearray()
+    dropping=False
+    while time.monotonic()<deadline:
+        for byte in port.read_until(size=MAX_LINE):
+            if dropping:
+                if byte==10: dropping=False
+                continue
+            if len(line)>=MAX_LINE:
+                line.clear()
+                dropping=byte!=10
+                continue
+            line.append(byte)
+            if byte==10:
+                result=parse_line(bytes(line))
+                line.clear()
+                if result is not None:return result
+    return None
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port",required=True,help="Explicit USB CDC port (e.g. COM7 or /dev/ttyACM0)")
@@ -54,12 +85,7 @@ def main():
     try:
         port.reset_input_buffer()
         port.write(b"rios-selftest\n")
-        deadline=time.monotonic()+args.timeout
-        result=None
-        while time.monotonic()<deadline:
-            line=port.read_until(size=1024)
-            result=parse_line(line)
-            if result is not None:break
+        result=read_response(port,args.timeout)
         if result is None:raise SystemExit("No valid board diagnostic response; no hardware result was recorded.")
     finally:
         port.close()

@@ -7,13 +7,15 @@
 namespace rio_ws146 {
 // Only the exact, bounded command is accepted; never executes user text.
 struct DiagnosticCommand {
- char line[24]{};unsigned used=0;bool overflow=false;
+ char line[24]{};unsigned used=0;bool overflow=false,cr=false;
  bool feed(char c){
-  if(c=='\r')return false;
   if(c=='\n'){
    bool match=!overflow&&used==13&&!memcmp(line,"rios-selftest",13);
-   overflow=false;used=0;return match;
+   overflow=false;cr=false;used=0;return match;
   }
+  // Accept CRLF only as the line terminator, not embedded CR bytes.
+  if(cr){overflow=true;return false;}
+  if(c=='\r'){cr=true;return false;}
   if(c<32||c>126||used>=sizeof line){overflow=true;return false;}
   if(!overflow)line[used++]=c;
   return false;

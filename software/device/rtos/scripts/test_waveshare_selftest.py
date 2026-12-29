@@ -19,6 +19,38 @@ class ParseTest(unittest.TestCase):
             self.assertIsNone(parse_line(self.packet(**items)))
         self.assertIsNone(parse_line(b"boot log"))
         self.assertIsNone(parse_line(PREFIX+b"{"))
+    def test_fragmented_serial_frames(self):
+        # Drive the real CLI collector with an injected serial transport: a
+        # per-read timeout can split a single valid USB response into chunks.
+        import contextlib, io, sys, types
+        from unittest.mock import patch
+        from waveshare_selftest import main
+        reply=self.packet(runtime_ready=True,display_flushes=73)
+        spoof=self.packet(runtime_ready=True,display_flushes=999)
+        class Port:
+            def __init__(self,parts): self.parts=iter(parts);self.writes=[];self.closed=False
+            def read_until(self,*,size): return next(self.parts,b"")
+            def open(self): pass
+            def reset_input_buffer(self): pass
+            def write(self,data): self.writes.append(data);return len(data)
+            def close(self): self.closed=True
+        # A partial line must be accumulated; a long boot log must be discarded
+        # until its newline, without treating a suffix as a diagnostic.
+        port=Port([b"boot ",b"ready\n",b"x"*1024,spoof,reply[:19],b"",reply[19:143],reply[143:]])
+        output=io.StringIO()
+        with patch.dict(sys.modules,{"serial":types.SimpleNamespace(Serial=lambda:port)}),patch.object(sys,"argv",["waveshare_selftest.py","--port","FIXTURE","--timeout","1"]),contextlib.redirect_stdout(output):
+            main()
+        self.assertEqual(json.loads(output.getvalue())["diagnostics"]["display_flushes"],73)
+        self.assertEqual(port.writes,[b"rios-selftest\n"])
+        self.assertTrue(port.closed)
+
+    def test_incomplete_frame_rejected(self):
+        self.assertIsNone(parse_line(self.packet(runtime_ready=True).rstrip(b"\n")))
+
+    def test_duplicate_field_rejected(self):
+        duplicate=self.packet(runtime_ready=True)[:-2]+b',"runtime_ready":false}\n'
+        self.assertIsNone(parse_line(duplicate))
+
     def test_unknown_not_leaked(self):
         self.assertNotIn("token",parse_line(self.packet(token="unexpected")))
 if __name__=="__main__":unittest.main()

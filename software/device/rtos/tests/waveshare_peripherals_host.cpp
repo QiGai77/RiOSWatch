@@ -5,7 +5,7 @@
 using namespace rio_ws146;
 int main(){
  DiagnosticCommand cmd{};auto feed=[&](const char* input){bool got=false;while(*input)got|=cmd.feed(*input++);return got;};
- assert(!feed("rios-selftest"));assert(feed("\r\n"));assert(!feed("erase\n"));assert(!feed("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"));assert(feed("rios-selftest\n"));
+ assert(!feed("rios-selftest"));assert(feed("\r\n"));assert(!feed("erase\n"));assert(!feed("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"));assert(feed("rios-selftest\n"));assert(!feed("rios-\rselftest\n"));assert(!feed("rios-selftest\r\r\n"));assert(feed("rios-selftest\r\n"));
  Diagnostics d{};char report[768]{};
  assert(diagnostic_json(d,report,sizeof report)&&strstr(report,"\"battery_mv\":null")&&strstr(report,"\"rtc_valid\":false"));
  d.battery_mv=3901;d.runtime_ready=true;d.display_flushes=345;d.sd_mounted_at_boot=true;d.sd_bytes_at_boot=128000000000ULL;
