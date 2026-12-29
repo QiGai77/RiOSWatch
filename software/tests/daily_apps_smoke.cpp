@@ -1,5 +1,6 @@
 #include "rio_app.h"
 #include "rio_host.h"
+#include "rio_chat_text.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -93,6 +94,17 @@ int main(int argc,char** argv){
  info=label_prefix(lv_screen_active(),"RiOS Agent");CHECK(info&&std::strstr(lv_label_get_text(info),"12-26 10:24 UTC"));
  std::strcpy(n.received_at,"999999999999999999999999999999");CHECK(rio_app_set_watch_services_scoped(1,3,&notices));advance(30,tick);
  info=label_prefix(lv_screen_active(),"RiOS Agent");CHECK(info&&std::strstr(lv_label_get_text(info),"Arrival time unavailable"));
+ // Long live ASR/voice captions must be UTF-8 safe, and a verified terminal
+ // reply remains readable in the existing chat even when speaker output fails.
+ CHECK(rio_app_set_conversation_active(1,true));auto voice_turn=rio_app_conversation_id();CHECK(voice_turn);
+ std::string long_caption;for(int i=0;i<100;++i)long_caption+="语";
+ CHECK(rio_app_conversation_feedback(1,voice_turn,RIO_SPEAKING,"Speaking",long_caption.c_str(),true));
+ char checked[192]{};CHECK(rio_chat_text::copy(checked,sizeof checked,rio_app_model()->transcript)!=rio_chat_text::Copy::Invalid);
+ CHECK(rio_app_conversation_feedback(1,voice_turn,RIO_IDLE,"Reply ready; audio output interrupted","实际回复：音频失败仍可阅读",false));
+ CHECK(rio_app_model()->chat_count==1&&rio_app_model()->chat[0].role==RIO_CHAT_RIO&&std::strstr(rio_app_model()->chat[0].text,"实际回复"));
+ CHECK(rio_app_conversation_feedback(1,voice_turn,RIO_IDLE,"Reply ready","duplicate terminal",false));CHECK(rio_app_model()->chat_count==1);
+ CHECK(rio_app_end_conversation_scoped(1,voice_turn));CHECK(!rio_app_conversation_feedback(1,voice_turn,RIO_IDLE,"Late","duplicate",false));
+ act(RIO_ACT_CHAT);CHECK(label_prefix(lv_screen_active(),"实际回复"));CHECK(snapshot((out/"voice-reply-after-audio-error.png").string(),true));
  // Native 412 profile: an external resolution during the local decision
  // must remove the waiting card while keeping the authenticated link alive.
  RioApproval pending{};pending.id=1;pending.expires_in_ms=15000;

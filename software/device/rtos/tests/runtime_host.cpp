@@ -20,7 +20,7 @@ RioDailySettings settings{50,0,1,80,0,420,-1};
 std::atomic<unsigned> storage_writes{0},clock_updates{0},alert_on{0},panel_updates{0};
 std::atomic<bool> invalid_prefs{false},settings_read{false},tts_subtitle{false};
 std::atomic<unsigned> tts_calls{0},play_calls{0},play_ends{0},play_stopped{0};
-std::atomic<bool> cancel_play{false},playing_busy{false};
+std::atomic<bool> cancel_play{false},playing_busy{false},fail_play{false},verified_audio_failure{false};
 std::atomic<unsigned> terminal_turns{0};bool stress_mode=false,speaker_alert_mode=false,power_idle_mode=false,gateway_retry_mode=false,prefs_retry_mode=false,prefs_permanent_mode=false,fitness_retry_mode=false,fitness_permanent_mode=false;
 std::atomic<unsigned> fitness_attempts{0},saved_health_count{0};
 std::atomic<unsigned> prefs_attempts{0},saved_volume{0};
@@ -51,7 +51,7 @@ void rio_app_input_plus(){assert_ui();settings.volume=65;model.volume=65;model.a
 void rio_app_input_minus(){assert_ui();minus_count++;if(speaker_alert_mode)model.alarm_ringing=false;if(cid){cid=0;if(hook)hook(RIO_ACT_STOP,1,77,0,false,hookctx);}}
 void rio_app_input_talk(bool p){assert_ui();if(p){++talk_start;cid=++next_id;if(hook&&!hook(RIO_ACT_TALK_START,1,77,cid,false,hookctx))cid=0;}else{++talk_end;if(cid&&hook)hook(RIO_ACT_TALK_END,1,77,cid,false,hookctx);}}
 uint32_t rio_app_conversation_id(){assert_ui();return cid;}
-bool rio_app_conversation_feedback(uint32_t e,uint32_t id,RioState,const char*,const char* t,bool){assert_ui();assert(e==1&&id==cid);if(t&&strstr(t,"reply-ready"))got_reply=true;if(t&&strlen(t)<184&&strstr(t,"字幕"))tts_subtitle=true;return true;}
+bool rio_app_conversation_feedback(uint32_t e,uint32_t id,RioState state,const char* status,const char* t,bool){if(state==RIO_IDLE&&status&&strstr(status,"audio output interrupted")&&t&&strstr(t,"reply-ready"))verified_audio_failure=true;assert_ui();assert(e==1&&id==cid);if(t&&strstr(t,"reply-ready"))got_reply=true;if(t&&strlen(t)<184&&strstr(t,"字幕"))tts_subtitle=true;return true;}
 bool rio_app_end_conversation_scoped(uint32_t e,uint32_t id){assert_ui();assert(e==1&&id==cid);cid=0;++terminal_turns;return true;}
 void rio_app_set_battery(uint8_t){assert_ui();}
 void rio_app_set_gps_sources(uint8_t mask){assert_ui();assert((mask&RIO_GPS_LOCAL)!=0);}
@@ -86,7 +86,7 @@ uint32_t now_ms(void*){return xTaskGetTickCount();}
 bool ready(void*){return true;}
 bool hash(const uint8_t*p,size_t n,uint8_t out[32]){return SHA256(p,n,out)!=nullptr;}
 bool play_begin(void*,uint32_t rate,size_t n){assert(std::this_thread::get_id()!=owner);assert(rate==24000&&n==(speaker_alert_mode?24000u:cancel_play?8192u:4u));play_calls++;playing_busy=true;return true;}
-bool play_write(void*,const int16_t* p,size_t n){assert(std::this_thread::get_id()!=owner);if(speaker_alert_mode){assert(n==480);bool nonzero=false;for(size_t i=0;i<n;i++){assert(p[i]>=-3000&&p[i]<=3000);nonzero|=p[i]!=0;}if(nonzero)tone_chunks++;vTaskDelay(20);return true;}assert(n==(cancel_play?512:4)&&p[0]==10);if(cancel_play)vTaskDelay(25);return true;}
+bool play_write(void*,const int16_t* p,size_t n){assert(std::this_thread::get_id()!=owner);if(speaker_alert_mode){assert(n==480);bool nonzero=false;for(size_t i=0;i<n;i++){assert(p[i]>=-3000&&p[i]<=3000);nonzero|=p[i]!=0;}if(nonzero)tone_chunks++;vTaskDelay(20);return true;}assert(n==(cancel_play?512:4)&&p[0]==10);if(cancel_play)vTaskDelay(25);return !fail_play.load();}
 void play_end(void*,bool stop){assert(std::this_thread::get_id()!=owner);playing_busy=false;if(!stop)play_ends++;else play_stopped++;}
 bool http(void*,const RioVoiceHttpRequest* req,RioVoiceHttpResponse* r,RioVoiceCancelCheck cancelled,void* ctx){
  assert(std::this_thread::get_id()!=owner);assert(req->remote_epoch==77);http_calls++;
@@ -243,14 +243,20 @@ int main(int argc,char** argv){
  assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return voice_begin>0;});vTaskDelay(40);
  assert(rio_rtos_post({RioInputKind::Ptt,0}));until([]{return http_inflight.load();});auto p=poll_count.load();vTaskDelay(65);assert(poll_count.load()>p+3);
  until([]{return got_reply.load();});assert(http_calls>=4&&voice_end==1);until([]{return tts_calls>=2&&play_ends>=2&&tts_subtitle.load();});
+ // The agent reply is already verified before speaker I/O. A physical
+ // output failure must retain that reply as text rather than erase it.
+ const auto completed=terminal_turns.load();const auto before_failure=play_stopped.load();fail_play=true;
+ assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return voice_begin>=2;});vTaskDelay(35);
+ assert(rio_rtos_post({RioInputKind::Ptt,0}));until([&]{return terminal_turns>completed&&play_stopped>before_failure;});
+ assert(verified_audio_failure.load());fail_play=false;
  // Stop during playback: no later TTS segment should execute. Every segment has its own request ID.
- cancel_play=true;assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return voice_begin>=2;});vTaskDelay(35);
- assert(rio_rtos_post({RioInputKind::Ptt,0}));until([]{return playing_busy.load();});auto before=tts_calls.load();
- rio_rtos_request_stop();until([]{return play_stopped>0;});vTaskDelay(60);assert(tts_calls==before);
+ cancel_play=true;assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return voice_begin>=3;});vTaskDelay(35);
+ assert(rio_rtos_post({RioInputKind::Ptt,0}));until([]{return playing_busy.load();});auto before=tts_calls.load();auto stopped_before=play_stopped.load();
+ rio_rtos_request_stop();until([&]{return play_stopped>stopped_before;});vTaskDelay(60);assert(tts_calls==before);
  cancel_play=false;
  // Flood navigation; PTT end is not queued and cannot be lost behind full navigation queue.
- assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return voice_begin>=3;});for(int i=0;i<400;i++)rio_rtos_post({RioInputKind::CrownTurn,1});
- rio_rtos_request_stop();until([]{return minus_count>1&&voice_end>=3;});
+ assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return voice_begin>=4;});for(int i=0;i<400;i++)rio_rtos_post({RioInputKind::CrownTurn,1});
+ rio_rtos_request_stop();until([]{return minus_count>1&&voice_end>=4;});
  assert(rio_rtos_stats().dropped_inputs>0);until([]{return sensor_count>0;});
  rio_rtos_shutdown();shim_join();assert(rio_rtos_stats().drained);assert(!rio_rtos_post({RioInputKind::Plus,0}));
  printf("PASS host threaded fixture: scoped GPS start/stop + fitness record persistence/corruption + RTC/settings/alerts; segmented TTS/UTF8 + digest + subtitle; one UI owner; bounded queue overflow; PTT release; real voice core + mocked ASR/plan; UI continues during blocked network; sensor mailbox; cooperative stop; no physical device. UI polls=%u dropped=%u voice events=%u\n",poll_count.load(),rio_rtos_stats().dropped_inputs,rio_rtos_stats().voice_events);

@@ -111,7 +111,7 @@ void process(RioVoice* v){
    // Unique idempotency key per segment; never reuse one ID for different text.
    char op[16];snprintf(op,sizeof op,"tts-%u",seq);rid(v,op,id);
    voice_json::Builder speech(body,HALF);
-   if(!json_body(v,speech,id,chunk,true)){wipe(samples,sizeof samples);wipe(chunk,sizeof chunk);fail(v,"Reply cannot be spoken");return;}
+   if(!json_body(v,speech,id,chunk,true)){wipe(samples,sizeof samples);wipe(chunk,sizeof chunk);finish(v,RIO_VOICE_ERROR,v->approval?"Awaiting approval; audio unavailable":"Reply ready; audio unavailable",v->reply);return;}
    notify(v,RIO_VOICE_PLANNING,"Preparing audio",chunk);
    RioVoiceHttpResponse tts{};tts.data=v->c.audio;tts.capacity=RIO_VOICE_PLAYBACK_MAX;
    v->used_audio=RIO_VOICE_PLAYBACK_MAX;
@@ -129,7 +129,10 @@ void process(RioVoice* v){
     if(stopped(v)){wipe(samples,sizeof samples);wipe(chunk,sizeof chunk);fail(v,"Voice stopped");return;}
     size_t count=std::min<size_t>((tts.used-i)/2,512);
     for(size_t j=0;j<count;j++){uint16_t q=(uint16_t)v->c.audio[i]|((uint16_t)v->c.audio[i+1]<<8);samples[j]=(int16_t)q;i+=2;}
-    if(!v->c.bsp.playback_write(v->c.bsp.ctx,samples,count)){wipe(samples,sizeof samples);wipe(chunk,sizeof chunk);fail(v,"Audio output interrupted");return;}
+    if(!v->c.bsp.playback_write(v->c.bsp.ctx,samples,count)){wipe(samples,sizeof samples);wipe(chunk,sizeof chunk);
+     if(stopped(v))fail(v,"Voice stopped");
+     else finish(v,RIO_VOICE_ERROR,v->approval?"Awaiting approval; audio output interrupted":"Reply ready; audio output interrupted",v->reply);
+     return;}
    }
    end_speaker(v,false);
    // Wipe exactly the full response buffer before another segment can reuse it.
@@ -137,7 +140,7 @@ void process(RioVoice* v){
  }
  wipe(samples,sizeof samples);
  if(stopped(v)){wipe(chunk,sizeof chunk);fail(v,"Voice stopped");return;}
- finish(v,RIO_VOICE_DONE,v->approval?"Awaiting approval":"Reply ready",chunk);wipe(chunk,sizeof chunk);
+ finish(v,RIO_VOICE_DONE,v->approval?"Awaiting approval":"Reply ready",v->reply);wipe(chunk,sizeof chunk);
 }
 }
 extern "C" {

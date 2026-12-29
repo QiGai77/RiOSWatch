@@ -38,7 +38,7 @@ uint8_t attachment_page=0;uint32_t preview_id=0, preview_task_id=0;
 alignas(4) uint8_t preview_pixels[160*160*2]{};lv_image_dsc_t preview_dsc{};bool preview_ready=false;
 uint32_t last_epoch=0,task_seq=0,attachment_seq=0,last_approval_id=0,next_request_id=0;
 struct SeenTask {uint32_t id,identity;};SeenTask seen[128]{};unsigned seen_count=0;
-bool chat_draft_invalid=false;
+bool chat_draft_invalid=false,voice_reply_recorded=false;
 // A reminder is created by request identity, not by a chat turn. Keep the
 // exact unconfirmed draft identity across explicit retries in this session.
 struct ScheduleRetry {uint32_t id;char wire[180];};
@@ -177,7 +177,7 @@ void doc_dispatch(uint32_t nonce,void*){request(RIO_ACT_DOCUMENT_REQUEST,nonce);
 void doc_back(void*){rio_app_dispatch(RIO_ACT_BACK,0,nullptr);}
 bool begin_conversation(){
  if(m.conversation_active)return false;if(next_conversation_id==UINT32_MAX)return false;
- conversation_id=++next_conversation_id;m.conversation_active=true;dirty=true;return true;
+ conversation_id=++next_conversation_id;voice_reply_recorded=false;m.conversation_active=true;dirty=true;return true;
 }
 void end_conversation(){
  m.conversation_active=false;conversation_id=0;m.speech_active=false;
@@ -972,7 +972,11 @@ bool rio_app_set_preview_rgb565(uint32_t epoch,uint32_t tid,uint32_t aid,uint16_
  std::memset(preview_pixels,0,sizeof preview_pixels);std::memcpy(preview_pixels,bytes,size);preview_dsc={};preview_dsc.header.magic=LV_IMAGE_HEADER_MAGIC;
  preview_dsc.header.cf=LV_COLOR_FORMAT_RGB565;preview_dsc.header.w=w;preview_dsc.header.h=h;preview_dsc.header.stride=w*2;preview_dsc.data_size=size;preview_dsc.data=preview_pixels;preview_ready=true;dirty=true;return true;
 }
-static void feedback_impl(RioState state,const char* status,const char* transcript,bool speaking){m.state=m.approval_valid?RIO_APPROVAL:state;m.speech_active=speaking||state==RIO_LISTENING;strcopy(m.status,status);strcopy(m.transcript,transcript);dirty=true;}
+static void feedback_impl(RioState state,const char* status,const char* transcript,bool speaking){m.state=m.approval_valid?RIO_APPROVAL:state;m.speech_active=speaking||state==RIO_LISTENING;
+ // Voice transport buffers are larger than these watch labels. A byte-wise
+ // copy could cut a multibyte character, including Mandarin subtitles.
+ (void)rio_chat_text::copy(m.status,sizeof m.status,status?status:"",true);
+ (void)rio_chat_text::copy(m.transcript,sizeof m.transcript,transcript?transcript:"",true,false,true);dirty=true;}
 bool rio_app_feedback_scoped(uint32_t epoch,RioState state,const char* status,const char* transcript,bool speaking){
  if(!scoped(epoch)||unsigned(state)>RIO_OFFLINE||m.conversation_active||speaking||state==RIO_LISTENING||state==RIO_SPEAKING||(transcript&&*transcript))return false;feedback_impl(state,status,transcript,false);return true;}
 bool rio_app_set_conversation_active(uint32_t epoch,bool active){if(!scoped(epoch))return false;if(active)return begin_conversation();if(!m.conversation_active)return false;end_conversation();update_background_state();return true;}
@@ -980,7 +984,12 @@ uint32_t rio_app_conversation_id(void){return m.conversation_active?conversation
 bool rio_app_end_conversation_scoped(uint32_t epoch,uint32_t id){if(!scoped(epoch)||!m.conversation_active||!id||id!=conversation_id)return false;end_conversation();update_background_state();return true;}
 bool rio_app_conversation_feedback(uint32_t epoch,uint32_t id,RioState state,const char* status,const char* transcript,bool speaking){
  if(!scoped(epoch)||!m.conversation_active||!id||id!=conversation_id||unsigned(state)>RIO_OFFLINE)return false;
- feedback_impl(state,status,transcript,speaking);return true;
+ feedback_impl(state,status,transcript,speaking);
+ // The voice worker supplies a verified reply on terminal success or on
+ // playback failure after a verified plan. Do not lose it when the speech
+ // overlay closes; the existing chat is the readable, scoped history.
+ if(state==RIO_IDLE&&!speaking&&!voice_reply_recorded&&transcript&&*transcript){append_chat(RIO_CHAT_RIO,transcript);voice_reply_recorded=true;}
+ return true;
 }
 void rio_app_feedback(RioState state,const char* status,const char* transcript,bool speaking){if(m.demo&&unsigned(state)<=RIO_OFFLINE)feedback_impl(state,status,transcript,speaking);}
 unsigned rio_app_copy_task_attachments(uint32_t task_id,RioAttachment* out,unsigned capacity){

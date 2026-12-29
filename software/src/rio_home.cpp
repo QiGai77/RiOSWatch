@@ -1,4 +1,5 @@
 #include "rio_ui.h"
+#include "rio_chat_text.h"
 #include "rio_ui_fonts.h"
 #include "rio_svg_native.h"
 #if __has_include("src/misc/cache/instance/lv_image_cache.h")
@@ -258,7 +259,7 @@ extern "C" void rio_home_refresh(lv_obj_t* view,const RioModel* model){
  if(off)snprintf(hint,sizeof hint,"Still works on your wrist");
  else if(approve)snprintf(hint,sizeof hint,"Review in Tasks");
  else if(done)snprintf(hint,sizeof hint,"Result is ready in Tasks");
- else if(speak&&model->transcript[0])snprintf(hint,sizeof hint,"%.180s",model->transcript);
+ else if(speak&&model->transcript[0])(void)rio_chat_text::copy(hint,sizeof hint,model->transcript,true);
  else if(speak)snprintf(hint,sizeof hint,"Tap to stop");
  else if(music(h))snprintf(hint,sizeof hint,"%.63s",model->track);
  else if(focus&&active(h)&&state!=RIO_THINKING&&focus->progress>=0&&focus->progress<=100)snprintf(hint,sizeof hint,count>1?"%d%% done · %u active":"%d%% done",focus->progress,count);
