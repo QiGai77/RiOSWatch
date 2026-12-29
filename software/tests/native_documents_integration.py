@@ -21,8 +21,13 @@ with tempfile.TemporaryDirectory(prefix="rios-doc-native-") as t:
             p.draw_rect(fitz.Rect(*rect),color=color,fill=color)
     pdf.save(authorized/"a-report-very-long-filename-for-watch.pdf");pdf.close()
     token=secrets.token_urlsafe(32);s=serve(tmp/"gateway-work",token,port=0,provider=Provider(),step_delay=.02)
-    routes=install(s,authorized);slow_root=threading.Event();root_entered=threading.Event();root_release=threading.Event();handler=s.RequestHandlerClass
+    routes=install(s,authorized);slow_root=threading.Event();root_entered=threading.Event();root_release=threading.Event();handler=s.RequestHandlerClass;plans=[];plan_lock=threading.Lock()
     class DelayDocument(handler):
+        def data(self):
+            data=super().data()
+            if self.path=="/v1/plan":
+                with plan_lock:plans.append(data["message"])
+            return data
         def route(self,method):
             if method=="GET" and self.path=="/v1/documents/root" and slow_root.is_set():
                 root_entered.set();root_release.wait(8)
@@ -109,9 +114,20 @@ with tempfile.TemporaryDirectory(prefix="rios-doc-native-") as t:
             deadline=time.monotonic()+1.6
             while s.gateway.task_record(working_id)["state"]!="cancelled" and time.monotonic()<deadline:time.sleep(.025)
             assert s.gateway.task_record(working_id)["state"]=="cancelled","slow document blocked real task Stop"
-            assert not root_release.is_set();root_release.set();stdout,stderr=proc.communicate(f"gateway-sync\ngateway-sync\nassert-task-state {working_id} CANCELLED\nassert-page TASKS\nquit\n",timeout=15)
+            # Chat shares the document worker, but stopping a locally
+            # queued (never sent) request must free the slot for a new chat.
+            queued=out/"native-doc-chat-queued.png";queued.unlink(missing_ok=True)
+            proc.stdin.write('gateway-chat "remind me in 1 min to cancelled queued fixture"\ndispatch STOP\ngateway-chat "remind me in 1 min to fresh queued fixture"\nsnapshot '+queued.name+'\n');proc.stdin.flush()
+            deadline=time.monotonic()+3
+            while not queued.exists() and proc.poll() is None and time.monotonic()<deadline:time.sleep(.025)
+            assert queued.exists(),"native queued chat barrier"
+            with plan_lock:assert not plans,plans
+            assert not root_release.is_set();root_release.set();stdout,stderr=proc.communicate(f"gateway-chat-sync\ngateway-sync\ngateway-sync\nassert-task-state {working_id} CANCELLED\nassert-page TASKS\nquit\n",timeout=15)
             assert proc.returncode==0,stdout+stderr
-            print("PASS real slow document request did not delay actual native task Stop")
+            with plan_lock:assert plans==["remind me in 1 min to fresh queued fixture"],plans
+            titles=[row["title"] for row in s.gateway.personal.reminders.list()]
+            assert titles.count("fresh queued fixture")==1 and "cancelled queued fixture" not in titles,titles
+            print("PASS real slow document request did not delay actual native task Stop; cancelled queued chat freed slot, fresh chat committed exactly once")
         finally:
             root_release.set();slow_root.clear();s.gateway.delay=.02
             if proc.poll() is None:proc.kill();proc.communicate()

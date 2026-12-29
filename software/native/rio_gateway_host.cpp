@@ -418,7 +418,12 @@ struct RioGatewayHost::Impl {
     // fails; the gateway still requires exact approval before any task runs.
     void stop_chat(){
       {std::lock_guard lk(mutex);cancel_chat.store(true);
-       if(current_chat){
+       // The shared worker may still be fetching a document. If it has
+       // not taken this chat, cancel the local queue slot immediately.
+       // Under the same mutex, absence of a taken job proves no HTTP
+       // request can have been sent, so do not manufacture a remote cancel.
+       if(chat_work){chat_work.reset();current_chat.reset();chat_busy=false;++chat_done;}
+       else if(current_chat){
         if(cancel_work.size()<8)cancel_work.push_back(std::move(*current_chat));
         current_chat.reset();
        }}
