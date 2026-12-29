@@ -39,12 +39,20 @@ alignas(4) uint8_t preview_pixels[160*160*2]{};lv_image_dsc_t preview_dsc{};bool
 uint32_t last_epoch=0,task_seq=0,attachment_seq=0,last_approval_id=0,next_request_id=0;
 struct SeenTask {uint32_t id,identity;};SeenTask seen[128]{};unsigned seen_count=0;
 bool chat_draft_invalid=false,voice_reply_recorded=false;
-// A reminder is created by request identity, not by a chat turn. Keep the
-// exact unconfirmed draft identity across explicit retries in this session.
-struct ScheduleRetry {uint32_t id;char wire[180];};
+// A reminder is created by request identity, not by a chat turn. On a
+// verified same-remote transport reconnect keep only bounded submitted
+// request metadata, not the draft bytes. The gateway still compares the
+// exact full request on retry; this local fingerprint grants no authority.
+struct ScheduleRetry {uint32_t id,origin;uint64_t fingerprint;uint16_t length;uint8_t kind;char wire[180];};
 ScheduleRetry schedule_retries[4]{};uint32_t next_schedule_id=0;
 ScheduleRetry* schedule_retry(uint32_t id){for(auto& row:schedule_retries)if(id&&row.id==id)return &row;return nullptr;}
-bool schedule_wire(const char* wire){return !std::strncmp(wire,"action\ndaily_reminder\n",22)||!std::strncmp(wire,"action\nweekly_reminder\n",23);}
+uint8_t schedule_kind(const char* wire){return !std::strncmp(wire,"action\ndaily_reminder\n",22)?1:!std::strncmp(wire,"action\nweekly_reminder\n",23)?2:0;}
+uint64_t schedule_fingerprint(const char* wire){uint64_t hash=14695981039346656037ULL;for(auto p=reinterpret_cast<const unsigned char*>(wire);*p;++p)hash=(hash^*p)*1099511628211ULL;return hash;}
+void clear_schedule_retries(bool retain=false){
+ m.profile_action_request_id=m.profile_action_origin_epoch=0;
+ if(retain){for(auto& row:schedule_retries)std::memset(row.wire,0,sizeof row.wire);}
+ else{next_schedule_id=0;std::memset(schedule_retries,0,sizeof schedule_retries);}
+}
 
 rio_review::Gate approval_review;uint32_t approval_initial_ms=0;bool approval_decision_unconfirmed=false;uint32_t conversation_id=0,next_conversation_id=0,next_chat_turn=0;
 struct Pending {uint32_t task_id=0,request_id=0,remaining=0;uint8_t op=0;bool ack=false;};
@@ -72,7 +80,7 @@ Pending* find_pending(uint32_t id){for(auto& p:pending)if(p.task_id==id&&p.op)re
 void clear_pending(uint32_t id){for(auto& p:pending)if(p.task_id==id){p={};if(auto*t=task(id))t->pending=0;}}
 void clear_approval(){reset_approval_review();approval_decision_unconfirmed=false;m.approval={};m.approval_valid=m.approval_decision_pending=false;if(m.page==RIO_APPROVAL_DETAIL)go(RIO_TASKS);if(m.state==RIO_APPROVAL)m.state=m.online?RIO_IDLE:RIO_OFFLINE;}
 void clear_cues(){offline_cues.clear();m.offline_cue_count=0;m.offline_ringing=false;dirty=true;}
-void clear_service_data(){
+void clear_service_data(bool retain_schedule=false){
  notice_banner_ms=0;notice_wake_pending=false;m.island_transfer={};m.island_navigation={};
  qread=qwrite=0; m.watch_services={};m.watch_services.music_volume=255;m.watch_services.music_position_ms=-1;m.watch_services_seq=0;strcopy(m.track,"");strcopy(m.artist,"");m.playing=false; std::memset(m.tasks,0,sizeof m.tasks);m.task_count=0;m.selected_task=0;m.task_detail_open=false;
  std::memset(files,0,sizeof files);file_count=attachment_page=0;clear_preview();
@@ -81,7 +89,7 @@ void clear_service_data(){
  std::memset(m.chat,0,sizeof m.chat);m.chat_count=0;m.chat_busy=false;m.profile_busy=false;m.chat_model[0]=m.chat_base[0]=m.chat_style[0]=0;m.chat_turn=0;
  std::memset(m.chat_draft,0,sizeof m.chat_draft);std::memset(m.chat_outgoing,0,sizeof m.chat_outgoing);
  std::memset(m.chat_status,0,sizeof m.chat_status);chat_draft_invalid=false;
- next_chat_turn=0;next_schedule_id=m.profile_action_request_id=0;std::memset(schedule_retries,0,sizeof schedule_retries);++m.chat_session_revision;
+ next_chat_turn=0;clear_schedule_retries(retain_schedule);++m.chat_session_revision;
  if(m.page==RIO_ATTACHMENTS)go(RIO_TASKS);if(m.page==RIO_DOCUMENTS)go(RIO_APPS);task_seq=attachment_seq=last_approval_id=next_request_id=0;seen_count=0;std::memset(seen,0,sizeof seen);
 }
 const RioAttachment* attachment(uint32_t tid,uint32_t id){for(unsigned i=0;i<file_count;++i)if(files[i].task_id==tid&&files[i].id==id)return &files[i];return nullptr;}
@@ -132,8 +140,8 @@ bool finish_chat(bool ok,const char* text,const char* status){
  if(m.profile_busy){
   m.profile_busy=false;
   if(m.profile_action_request_id){
-   auto* retry=schedule_retry(m.profile_action_request_id);m.profile_action_request_id=0;
-   const char* expected=retry&&!std::strncmp(retry->wire,"action\ndaily_reminder\n",22)?"action\ndaily_reminder":"action\nweekly_reminder";
+   auto* retry=schedule_retry(m.profile_action_request_id);m.profile_action_request_id=m.profile_action_origin_epoch=0;
+   const char* expected=retry&&retry->kind==1?"action\ndaily_reminder":"action\nweekly_reminder";
    if(retry&&ok&&text&&!std::strcmp(text,expected)){
     *retry={};strcopy(m.chat_status,"Saved on gateway");
    }else strcopy(m.chat_status,"Save unconfirmed; retry same");
@@ -338,7 +346,7 @@ void process(Event e){
     else request_task(e.action,*t);
    }break;
  case RIO_ACT_STOP:
-   if(!e.value&&m.chat_busy){request(e.action,0);m.profile_action_request_id=0;m.chat_busy=m.profile_busy=false;m.chat_turn=0;std::memset(m.chat_outgoing,0,sizeof m.chat_outgoing);append_chat(RIO_CHAT_NOTICE,"Stopped by user");strcopy(m.chat_status,"Stopped locally");m.state=m.online||m.demo?RIO_IDLE:RIO_OFFLINE;}
+   if(!e.value&&m.chat_busy){request(e.action,0);m.profile_action_request_id=m.profile_action_origin_epoch=0;m.chat_busy=m.profile_busy=false;m.chat_turn=0;std::memset(m.chat_outgoing,0,sizeof m.chat_outgoing);append_chat(RIO_CHAT_NOTICE,"Stopped by user");strcopy(m.chat_status,"Stopped locally");m.state=m.online||m.demo?RIO_IDLE:RIO_OFFLINE;}
    else if(!e.value&&(m.conversation_active||m.speech_active||m.state==RIO_SPEAKING)){end_conversation();request(e.action,0);local_status(m.demo?"Demo speech stopped":"Stopping conversation");}
    else if(e.value && !m.conversation_active && t && t->id==m.selected_task && t->can_stop&&!t->pending&&(t->state==RIO_TASK_RUNNING||t->state==RIO_TASK_PAUSED)){
     if(m.demo){t->state=RIO_TASK_CANCELLED;t->can_stop=t->can_resume=false;local_status("Demo task stopped");}
@@ -824,14 +832,14 @@ void rio_app_set_service(RioServiceHook,void*,bool){ /* unscoped connection cann
 }
 static bool service_session(RioServiceHook h,void*ctx,bool connected,uint32_t epoch,bool retain_cues){
  if(m.demo||!epoch)return false;
- if(!connected){if(!scoped(epoch))return false;hook=nullptr;hook_ctx=nullptr;m.online=false;m.service_epoch=0;clear_service_data();if(!retain_cues)clear_cues();m.state=RIO_OFFLINE;local_status("Connect RIO gateway");return true;}
+ if(!connected){if(!scoped(epoch))return false;hook=nullptr;hook_ctx=nullptr;m.online=false;m.service_epoch=0;clear_service_data(retain_cues);if(!retain_cues)clear_cues();m.state=RIO_OFFLINE;local_status("Connect RIO gateway");return true;}
  if(scoped(epoch))return h==hook&&ctx==hook_ctx;
  if(!h||epoch<=last_epoch)return false;
- clear_service_data();if(!retain_cues)clear_cues();else m.offline_ringing=false;last_epoch=epoch;m.service_epoch=epoch;hook=h;hook_ctx=ctx;m.online=true;if(m.profile_configured){m.profile_pending_sync=true;profile_sync_epoch=0;}m.state=RIO_IDLE;local_status("Ready");return true;
+ clear_service_data(retain_cues);if(!retain_cues)clear_cues();else m.offline_ringing=false;last_epoch=epoch;m.service_epoch=epoch;hook=h;hook_ctx=ctx;m.online=true;if(m.profile_configured){m.profile_pending_sync=true;profile_sync_epoch=0;}m.state=RIO_IDLE;local_status("Ready");return true;
 }
 bool rio_app_set_service_session(RioServiceHook h,void*ctx,bool connected,uint32_t epoch){return service_session(h,ctx,connected,epoch,false);}
 bool rio_app_set_service_session_transport(RioServiceHook h,void*ctx,bool connected,uint32_t epoch){return service_session(h,ctx,connected,epoch,true);}
-void rio_app_clear_offline_cues(){clear_cues();}
+void rio_app_clear_offline_cues(){clear_cues();if(!m.online)clear_schedule_retries();}
 static bool svc_status(RioDataStatus v){return unsigned(v)<=RIO_DATA_STALE;}
 static bool svc_number(RioServiceNumber n,float lo,float hi){return svc_status(n.status)&&(n.status==RIO_DATA_UNAVAILABLE||(std::isfinite(n.value)&&n.value>=lo&&n.value<=hi));}
 static bool svc_text(const char* s,size_t n){return has_nul(s,n)&&(!*s||visible_text(s,n));}
@@ -1023,16 +1031,21 @@ void rio_app_set_chat_draft(const char* text){
 }
 bool rio_app_profile(const char* wire){
  if(!wire||!hook||m.demo||!m.online||m.chat_busy||std::strlen(wire)>512)return false;
- m.profile_action_request_id=0;
- if(schedule_wire(wire)){
-  if(std::strlen(wire)>=sizeof schedule_retries[0].wire)return false;
+ m.profile_action_request_id=m.profile_action_origin_epoch=0;
+ const auto kind=schedule_kind(wire);
+ if(kind){
+  const size_t length=std::strlen(wire);if(length>=sizeof schedule_retries[0].wire)return false;
+  const uint64_t fingerprint=schedule_fingerprint(wire);
   ScheduleRetry *match=nullptr,*free=nullptr;
-  for(auto& row:schedule_retries){if(row.id&&!std::strcmp(row.wire,wire))match=&row;else if(!row.id&&!free)free=&row;}
+  for(auto& row:schedule_retries){
+   if(row.id&&row.kind==kind&&row.length==length&&row.fingerprint==fingerprint&&(!row.wire[0]||!std::strcmp(row.wire,wire)))match=&row;
+   else if(!row.id&&!free)free=&row;
+  }
   if(!match){
    if(!free||next_schedule_id==UINT32_MAX){strcopy(m.chat_status,"Check earlier reminder saves");dirty=true;return false;}
-   match=free;match->id=++next_schedule_id;strcopy(match->wire,wire);
+   match=free;match->id=++next_schedule_id;match->origin=m.service_epoch;match->kind=kind;match->length=uint16_t(length);match->fingerprint=fingerprint;
   }
-  m.profile_action_request_id=match->id;
+  strcopy(match->wire,wire);m.profile_action_request_id=match->id;m.profile_action_origin_epoch=match->origin;
  }
  m.profile_busy=m.chat_busy=true;m.chat_turn=0;strcopy(m.chat_outgoing,wire);
  strcopy(m.chat_status,"Saving");request(RIO_ACT_CHAT_SEND,1);
@@ -1050,7 +1063,7 @@ bool rio_app_chat_reply_scoped(uint32_t epoch,uint32_t turn,bool ok,const char* 
  return finish_chat(ok,text,status);
 }
 bool rio_app_chat_abort_scoped(uint32_t epoch,const char* status){
- if(!scoped(epoch)||!m.chat_busy)return false;m.profile_action_request_id=0;m.chat_busy=m.profile_busy=false;m.chat_turn=0;std::memset(m.chat_outgoing,0,sizeof m.chat_outgoing);
+ if(!scoped(epoch)||!m.chat_busy)return false;m.profile_action_request_id=m.profile_action_origin_epoch=0;m.chat_busy=m.profile_busy=false;m.chat_turn=0;std::memset(m.chat_outgoing,0,sizeof m.chat_outgoing);
  append_chat(RIO_CHAT_NOTICE,status&&*status?status:"Model unavailable");strcopy(m.chat_status,status&&*status?status:"Model unavailable");
  m.state=m.online||m.demo?RIO_IDLE:RIO_OFFLINE;update_background_state();dirty=true;return true;
 }

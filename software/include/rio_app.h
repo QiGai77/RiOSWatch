@@ -54,7 +54,8 @@ bool rio_app_set_attachments(const RioAttachment* entries,uint8_t count);
  * executes on the UI thread: enqueue work; never block or execute inline.
  * ID space is nonzero uint32; new IDs in each epoch must never be reused. */
 bool rio_app_set_service_session(RioServiceHook hook,void* ctx,bool connected,uint32_t epoch);
-/* Only a trusted adapter may retain generic opted-in cues across transport loss and
+/* Only a trusted adapter may retain generic opted-in cues and bounded submitted
+ * reminder replay identities (not their raw draft bytes) across transport loss and
  * reconnect to the same authenticated remote epoch/config. Never retain on sign-out,
  * credential or identity change. All other service data is cleared as before. */
 bool rio_app_set_service_session_transport(RioServiceHook hook,void* ctx,bool connected,uint32_t epoch);

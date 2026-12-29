@@ -79,7 +79,7 @@ typedef struct {
  uint32_t service_epoch,watch_services_seq;RioWatchServices watch_services; RioApproval approval; bool approval_valid,approval_decision_pending,conversation_active;
  RioCalc calc; RioLocalSensors local_sensors; RioFitnessView fitness; bool flashlight,dnd,calendar_agenda,display_control_available,alert_output_available,prefs_storage_available,prefs_storage_error; uint8_t brightness;
  RioApp app; uint16_t timer_seconds, timer_total_seconds, alarm_minutes; bool alarm_enabled, timer_running, timer_active, stopwatch_running; uint32_t stopwatch_seconds;uint8_t stopwatch_centi,stopwatch_lap_count;uint32_t stopwatch_laps[5],stopwatch_lap_base;
- RioChatMessage chat[RIO_MAX_CHAT_MESSAGES];uint8_t chat_count;bool chat_busy,profile_busy;char chat_model[96],chat_base[180],chat_style[64];uint32_t chat_turn,chat_session_revision,profile_action_request_id;char chat_draft[513],chat_outgoing[513],chat_status[96];
+ RioChatMessage chat[RIO_MAX_CHAT_MESSAGES];uint8_t chat_count;bool chat_busy,profile_busy;char chat_model[96],chat_base[180],chat_style[64];uint32_t chat_turn,chat_session_revision,profile_action_request_id,profile_action_origin_epoch;char chat_draft[513],chat_outgoing[513],chat_status[96];
 } RioModel;
 typedef void (*RioDispatch)(RioAction action, uint32_t value, void *ctx);
 typedef struct {RioDispatch dispatch;void* ctx;void (*chat_draft)(const char*,void*);} RioCallbacks;

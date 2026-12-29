@@ -190,7 +190,7 @@ struct RioGatewayHost::Impl {
     uint64_t requests=0;std::string nonce;uint32_t watch_seq=0,next_watch_id=0;
     std::map<std::string,uint32_t> notice_ids,track_ids;
     json last_watch;bool watch_paused=false;uint32_t proposal_id=0;std::string proposal_digest;bool terminate=false,online=false,refresh_requested=false;
-    struct Chat {uint32_t remote_epoch,local_epoch,turn;std::string text,rid;bool profile=false;};
+    struct Chat {uint32_t remote_epoch,local_epoch,turn;std::string text,rid;bool profile=false;uint32_t origin_epoch=0;};
     struct ChatReply {uint32_t local_epoch,turn;bool ok;std::string text;std::string label;};
     struct ChatIdentity {uint32_t remote_epoch,local_epoch,turn;std::string rid;};
     std::optional<Chat> chat_work;std::optional<Event> doc_work;std::optional<ChatReply> chat_reply;std::optional<ChatIdentity> current_chat;
@@ -457,7 +457,7 @@ struct RioGatewayHost::Impl {
              if(chat_work){c=std::move(*chat_work);chat_work.reset();}
              else{document=std::move(doc_work);doc_work.reset();}}
             if(document){run_document(*document);continue;}
-            json body={{"request_id",c.rid},{"conversation_id","watch-"+nonce+"-"+std::to_string(c.local_epoch)},{"message",c.text},{"session_epoch",c.remote_epoch}};
+            json body={{"request_id",c.rid},{"conversation_id","watch-"+nonce+"-"+std::to_string(c.origin_epoch?c.origin_epoch:c.local_epoch)},{"message",c.text},{"session_epoch",c.remote_epoch}};
             const bool attempted=!cancel_chat.load();
             auto r=attempted?request(c.profile?(c.text.rfind("action\n",0)==0?"/v1/watch/action":"/v1/watch/profile"):"/v1/plan",&body,c.remote_epoch,24000,true):Reply{};
             // A free-form plan may commit a local fast path before losing
@@ -688,10 +688,11 @@ bool RioGatewayHost::start_chat(std::string text){
     uint32_t turn=0;
     {std::lock_guard lk(i.mutex);if(i.chat_busy||i.cancel_work.size()>=8||i.result!=Impl::Result::Online)return false;
      if(!rio_app_chat_started_scoped(i.local_epoch,&turn)||!turn)return false;
-     const auto action_id=rio_app_model()->profile_action_request_id;
-     const auto rid=action_id?i.nonce+"-schedule-"+std::to_string(i.local_epoch)+"-"+std::to_string(action_id):i.nonce+"-chat-"+std::to_string(++i.requests);
+     const auto* model=rio_app_model();const auto action_id=model->profile_action_request_id;
+     const auto origin=action_id&&model->profile_action_origin_epoch?model->profile_action_origin_epoch:i.local_epoch;
+     const auto rid=action_id?i.nonce+"-schedule-"+std::to_string(origin)+"-"+std::to_string(action_id):i.nonce+"-chat-"+std::to_string(++i.requests);
      i.cancel_chat.store(false);i.chat_busy=true;i.chat_work=Impl::Chat{i.applied_epoch,i.local_epoch,turn,std::move(text),rid};
-     i.chat_work->profile=rio_app_model()->profile_busy;
+     i.chat_work->profile=model->profile_busy;i.chat_work->origin_epoch=origin;
      i.current_chat=Impl::ChatIdentity{i.applied_epoch,i.local_epoch,turn,i.chat_work->rid};}
     i.cv.notify_all();return true;
 }

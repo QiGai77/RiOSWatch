@@ -22,7 +22,7 @@ struct Event {uint32_t remote,local,task,nonce,generation;bool resume,approval;c
 struct Result {enum Type:uint8_t{Lost,Snap,Ack} type;uint32_t generation;rio_wire::Snap snap;Event event;bool accepted;};
 Config cfg{};
 QueueHandle_t events=nullptr,results=nullptr,previews=nullptr,watches=nullptr,documents=nullptr,chatq=nullptr,chat_replies=nullptr,cancelq=nullptr,wakeq=nullptr,doc_events=nullptr,control_events=nullptr;
-struct ChatJob {uint32_t local,generation,remote,turn;char text[513];bool profile=false;uint32_t action_id=0;};
+struct ChatJob {uint32_t local,generation,remote,turn;char text[513];bool profile=false;uint32_t action_id=0,action_origin=0;};
 struct ChatReply {uint32_t local,generation,remote,turn;bool ok;char text[RIO_CHAT_TEXT],status[64];};
 struct CancelJob {uint32_t remote;uint8_t tries;char rid[80];};
 bool push(const Result& r);
@@ -147,10 +147,11 @@ void run_chat_job(const ChatJob& j){
  ChatReply r{};r.local=j.local;r.remote=j.remote;r.turn=j.turn;r.generation=j.generation;
  if(body&&reply){
   char esc[1050],rid[80];
-  if(j.action_id)snprintf(rid,sizeof rid,"mcu-schedule-%08lx-%08lx-%08lx",(unsigned long)request_tag,(unsigned long)j.local,(unsigned long)j.action_id);
+  const uint32_t origin=j.action_id&&j.action_origin?j.action_origin:j.local;
+  if(j.action_id)snprintf(rid,sizeof rid,"mcu-schedule-%08lx-%08lx-%08lx",(unsigned long)request_tag,(unsigned long)origin,(unsigned long)j.action_id);
   else chat_request_id(j.local,j.turn,rid);
   size_t n=json_escape(j.text,esc,sizeof esc);
-  int need=n?snprintf(body.get(),1400,"{\"request_id\":\"%s\",\"session_epoch\":%lu,\"conversation_id\":\"watch-%08lx-%08lx\",\"message\":\"%s\"}",rid,(unsigned long)j.remote,(unsigned long)request_tag,(unsigned long)j.local,esc):0;
+  int need=n?snprintf(body.get(),1400,"{\"request_id\":\"%s\",\"session_epoch\":%lu,\"conversation_id\":\"watch-%08lx-%08lx\",\"message\":\"%s\"}",rid,(unsigned long)j.remote,(unsigned long)request_tag,(unsigned long)origin,esc):0;
   size_t got=0;int status=0;
   bool attempted=false;
   bool sent=need>0&&need<1400&&http(j.profile?(!strncmp(j.text,"action\n",7)?"/v1/watch/action":"/v1/watch/profile"):"/v1/plan",body.get(),reply,got,status,j.remote,rio_wire::MAX_BODY,false,nullptr,24000,true,&j,&attempted);
@@ -383,7 +384,7 @@ void hook(RioAction action,uint32_t id,void*){
  }
  if(action==RIO_ACT_CHAT_SEND){
     uint32_t turn=0;if(!rio_app_chat_started_scoped(local_epoch,&turn)){rio_app_chat_abort_scoped(local_epoch,"Gateway link busy");return;}
-    ChatJob cj{local_epoch,generation.load(),remote_epoch,turn,{}};cj.profile=id==1;cj.action_id=rio_app_model()->profile_action_request_id;strncpy(cj.text,rio_app_model()->chat_outgoing,sizeof cj.text-1);cj.text[sizeof cj.text-1]=0;
+    ChatJob cj{local_epoch,generation.load(),remote_epoch,turn,{}};cj.profile=id==1;cj.action_id=rio_app_model()->profile_action_request_id;cj.action_origin=rio_app_model()->profile_action_origin_epoch;strncpy(cj.text,rio_app_model()->chat_outgoing,sizeof cj.text-1);cj.text[sizeof cj.text-1]=0;
     if(!remote_epoch||!live.load()||seen_generation!=generation.load()||!chatq){
       rio_app_chat_abort_scoped(local_epoch,"Gateway link busy");return;
     }

@@ -9,12 +9,16 @@ with tempfile.TemporaryDirectory() as tmp:
     root=Path(tmp);token=secrets.token_urlsafe(32);srv=serve(root/"work",token,port=0)
     # Let the real gateway commit the first owner action, then lose its reply.
     # The next Save must reuse its identity, not create a second reminder.
-    base=srv.RequestHandlerClass;actions=[];receipts=[];plan_receipts=[];lock=threading.Lock()
+    base=srv.RequestHandlerClass;actions=[];receipts=[];plan_receipts=[];lock=threading.Lock();reconnect_mode=threading.Event();offline=threading.Event();reconnect_commit=threading.Event()
     class LoseScheduleReceipt(base):
+        def route(self,method):
+            if self.path=="/v1/snapshot" and offline.is_set():
+                time.sleep(2.2);self.close_connection=True;return
+            return super().route(method)
         def data(self):
             data=super().data()
             if self.path=="/v1/watch/action":
-                with lock:actions.append((data["request_id"],data["message"]))
+                with lock:actions.append((data["request_id"],data["conversation_id"],data["message"]))
             return data
         def send_json(self,status,value):
             if self.path=="/v1/plan" and status==200:
@@ -23,6 +27,8 @@ with tempfile.TemporaryDirectory() as tmp:
             if self.path=="/v1/watch/action" and status==200:
                 with lock:
                     receipts.append(value);first=len(receipts)==1
+                if reconnect_mode.is_set() and not reconnect_commit.is_set():
+                    offline.set();reconnect_commit.set();self.close_connection=True;self.connection.shutdown(socket.SHUT_RDWR);return
                 if first:
                     self.close_connection=True;self.connection.shutdown(socket.SHUT_RDWR);return
             return super().send_json(status,value)
@@ -51,6 +57,30 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len(actions)==2 and actions[0]==actions[1] and len(receipts)==2,actions
         assert len(srv.gateway.personal.automations.list()["rules"])==1
         print("PASS native 412 reminder: actual gateway commit, lost response, same request identity, one durable rule")
+        # Same authenticated remote reconnects after a committed Save whose
+        # receipt and next snapshot were lost. Keep only retry identity, not
+        # the old scope's sensitive service data.
+        reconnect_mode.set()
+        native=subprocess.Popen([str(host),"--panel-pixels","--gateway",f"http://127.0.0.1:{srv.server_address[1]}","--interactive"],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        def send(lines):
+            native.stdin.write("\n".join(lines)+"\n");native.stdin.flush()
+        def stage(name,lines):
+            marker=root/name;send(lines+["snapshot "+str(marker)]);end=time.monotonic()+10
+            while not marker.exists() and native.poll() is None and time.monotonic()<end:time.sleep(.02)
+            assert marker.exists(),name
+        try:
+            send(["assert-online 1","dispatch APPS","dispatch DETAIL 27","gateway-sync","gateway-sync","tap 206 318","tap 206 109","tap 265 329"])
+            assert reconnect_commit.wait(5),"initial reconnect commit missing"
+            stage("schedule-offline.png",["gateway-check","assert-online 0"]);offline.clear()
+            stage("schedule-reconnected.png",["gateway-sync","gateway-sync","assert-online 1"])
+            send(["tap 265 329","gateway-chat-sync","gateway-sync","quit"])
+            stdout,stderr=native.communicate(timeout=15);assert native.returncode==0,stdout+stderr
+            assert len(actions)==4 and actions[2]==actions[3] and len(receipts)==4,actions
+            assert len(srv.gateway.personal.automations.list()["rules"])==2
+        finally:
+            offline.clear();reconnect_mode.clear()
+            if native.poll() is None:native.kill();native.communicate(timeout=5)
+        print("PASS native 412 reminder: lost receipt + transport reconnect + exact request replay, one new durable rule")
         # A free-form plan can execute a real quick reminder before losing
         # the response. The watch must not misreport model failure or replay it.
         plan=root/"lost-plan.txt";plan.write_text('assert-online 1\ngateway-chat "remind me in 1 min to voice-link fixture"\ngateway-chat-sync\ngateway-sync\nassert-chat-last 2 "Plan outcome unconfirmed; check Tasks or schedules"\nsnapshot plan-unconfirmed.png\nquit\n')

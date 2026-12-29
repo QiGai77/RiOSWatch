@@ -370,5 +370,19 @@ int main(int argc,char**argv){
  CHECK(rio_app_model()->approval_valid&&!rio_app_model()->approval_decision_pending&&rio_app_model()->approval.expires_in_ms<=expiry&&calls.size()==old_calls+1);
  action(RIO_ACT_APPROVE_CONFIRM,1);CHECK(calls.size()==old_calls+1);action(RIO_ACT_APPROVE,1);action(RIO_ACT_APPROVE_CONFIRM,1);CHECK(calls.size()==old_calls+2&&rio_app_model()->approval_decision_pending);
  CHECK(rio_app_revoke_approval_scoped(1,1)&&!rio_app_model()->approval_valid);CHECK(!rio_app_approval_result(1,1,true));
+ // Disconnected transport may retry only the exact action under its
+ // original identity; hard scope changes must discard that identity.
+ CHECK(rio_app_profile(reminder));const auto reconnect_id=rio_app_model()->profile_action_request_id;
+ CHECK(reconnect_id&&rio_app_model()->profile_action_origin_epoch==1&&rio_app_chat_started_scoped(1,&schedule_turn));
+ CHECK(rio_app_chat_reply_scoped(1,schedule_turn,false,"","Lost response"));
+ CHECK(rio_app_set_service_session_transport(nullptr,nullptr,false,1));
+ CHECK(rio_app_set_service_session_transport(hook,nullptr,true,2));
+ CHECK(rio_app_profile(reminder)&&rio_app_model()->profile_action_request_id==reconnect_id&&rio_app_model()->profile_action_origin_epoch==1);
+ CHECK(rio_app_chat_started_scoped(2,&schedule_turn)&&!rio_app_chat_reply_scoped(1,schedule_turn,true,"action\ndaily_reminder","RIO"));
+ CHECK(rio_app_chat_reply_scoped(2,schedule_turn,true,"action\ndaily_reminder","RIO"));
+ CHECK(rio_app_profile(reminder)&&rio_app_model()->profile_action_request_id!=reconnect_id&&rio_app_model()->profile_action_origin_epoch==2);
+ CHECK(rio_app_set_service_session(nullptr,nullptr,false,2));
+ CHECK(rio_app_set_service_session(hook,nullptr,true,3));
+ CHECK(rio_app_profile(reminder)&&rio_app_model()->profile_action_origin_epoch==3);
  std::cout<<"PASS scoped service isolation, captured IDs, pending receipts, exact approval/reject/expiry/replay, attachment pagination, real RGB565 payload, disconnect and reappearance\n";shutdown();return 0;
 }

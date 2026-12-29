@@ -227,8 +227,10 @@ int main(int argc,char** argv){
  }
  if(argc==2&&!strcmp(argv[1],"schedule_identity")){
   schedule_mode=true;assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq;});
-  auto submit=[&](uint32_t logical){model.profile_action_request_id=logical;model.chat_busy=model.profile_busy=true;model.chat_turn=0;std::strcpy(model.chat_outgoing,"action\ndaily_reminder\n600\n0\nDaily reminder\nconfirm");ui_hook(RIO_ACT_CHAT_SEND,1,ui_context);};
-  submit(7);until([]{return ui_replies==1;});submit(7);until([]{return ui_replies==2;});submit(8);until([]{return ui_replies==3;});
+  auto submit=[&](uint32_t logical,uint32_t origin){model.profile_action_request_id=logical;model.profile_action_origin_epoch=origin;model.chat_busy=model.profile_busy=true;model.chat_turn=0;std::strcpy(model.chat_outgoing,"action\ndaily_reminder\n600\n0\nDaily reminder\nconfirm");ui_hook(RIO_ACT_CHAT_SEND,1,ui_context);};
+  const auto origin=ui_epoch;submit(7,origin);until([]{return ui_replies==1;});
+  WiFi.linked=false;until([]{return !model.online;});WiFi.linked=true;until([&]{return model.online&&ui_epoch>origin;});
+  submit(7,origin);until([]{return ui_replies==2;});submit(8,ui_epoch);until([]{return ui_replies==3;});
   {std::lock_guard<std::mutex> lock(request_lock);assert(schedule_requests.size()==3&&schedule_requests[0].id==schedule_requests[1].id&&schedule_requests[2].id!=schedule_requests[1].id&&schedule_requests[0].conversation==schedule_requests[1].conversation&&schedule_requests[0].remote==77);}
   rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
   puts("PASS MCU reminder retry reuses action identity, not chat turn; new owner create gets new identity");return 0;
