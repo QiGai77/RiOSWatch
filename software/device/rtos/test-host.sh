@@ -8,6 +8,7 @@ g++ -std=c++17 -O2 -pthread -Itests/shim -Ifirmware -I../../include ../../src/ri
 "$out/runtime" invalid_prefs
 "$out/runtime" ptt_stress
 "$out/runtime" speaker_alert
+"$out/runtime" music_voice_block
 "$out/runtime" power_idle
 "$out/runtime" long_gap
 "$out/runtime" gateway_start_retry

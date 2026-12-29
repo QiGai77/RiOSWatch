@@ -10,6 +10,8 @@
 #include <set>
 #include <string>
 #include <openssl/sha.h>
+#include <unistd.h>
+#include "rio_local_music.h"
 std::thread::id owner;
 std::atomic<unsigned> poll_count{0},voice_begin{0},voice_end{0},capture_reads{0},http_calls{0},talk_start{0},talk_end{0},minus_count{0},crown_count{0},sensor_count{0};
 std::atomic<bool> http_inflight{false},got_reply{false};
@@ -30,7 +32,7 @@ std::atomic<unsigned> gateway_starts{0};std::atomic<bool> requested_reconnect{fa
 std::atomic<unsigned> panel_dim{0},panel_off{0},panel_off_zero{0},panel_active{0},touch_forwarded{0};
 std::atomic<bool> offline_cue_fixture{false},offline_cue_dnd_fixture{false},online_notice_fixture{false};
 std::atomic<bool> touch_pressed{false};RioDeviceTouch actual_touch=nullptr;void* actual_touch_ctx=nullptr;
-std::atomic<unsigned> tone_chunks{0};
+std::atomic<unsigned> tone_chunks{0},music_begins{0};std::atomic<bool> music_playing{false};bool music_voice_mode=false;
 std::set<std::string> tts_ids;
 rio_fitness::Fitness fitness;std::atomic<int> gps_request{RIO_GPS_NONE};std::atomic<uint32_t> test_generation{1};std::atomic<unsigned> gps_start_count{0},gps_stop_count{0},gps_submit_count{0},fitness_saved{0};std::atomic<bool> fitness_status_error{false};
 static void assert_ui(){assert(std::this_thread::get_id()==owner);}
@@ -89,9 +91,10 @@ void end(void*){assert(std::this_thread::get_id()!=owner);voice_end++;}
 uint32_t now_ms(void*){return xTaskGetTickCount();}
 bool ready(void*){return !transport_unready.load();}
 bool hash(const uint8_t*p,size_t n,uint8_t out[32]){return SHA256(p,n,out)!=nullptr;}
-bool play_begin(void*,uint32_t rate,size_t n){assert(std::this_thread::get_id()!=owner);assert(rate==24000&&n==(speaker_alert_mode?24000u:cancel_play?8192u:4u));play_calls++;playing_busy=true;return true;}
-bool play_write(void*,const int16_t* p,size_t n){assert(std::this_thread::get_id()!=owner);if(speaker_alert_mode){assert(n==480);bool nonzero=false;for(size_t i=0;i<n;i++){assert(p[i]>=-3000&&p[i]<=3000);nonzero|=p[i]!=0;}if(nonzero)tone_chunks++;vTaskDelay(20);return true;}assert(n==(cancel_play?512:4)&&p[0]==10);if(cancel_play)vTaskDelay(25);return !fail_play.load();}
-void play_end(void*,bool stop){assert(std::this_thread::get_id()!=owner);playing_busy=false;if(!stop)play_ends++;else play_stopped++;}
+bool play_begin(void*,uint32_t rate,size_t n){assert(std::this_thread::get_id()!=owner);if(music_voice_mode&&n==1200){assert(rate==24000);music_begins++;music_playing=true;return true;}
+ assert(rate==24000&&n==(speaker_alert_mode?24000u:cancel_play?8192u:4u));play_calls++;playing_busy=true;return true;}
+bool play_write(void*,const int16_t* p,size_t n){assert(std::this_thread::get_id()!=owner);if(music_playing){assert(n&&n<=512);for(size_t i=0;i<n;++i)assert(p[i]==0);return true;}if(speaker_alert_mode){assert(n==480);bool nonzero=false;for(size_t i=0;i<n;i++){assert(p[i]>=-3000&&p[i]<=3000);nonzero|=p[i]!=0;}if(nonzero)tone_chunks++;vTaskDelay(20);return true;}assert(n==(cancel_play?512:4)&&p[0]==10);if(cancel_play)vTaskDelay(25);return !fail_play.load();}
+void play_end(void*,bool stop){assert(std::this_thread::get_id()!=owner);if(music_playing.exchange(false))return;playing_busy=false;if(!stop)play_ends++;else play_stopped++;}
 bool http(void*,const RioVoiceHttpRequest* req,RioVoiceHttpResponse* r,RioVoiceCancelCheck cancelled,void* ctx){
  assert(std::this_thread::get_id()!=owner);assert(req->remote_epoch==77);http_calls++;
  http_inflight=true;
@@ -127,7 +130,7 @@ template<class F>void until_impl(F f,const char* name,int ms=2000){for(int i=0;i
 #define until(x) until_impl(x,#x)
 int main(int argc,char** argv){
  const bool long_gap_mode=argc>1&&!strcmp(argv[1],"long_gap");
- stress_mode=argc>1&&!strcmp(argv[1],"ptt_stress");speaker_alert_mode=argc>1&&!strcmp(argv[1],"speaker_alert");power_idle_mode=argc>1&&!strcmp(argv[1],"power_idle");gateway_retry_mode=argc>1&&!strcmp(argv[1],"gateway_start_retry");prefs_retry_mode=argc>1&&!strcmp(argv[1],"prefs_retry");prefs_permanent_mode=argc>1&&!strcmp(argv[1],"prefs_permanent_failure");fitness_retry_mode=argc>1&&!strcmp(argv[1],"fitness_retry");fitness_permanent_mode=argc>1&&!strcmp(argv[1],"fitness_permanent_failure");invalid_prefs=argc>1&&!long_gap_mode&&!stress_mode&&!speaker_alert_mode&&!power_idle_mode&&!gateway_retry_mode&&!prefs_retry_mode&&!prefs_permanent_mode&&!fitness_retry_mode&&!fitness_permanent_mode;
+ stress_mode=argc>1&&!strcmp(argv[1],"ptt_stress");speaker_alert_mode=argc>1&&!strcmp(argv[1],"speaker_alert");power_idle_mode=argc>1&&!strcmp(argv[1],"power_idle");gateway_retry_mode=argc>1&&!strcmp(argv[1],"gateway_start_retry");prefs_retry_mode=argc>1&&!strcmp(argv[1],"prefs_retry");prefs_permanent_mode=argc>1&&!strcmp(argv[1],"prefs_permanent_failure");fitness_retry_mode=argc>1&&!strcmp(argv[1],"fitness_retry");fitness_permanent_mode=argc>1&&!strcmp(argv[1],"fitness_permanent_failure");music_voice_mode=argc>1&&!strcmp(argv[1],"music_voice_block");invalid_prefs=argc>1&&!music_voice_mode&&!long_gap_mode&&!stress_mode&&!speaker_alert_mode&&!power_idle_mode&&!gateway_retry_mode&&!prefs_retry_mode&&!prefs_permanent_mode&&!fitness_retry_mode&&!fitness_permanent_mode;
  std::vector<uint8_t> audio(RIO_VOICE_PLAYBACK_MAX),work(RIO_VOICE_WORK_BYTES);
  RioRtosConfig cfg{};cfg.enable_gateway=true;cfg.enable_voice=true;cfg.read_sensor=sensor;cfg.read_clock=clock_read;cfg.load_settings=load_settings;cfg.save_settings=save_settings;cfg.panel_output=panel;cfg.alert_output=alert;cfg.gps_sources=RIO_GPS_LOCAL;cfg.gps_start=gps_start;cfg.gps_poll=gps_read;cfg.gps_stop=gps_stop;cfg.load_fitness=fitness_load;cfg.save_fitness=fitness_save;
  cfg.voice.http=http;cfg.voice.ready=ready;cfg.voice.sha256=hash;
@@ -136,7 +139,29 @@ int main(int argc,char** argv){
  if(long_gap_mode){cfg.enable_gateway=false;cfg.enable_voice=false;}
  if(power_idle_mode){cfg.enable_gateway=false;cfg.enable_voice=false;cfg.enable_power_policy=true;cfg.power={1000,1500,1500,25,8,false};cfg.device.touch=touch_fixture;}
  if(speaker_alert_mode){cfg.enable_gateway=false;cfg.enable_voice=false;cfg.alert_output=nullptr;cfg.shared_speaker_alert=true;}
+ char music_path[]="/tmp/rios-music-fixture-XXXXXX";RioLocalTrack local_track{};
+ if(music_voice_mode){
+  auto fd=mkstemp(music_path);assert(fd>=0);auto* f=fdopen(fd,"wb");assert(f);
+  uint8_t wav[44+2400]{};memcpy(wav,"RIFF",4);memcpy(wav+8,"WAVEfmt ",8);memcpy(wav+36,"data",4);
+  auto put=[&](int at,uint32_t val){for(int i=0;i<4;++i)wav[at+i]=uint8_t(val>>(8*i));};
+  put(4,2436);put(16,16);put(20,0x10001);put(24,24000);put(28,48000);put(32,0x100002);put(40,2400);
+  assert(fwrite(wav,1,sizeof wav,f)==sizeof wav&&!fclose(f));local_track={music_path,"Fixture","",nullptr,nullptr,0};
+  cfg.local_tracks=&local_track;cfg.local_track_count=1;
+ }
  assert(rio_rtos_start(cfg));assert(!rio_rtos_start(cfg));
+ if(music_voice_mode){
+  until([]{return rio_rtos_stats().initialized&&rio_rtos_stats().voice_available&&rio_local_view().state==RioPlayState::Ready;});
+  assert(rio_rtos_post({RioInputKind::Ptt,1}));until([]{return capture_reads>0;});
+  assert(rio_rtos_post({RioInputKind::Ptt,0}));until([]{return http_inflight.load();});
+  // Actual shared worker is now blocked inside the voice HTTP fixture.
+  // Owner taps Play during this interval; it must not become a deferred
+  // speaker start after all ASR/plan/TTS operations finish.
+  rio_local_command(1);until([]{return terminal_turns>=1&&play_ends>=2;});
+  vTaskDelay(120);assert(music_begins==0&&rio_local_view().state==RioPlayState::Ready);
+  rio_local_command(1);until([]{return music_begins==1&&rio_local_view().state==RioPlayState::Ended;});
+  rio_rtos_shutdown();shim_join();unlink(music_path);assert(rio_rtos_stats().drained);
+  puts("PASS actual RTOS voice worker HTTP blocked: Play rejected, explicit post-voice PCM starts once");return 0;
+ }
  if(long_gap_mode){
   until([]{return rio_rtos_stats().initialized&&poll_count.load()>3;});
   shim_tick_offset.fetch_add(61000); // deterministic monotonic scheduling gap, no real 61s sleep

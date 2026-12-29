@@ -22,6 +22,7 @@ int main(int argc,char**argv){
  cmd(1);CHECK(received==512&&rio_local_view().duration_ms==50);
  rio_local_poll(false);CHECK(!strcmp(rio_local_view().lyric,"later"));
  rio_local_poll(true);CHECK(rio_local_view().state==RioPlayState::Paused);
+ rio_local_poll(false); // speaker owner released before explicit user resume
  cmd(1);CHECK(received==1200&&rio_local_view().index==1);
  cmd(1);CHECK(rio_local_view().state==RioPlayState::Paused);
  cmd(3);cmd(1);CHECK(rio_local_view().state==RioPlayState::Error);
@@ -37,6 +38,11 @@ int main(int argc,char**argv){
  CHECK(rio_local_view().index==1&&received==before&&starts==started);
  rio_local_command(1);rio_local_poll(true);
  rio_local_poll(false);
+ CHECK(rio_local_view().state==RioPlayState::Ready&&received==before&&starts==started);
+ // During a blocking voice HTTP operation the audio worker is not polling.
+ // A play tap while another owner has the speaker cannot become deferred play
+ // after that operation ends, even if no intermediate poll observes the tap.
+ rio_local_poll(true);rio_local_command(1);rio_local_poll(false);
  CHECK(rio_local_view().state==RioPlayState::Ready&&received==before&&starts==started);
  cmd(1);CHECK(rio_local_view().state==RioPlayState::Playing);
  rio_local_command(2);rio_local_poll(true);

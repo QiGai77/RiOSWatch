@@ -11,6 +11,10 @@ RioAudioOutput sink{};
 FILE* file=nullptr;
 uint32_t samples=0,cursor=0;
 bool active=false;
+// One atomic state couples the pending command with speaker ownership.
+// Playback requested during a blocking voice/alert operation is discarded
+// at submission, not deferred until the shared worker eventually wakes.
+constexpr unsigned command_mask=7,preempted_bit=8;
 std::atomic<unsigned> command{0},position{0},duration{0},index_now{0};
 std::atomic<RioPlayState> state{RioPlayState::Missing};
 
@@ -57,13 +61,17 @@ bool rio_local_configure(const RioLocalTrack* tracks,size_t n,RioAudioOutput out
 
 void rio_local_command(unsigned op){
  if(!total||!op||op>4)return;
- if(op==4){command=4;return;}
- unsigned empty=0;command.compare_exchange_strong(empty,op);
+ unsigned prior=command.load();
+ for(;;){
+  if(op!=4&&((prior&command_mask)||(op==1&&(prior&preempted_bit))))return;
+  const auto next=(prior&preempted_bit)|op;
+  if(command.compare_exchange_weak(prior,next))return;
+ }
 }
 
 void rio_local_poll(bool preempt){
  if(!total)return;
- unsigned op=command.exchange(0);
+ unsigned op=command.exchange(preempt?preempted_bit:0)&command_mask;
  if(op==4){close_stream(true);cursor=0;position=0;state=RioPlayState::Ready;return;}
  // Navigation is safe even while voice or a local alert owns the speaker.
  // Apply it without opening the DAC or deferring a playback command.
