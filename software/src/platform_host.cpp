@@ -292,6 +292,7 @@ int run_line(const std::string& line,bool demo){
   else if(op=="assert-doc-full"){auto on=arg<unsigned>(in);auto z=arg<unsigned>(in);auto d=rio_documents_status();assert_true(d.active&&d.document&&d.ready&&!d.waiting&&d.fullscreen==(on!=0)&&d.zoom==z&&(!on||d.viewport==466),"document fullscreen ready");}
   else if(op=="assert-mini-apps"){assert_true(rio_miniapps_count()==arg<unsigned>(in),"installed mini apps");}
   else if(op=="assert-mini-counter"){auto id=arg<std::string>(in);uint32_t got=0;auto want=arg<uint32_t>(in);assert_true(rio_miniapps_counter(id.c_str(),&got)&&got==want,"mini counter state");}
+  else if(op=="assert-doc-unready"){const auto d=rio_documents_status();assert_true(d.active&&d.document&&!d.ready&&!d.waiting&&!d.summary,"document preview unavailable");}
   else if(op=="assert-doc"){auto mode=arg<std::string>(in);auto page=arg<unsigned>(in);auto d=rio_documents_status();assert_true(d.active&&!d.waiting&&(mode=="document"?d.document&&d.ready:!d.document)&&d.page==page,"document view ready");}
   else if(op=="assert-calendar-widget"){
 #if LV_USE_CALENDAR

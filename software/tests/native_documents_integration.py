@@ -102,6 +102,25 @@ with tempfile.TemporaryDirectory(prefix="rios-doc-native-") as t:
         assert files;aid=files[0]["id"]
         assert req(f"/v1/documents/task/{tid+100}/{aid}/manifest")[0]==404
         run(["assert-online 1","dispatch TASKS",f"dispatch SELECT_TASK {tid}",f"dispatch FILES {tid}",f"dispatch OPEN_ATTACHMENT {aid}",*sync(4),"assert-page DOCUMENTS","assert-doc document 0","snapshot native-task-document.png","tap 278 382",*sync(3),"assert-doc-summary 1","snapshot native-task-summary.png","tap 233 420","assert-doc-summary 0","assert-doc document 0"],"attachment")
+        # A real attachment can disappear/change after the first valid page.
+        # A rejected summary must not resurrect the previously cached page.
+        barrier=out/"panel-integrity-before.png";barrier.unlink(missing_ok=True)
+        proc=subprocess.Popen([str(host),"--panel-pixels","--gateway",base,"--interactive"],env=dict(os.environ,RIO_GATEWAY_TOKEN=token),cwd=out,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        def send(lines):
+            proc.stdin.write("\n".join(lines)+"\n");proc.stdin.flush()
+        try:
+            send(["assert-online 1","dispatch TASKS",f"dispatch SELECT_TASK {tid}",f"dispatch FILES {tid}",f"dispatch OPEN_ATTACHMENT {aid}",*sync(4),"assert-doc document 0",f"snapshot {barrier.name}"])
+            deadline=time.monotonic()+15
+            while not barrier.exists() and proc.poll() is None and time.monotonic()<deadline:time.sleep(.05)
+            assert barrier.exists(),"initial preview did not render"
+            # Only synthetic fixture output is changed, never a user's file.
+            attached=s.gateway.run/str(tid)/files[0]["name"]
+            attached.write_text("changed after verified preview",encoding="utf-8")
+            assert req(f"/v1/documents/task/{tid}/{aid}/summary")[0]==409
+            send(["tap 246 338",*sync(3),"snapshot panel-integrity-summary-failed.png","tap 206 371",*sync(3),"assert-doc-summary 0","snapshot panel-integrity-after.png","assert-doc-unready","quit"])
+            stdout,stderr=proc.communicate(timeout=35);assert proc.returncode==0,stdout+stderr
+        finally:
+            if proc.poll() is None:proc.kill();proc.communicate()
         print("native Files root/nested/PDF pages/zoom and real task-text attachment PASS")
     finally:
         s.shutdown();s.server_close();worker.join()
