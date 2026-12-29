@@ -97,7 +97,8 @@ bool media_type_is(const char* value,const char* type){
  while(*type){if(!*value||std::tolower((unsigned char)*value++)!=std::tolower((unsigned char)*type++))return false;}
  while(*value==' '||*value=='\t')++value;return !*value||*value==';';
 }
-bool http(const char* path,const char* body,char* response,size_t& bytes,int& status,uint32_t epoch=0,size_t limit=rio_wire::TASK_BODY,bool binary=false,rio_doc_wire::Result* document=nullptr,uint32_t timeout_ms=0,bool allow_error_json=false,const ChatJob* chat=nullptr,bool* attempted=nullptr){
+bool http(const char* path,const char* body,char* response,size_t& bytes,int& status,uint32_t epoch=0,size_t limit=rio_wire::TASK_BODY,bool binary=false,rio_doc_wire::Result* document=nullptr,uint32_t timeout_ms=0,bool allow_error_json=false,const ChatJob* chat=nullptr,bool* attempted=nullptr,bool* read_timeout=nullptr){
+ if(read_timeout)*read_timeout=false;
  if(!chat_current(chat)||WiFi.status()!=WL_CONNECTED||time(nullptr)<1704067200)return false;
  WiFiClientSecure client;client.setCACert(cfg.ca);client.setHandshakeTimeout(timeout_ms&&timeout_ms<7000?3:7);
  HTTPClient h;h.setConnectTimeout(timeout_ms&&timeout_ms<7000?timeout_ms:7000);h.setTimeout(timeout_ms?timeout_ms:(document?35000:7000));h.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);h.setReuse(false);
@@ -107,6 +108,7 @@ bool http(const char* path,const char* body,char* response,size_t& bytes,int& st
  if(!chat_current(chat)){h.end();return false;}
  if(body){h.addHeader("Content-Type","application/json");if(attempted)*attempted=true;status=h.POST((uint8_t*)body,strlen(body));}
  else status=h.GET();
+ if(read_timeout&&status==HTTPC_ERROR_READ_TIMEOUT)*read_timeout=true;
  if(!chat_current(chat)||(status!=200&&!(allow_error_json&&status>=400&&status<600))||!media_type_is(h.header("Content-Type").c_str(),binary?"application/octet-stream":"application/json")){h.end();return false;}
  String sha=h.header("X-SHA256");
  if(binary&&!document&&!rio_wire::preview_meta(h.header("X-Width").c_str(),h.header("X-Height").c_str(),sha.c_str(),limit)){h.end();return false;}
@@ -114,6 +116,7 @@ bool http(const char* path,const char* body,char* response,size_t& bytes,int& st
  int length=h.getSize();if(length>int(limit)||length==0){h.end();return false;}
  BoundedStream sink(response,limit,chat);
  int result=h.writeToStream(&sink);h.end();
+ if(read_timeout&&result==HTTPC_ERROR_READ_TIMEOUT)*read_timeout=true;
  if(!chat_current(chat)||result<=0||sink.overflow||size_t(result)!=sink.used||(length>=0&&size_t(length)!=sink.used))return false;
  if(binary){
     if(sink.used!=(document?limit:51200))return false;uint8_t hash[32];char hex[65];
@@ -298,14 +301,16 @@ void worker(void* context){
          }
          if(live.load()&&!push(r)){online=false;epoch=seq=0;}
       }
-      size_t size=0;int status=0;bool ok=http("/v1/snapshot",nullptr,body,size,status);
+      size_t size=0;int status=0;bool read_timeout=false;bool ok=http("/v1/snapshot",nullptr,body,size,status,0,rio_wire::TASK_BODY,false,nullptr,0,false,nullptr,nullptr,&read_timeout);
       rio_wire::Snap snap{};
       if(ok){auto p=make_parser(body,size);ok=p&&p->snapshot(snap);}
       if(!ok||(online&&snap.epoch==epoch&&snap.seq<seq)){
-         // Only a known Wi-Fi interruption grants retention. Protocol/auth/TLS/clock
-         // failures revoke the cached generic plan, even if already disconnected.
-         if(online&&WiFi.status()!=WL_CONNECTED){
-           transport_epoch=epoch;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(true);if(!push(r))transport_epoch=0;reset_events();
+         // Known Wi-Fi loss or an explicit HTTP *read* timeout is transport
+         // interruption, not an HTTP rejection, TLS/clock or protocol failure.
+         // Preserve only bounded generic cue/retry metadata for the same
+         // authenticated remote; repeated timeouts cannot rebind authority.
+         if(WiFi.status()!=WL_CONNECTED||read_timeout){
+           if(online){transport_epoch=epoch;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(true);if(!push(r))transport_epoch=0;reset_events();}
          }else if(online||transport_epoch){transport_epoch=0;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(false);push(r);reset_events();}
       }else if(!online||snap.epoch!=epoch||snap.seq>seq){
          if(!online||snap.epoch!=epoch){next_generation(!online&&transport_epoch&&transport_epoch==snap.epoch);reset_events();}

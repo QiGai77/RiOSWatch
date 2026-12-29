@@ -40,7 +40,8 @@ std::atomic<bool> release_document{false};
 bool slow_document_mode=false,priority_mode=false,schedule_mode=false,plan_unknown_mode=false,phone_priority_mode=false;
 std::atomic<bool> watch_blocked{false},release_watch{false};
 std::atomic<unsigned> stop_http_calls{0},approval_http_calls{0},approval_receipts{0},weather_calls{0},weather_before_controls{0},phone_http_calls{0},weather_before_phone{0};
-std::atomic<bool> gateway_up{true},manual_request{false},malformed_snapshot_mime{false};
+std::atomic<bool> gateway_up{true},manual_request{false},malformed_snapshot_mime{false},snapshot_read_timeout{false};
+std::atomic<unsigned> snapshot_timeouts{0};
 std::mutex failed_lock;std::vector<uint32_t> failed_snapshots;
 std::mutex request_lock;std::condition_variable request_cv;
 struct Request {std::string id,conversation;uint32_t remote;};
@@ -66,6 +67,10 @@ FixtureReply fixture_request(const std::string& url,const std::string& method,co
  const auto path=url.substr(std::string("https://rio.fixture").size());
  if(path=="/v1/snapshot"){
    unsigned n=++snapshots;
+   if(snapshot_read_timeout){const auto attempt=++snapshot_timeouts;
+    if(attempt%2==0)return {200,"{\"session_epoch\":",{{"Content-Type","application/json"}},HTTPC_ERROR_READ_TIMEOUT};
+    return {HTTPC_ERROR_READ_TIMEOUT,"",{}};
+   }
    if(!gateway_up.load()){
       std::lock_guard<std::mutex> guard(failed_lock);failed_snapshots.push_back(millis());
       return {503,"{}",{{"Content-Type","application/json"}}};
@@ -225,13 +230,31 @@ int main(int argc,char** argv){
   {std::lock_guard<std::mutex> lock(request_lock);assert(plans.size()==4&&plans[0].id!=plans[1].id&&plans[1].id!=plans[2].id&&plans[2].id!=plans[3].id);}
   rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());puts("PASS MCU lost plan response uncertain, known offline definite, no automatic replay");return 0;
  }
- if(argc==2&&!strcmp(argv[1],"schedule_identity")){
+ if(argc==2&&(!strcmp(argv[1],"schedule_identity")||!strcmp(argv[1],"schedule_timeout"))){
+  const bool timeout=!strcmp(argv[1],"schedule_timeout");
   schedule_mode=true;assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq;});
   auto submit=[&](uint32_t logical,uint32_t origin){model.profile_action_request_id=logical;model.profile_action_origin_epoch=origin;model.chat_busy=model.profile_busy=true;model.chat_turn=0;std::strcpy(model.chat_outgoing,"action\ndaily_reminder\n600\n0\nDaily reminder\nconfirm");ui_hook(RIO_ACT_CHAT_SEND,1,ui_context);};
   const auto origin=ui_epoch;submit(7,origin);until([]{return ui_replies==1;});
-  WiFi.linked=false;until([]{return !model.online;});WiFi.linked=true;until([&]{return model.online&&ui_epoch>origin;});
+  if(timeout){
+   const auto before=offline_clears;snapshot_read_timeout=true;until([]{return !model.online;});
+   // ESP HTTP read timeout with Wi-Fi still linked is known transport
+   // loss, not 401/503, TLS or malformed authenticated snapshot.
+   assert(WiFi.linked&&transport_detaches==1&&offline_clears==before);
+   until([]{return snapshot_timeouts>=2;});assert(offline_clears==before);
+   snapshot_read_timeout=false;until([&]{return model.online&&ui_epoch>origin;});
+   assert(transport_rebinds==1);
+  }else{WiFi.linked=false;until([]{return !model.online;});WiFi.linked=true;until([&]{return model.online&&ui_epoch>origin;});}
   submit(7,origin);until([]{return ui_replies==2;});submit(8,ui_epoch);until([]{return ui_replies==3;});
   {std::lock_guard<std::mutex> lock(request_lock);assert(schedule_requests.size()==3&&schedule_requests[0].id==schedule_requests[1].id&&schedule_requests[2].id!=schedule_requests[1].id&&schedule_requests[0].conversation==schedule_requests[1].conversation&&schedule_requests[0].remote==77);}
+  if(timeout){
+   const auto old=ui_epoch,clears=offline_clears;snapshot_read_timeout=true;until([]{return !model.online;});
+   gateway_up=false;snapshot_read_timeout=false;until([&]{return offline_clears>clears;});
+   gateway_up=true;manual_request=true;until([&]{return model.online&&ui_epoch>old;});
+   assert(transport_rebinds==1); // explicit HTTP rejection revokes retained data
+   const auto next=ui_epoch,prior_clear=offline_clears;snapshot_read_timeout=true;until([]{return !model.online;});
+   remote_epoch=78;snapshot_read_timeout=false;until([&]{return model.online&&ui_epoch>next;});
+   assert(transport_rebinds==1&&offline_clears>prior_clear);
+  }
   rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
   puts("PASS MCU reminder retry reuses action identity, not chat turn; new owner create gets new identity");return 0;
  }
