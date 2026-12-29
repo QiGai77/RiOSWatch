@@ -1,6 +1,7 @@
 #include "rio_svg_native.h"
 #include "rio_svg_bridge.h"
 #include "rio_host.h"
+#include "rio_local_music.h"
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -11,6 +12,11 @@ static unsigned hits=0;
 static RioAction last_action=RIO_ACT_HOME;static uint32_t last_value=0;
 static void dispatch(RioAction a,uint32_t v,void*){last_action=a;last_value=v;}
 static bool read(uint32_t off,uint8_t* to,size_t len,void* ctx){auto*f=static_cast<FILE*>(ctx);return std::fseek(f,off,SEEK_SET)==0&&std::fread(to,1,len,f)==len;}
+static lv_obj_t* find_label(lv_obj_t* o,const char* label){
+ if(lv_obj_check_type(o,&lv_label_class)&&!std::strcmp(lv_label_get_text(o),label))return o;
+ for(unsigned i=0;i<lv_obj_get_child_count(o);++i)if(auto*c=find_label(lv_obj_get_child(o,i),label))return c;
+ return nullptr;
+}
 static void tapped(const char*a,lv_event_code_t e,void*){if(e==LV_EVENT_CLICKED){action=a;++hits;}}
 #define CHECK(x) do{ if(!(x)){fprintf(stderr,"FAIL %s at %d\n",#x,__LINE__);return 1;} }while(0)
 int main(int argc,char**argv){CHECK(argc>=3);FILE*f=std::fopen(argv[1],"rb");CHECK(f);CHECK(rio_host::init());unsigned maxmem=0,total_buttons=0,total_labels=0,total_shapes=0;
@@ -49,6 +55,19 @@ CHECK(screen_count==80);CHECK(hits>=2);
  rio_host::tap(333,415);CHECK(last_action==RIO_ACT_HOME);
  CHECK(rio_host::snapshot(std::string(argv[2])+"/tasks-page-two.png",true));
  rio_host::tap(233,120);CHECK(last_action==RIO_ACT_SELECT_TASK&&last_value==105);
- lv_obj_delete(rio_svg_bridge::root(b));rio_svg_bridge::configure(nullptr,nullptr);
+ lv_obj_delete(rio_svg_bridge::root(b));
+ // Physical source skin must also respect shared speaker ownership, not
+ // only the fallback native music view verified separately.
+ static const RioLocalTrack track{"fixture.wav","Source fixture","microSD",nullptr,nullptr,0};
+ CHECK(rio_local_configure(&track,1,{nullptr,[](void*,uint32_t,size_t){return true;},[](void*,const int16_t*,size_t){return true;},[](void*,bool){}}));
+ rio_local_poll(true);m={};m.page=RIO_APP_DETAIL;m.app=RIO_APP_LOCAL_MUSIC;m.device_profile=RIO_PROFILE_WAVESHARE_146;
+ id=rio_svg_bridge::select(m);CHECK(id==find_screen("3-island-apps/14-music-vinyl"));b=rio_svg_bridge::create(lv_screen_active(),id,m,{dispatch,nullptr,nullptr});CHECK(b);rio_host::advance(50);
+ auto*play=find_label(lv_screen_active(),"Play");CHECK(find_label(lv_screen_active(),"Speaker busy")&&play&&lv_obj_has_state(lv_obj_get_parent(play),LV_STATE_DISABLED));
+ last_action=RIO_ACT_HOME;rio_host::tap(233,300);CHECK(last_action==RIO_ACT_HOME);
+ CHECK(rio_host::snapshot(std::string(argv[2])+"/waveshare-source-music-busy.png",true));
+ rio_local_poll(false);rio_svg_bridge::refresh(b,m);rio_host::advance(50);
+ play=find_label(lv_screen_active(),"Play");CHECK(play&&!lv_obj_has_state(lv_obj_get_parent(play),LV_STATE_DISABLED));
+ rio_host::tap(233,300);CHECK(last_action==RIO_ACT_APP_ACTION&&last_value==((uint32_t(RIO_APP_LOCAL_MUSIC)<<16)|1));
+ rio_local_shutdown();lv_obj_delete(rio_svg_bridge::root(b));rio_svg_bridge::configure(nullptr,nullptr);
  printf("PASS 80 LVGL screens; %u native labels, %u native shapes, %u button targets; largest simultaneously decoded artwork %u bytes.\n",total_labels,total_shapes,total_buttons,maxmem);
 rio_host::shutdown();std::fclose(f);return 0;}
