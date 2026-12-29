@@ -663,7 +663,7 @@ class GatewayTest(unittest.TestCase):
                 elif mode=="nonfinite":
                     payload=b'{"choices":[{"message":{"content":"fixture chat"},"finish_reason":"stop"}],"usage":{"total_tokens":NaN}}'
                 else:
-                    txt={"nul":"prefix\x00suffix","surrogate":"\ud800","block-invalid":"\ud800","chinese":"你好，完整回答"}.get(mode,"fixture chat")
+                    txt={"nul":"prefix\x00suffix","surrogate":"\ud800","block-invalid":"\ud800","chinese":"你好，完整回答","blank":" \r\n\t","limit":"测"*1365+"a","overlong":"测"*1365+"ab"}.get(mode,"fixture chat")
                     payload=json.dumps({"choices":[{"message":{"content":txt},"finish_reason":"stop"}]}).encode()
                 self.send_response(200);self.send_header("Content-Type","application/json")
                 self.send_header("Content-Length",str(len(payload)));self.end_headers();self.wfile.write(payload)
@@ -716,6 +716,43 @@ class GatewayTest(unittest.TestCase):
     def test_real_chat_nonfinite_json_rejected(self):self._check_chat_invalid_response("nonfinite")
     def test_real_chat_nul_response_rejected(self):self._check_chat_invalid_response("nul")
     def test_real_chat_surrogate_response_rejected(self):self._check_chat_invalid_response("surrogate")
+
+    def _native_plan_text_boundary(self,mode):
+        from agent_planner import DeepSeekPlanProvider
+        with self.local_chat_peer(mode) as state:
+            self.s.gateway.planner.provider=DeepSeekPlanProvider(self.s.gateway.provider)
+            data={"request_id":"native-plan-bad","session_epoch":self.s.gateway.epoch,"message":"Explain basic electricity","conversation_id":"rio-1234abcd-00000001"}
+            expected=(502,{"ok":False,"error":"invalid_tool_plan"})
+            first=self.req("/v1/plan",data)[:2]
+            replay=self.req("/v1/plan",data)[:2]
+            calls=len(state["calls"])
+            state["mode"]="limit"
+            fresh=self.req("/v1/plan",dict(data,request_id="native-plan-fresh",message="Explain voltage"))[:2]
+            # The exact native byte boundary must be accepted, with no
+            # malformed prior answer retained in the model's history.
+            def receipt(pair):
+                return (pair[0],pair[1].get("error"),len(pair[1].get("text","").encode("utf-8")))
+            self.assertEqual(fresh,(200,{"ok":True,"text":"测"*1365+"a","proposal":None}))
+            self.assertEqual((receipt(first),receipt(replay),calls,len(state["calls"][-1])),
+                             (receipt(expected),receipt(expected),1,2))  # system + fresh user
+            self.assertEqual((first,replay),(expected,expected))
+            self.assertEqual(state["calls"][-1][-1:],[{"role":"user","content":"Explain voltage"}])
+            self.assertEqual(self.req("/v1/plan",dict(data,request_id="native-plan-fresh",message="Explain voltage"))[:2],fresh)
+
+    def test_native_voice_plan_nul_reply_rejected(self):self._native_plan_text_boundary("nul")
+    def test_native_voice_plan_blank_reply_rejected(self):self._native_plan_text_boundary("blank")
+    def test_native_voice_plan_4097_utf8_reply_rejected(self):self._native_plan_text_boundary("overlong")
+    def test_native_voice_plan_surrogate_reply_rejected(self):self._native_plan_text_boundary("surrogate")
+
+    def test_native_voice_plan_limit_does_not_change_non_native_scope(self):
+        from agent_planner import DeepSeekPlanProvider
+        with self.local_chat_peer("overlong") as state:
+            self.s.gateway.planner.provider=DeepSeekPlanProvider(self.s.gateway.provider)
+            data={"request_id":"legacy-plan-long","session_epoch":self.s.gateway.epoch,"message":"Explain basic electricity","conversation_id":"desktop"}
+            expected=(200,{"ok":True,"text":"测"*1365+"ab","proposal":None})
+            self.assertEqual(self.req("/v1/plan",data)[:2],expected)
+            self.assertEqual(self.req("/v1/plan",data)[:2],expected)
+            self.assertEqual(len(state["calls"]),1)
 
     def test_real_voice_shutdown_fences_new_partial_http_request(self):
         import rio_gateway

@@ -9,11 +9,11 @@ import threading
 import time
 from dataclasses import dataclass
 if __package__:
-    from .rio_gateway import APIError, REQUEST, checked_name, checked_id, context_size, bounded_context, bounded_history, publish_json_archive, replace_verified_json_settings
+    from .rio_gateway import APIError, REQUEST, checked_name, checked_id, context_size, bounded_context, bounded_history, publish_json_archive, replace_verified_json_settings, valid_voice_transcript
     from .lifecycle import RequestLedger
     from .fast_path import match_fast_path, execute_fast_path
 else:
-    from rio_gateway import APIError, REQUEST, checked_name, checked_id, context_size, bounded_context, bounded_history, publish_json_archive, replace_verified_json_settings
+    from rio_gateway import APIError, REQUEST, checked_name, checked_id, context_size, bounded_context, bounded_history, publish_json_archive, replace_verified_json_settings, valid_voice_transcript
     from lifecycle import RequestLedger
     from fast_path import match_fast_path, execute_fast_path
 
@@ -577,7 +577,16 @@ class Planner:
                                     del self.pi_runs[old];break
                         self.pi_runs[rid]={"message":message,"conversation_id":cid,"state":"awaiting_approval","proposal_ids":[pid],"task_ids":[],"outcomes":[],"text":""}
             elif set(decision)=={"text"} and isinstance(decision["text"],str) and 1<=len(decision["text"])<=8192:
-                reply={"ok":True,"text":decision["text"],"proposal":None}
+                text=decision["text"]
+                # rio_voice.cpp uses this exact voice conversation identity;
+                # voice_json::Json.reply has a 4096-byte UTF-8 buffer and
+                # rejects NUL or an all-ASCII-whitespace reply. Fail before
+                # recording a response the watch cannot display or speak.
+                if re.fullmatch(r"rio-[0-9a-f]{8}-[0-9a-f]{8}",cid) and (
+                    not valid_voice_transcript(text) or not any(c not in " \r\n\t" for c in text)
+                ):
+                    raise APIError(502,"invalid_tool_plan")
+                reply={"ok":True,"text":text,"proposal":None}
             else:
                 raise APIError(502,"invalid_tool_plan")
             if "provider" in profile:
