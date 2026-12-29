@@ -7,6 +7,13 @@ namespace rio_ws146 {
 // Ceil endpoints partition the screen exactly, even for independent dirty rectangles.
 constexpr int edge(int x) { return (x*physical+logical-1)/logical; }
 constexpr int sample(int p) { return p*logical/physical; }
+// The panel is physically circular, not the enclosing square. The exact
+// same pixel-centre circle is used by firmware touch and by host rendering.
+constexpr bool inside_panel(int x,int y){
+ if(x<0||y<0||x>=physical||y>=physical)return false;
+ int dx=2*x+1-physical,dy=2*y+1-physical;
+ return dx*dx+dy*dy<=physical*physical;
+}
 constexpr int touch_coord(int p) { return (p*(logical-1)+(physical-1)/2)/(physical-1); }
 inline bool raster(int x1,int y1,int x2,int y2,const uint8_t* src,size_t stride,uint8_t* out,size_t cap){
  if(!src||!out||x1<0||y1<0||x2>=logical||y2>=logical||x1>x2||y1>y2||stride<size_t(x2-x1+1)*2)return false;

@@ -1,8 +1,16 @@
 #include "../../boards/waveshare_146/bsp/rio_waveshare_peripherals.h"
+#include "../../boards/waveshare_146/bsp/rio_waveshare_diagnostics.h"
 #include <cassert>
 #include <iostream>
 using namespace rio_ws146;
 int main(){
+ DiagnosticCommand cmd{};auto feed=[&](const char* input){bool got=false;while(*input)got|=cmd.feed(*input++);return got;};
+ assert(!feed("rios-selftest"));assert(feed("\r\n"));assert(!feed("erase\n"));assert(!feed("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"));assert(feed("rios-selftest\n"));
+ Diagnostics d{};char report[768]{};
+ assert(diagnostic_json(d,report,sizeof report)&&strstr(report,"\"battery_mv\":null")&&strstr(report,"\"rtc_valid\":false"));
+ d.battery_mv=3901;d.runtime_ready=true;d.display_flushes=345;d.sd_mounted_at_boot=true;d.sd_bytes_at_boot=128000000000ULL;
+ assert(diagnostic_json(d,report,sizeof report)&&strstr(report,"\"battery_mv\":3901")&&strstr(report,"128000000000"));
+ char too_small[32];assert(!diagnostic_json(d,too_small,sizeof too_small));
  PowerKeyWake key{};
  assert(!key.poll(true,0));assert(!key.poll(true,100)); // held at startup
  assert(!key.poll(false,110));assert(!key.poll(false,135));
@@ -30,5 +38,5 @@ int main(){
  auto put=[&](unsigned i,uint32_t x){for(unsigned j=0;j<4;j++)h[i+j]=uint8_t(x>>(8*j));};
  put(4,40);put(16,16);put(20,0x10001);put(24,24000);put(28,48000);put(32,0x100002);put(40,4);
  assert(supported_music_header(h,48));assert(!supported_music_header(h,46));put(24,44100);assert(!supported_music_header(h,48));put(24,24000);put(40,3);assert(!supported_music_header(h,47));
- std::cout<<"Waveshare RTC calendar, invalid flags, UTC tag, WAV and PWR debounce passed\n";
+ std::cout<<"Waveshare RTC calendar, invalid flags, UTC tag, WAV, diagnostics and PWR debounce passed\n";
 }

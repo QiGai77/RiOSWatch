@@ -1,6 +1,7 @@
 #include "rio_waveshare_146.h"
 #include "rio_waveshare_scale.h"
 #include "rio_waveshare_peripherals.h"
+#include "rio_waveshare_diagnostics.h"
 #include "rio_rtos_runtime.h"
 #include "rio_esp_board.h"
 #include "rio_voice_esp.h"
@@ -41,7 +42,12 @@ RioEspClockConfig clock_cfg{480,[](void*){return time(nullptr)>=1704067200;},nul
 String ssid,password,origin,token,ca;
 bool running=false;bool pen_down=false;
 // UI task owns these flags; the DMA scratch buffer is never reused after a fault.
-bool display_fault=false,screen_awake=true,wake_touch_blocked=false;
+std::atomic<bool> display_fault{false};
+bool screen_awake=true,wake_touch_blocked=false;
+std::atomic<uint32_t> display_flushes{0},display_errors{0},touch_reports{0},last_battery_mv{0},last_battery_ms{0};
+bool sd_mounted_at_boot=false;uint64_t sd_bytes_at_boot=0;
+DiagnosticCommand diag_command{};
+uint32_t last_diagnostic=0;bool diagnostic_sent=false;
 std::atomic<bool> rtc_sync_pending{false};
 bool rtc_sync_attempted=false;
 uint32_t rtc_last_attempt=0;
@@ -133,7 +139,8 @@ void mount_music(){
   Serial.println("RiOS: TF card absent or mount failed (not formatted)");return;
  }
  if(SD_MMC.cardType()==CARD_NONE){SD_MMC.end();return;}
- Serial.printf("RiOS: TF mounted, %llu bytes\n",(unsigned long long)SD_MMC.totalBytes());
+ sd_mounted_at_boot=true;sd_bytes_at_boot=SD_MMC.totalBytes();
+ Serial.printf("RiOS: TF mounted, %llu bytes\n",(unsigned long long)sd_bytes_at_boot);
  File dir=SD_MMC.open("/rios/music",FILE_READ);
  if(!dir||!dir.isDirectory())return;
  for(unsigned scanned=0;scanned<128&&track_count<max_tracks;scanned++){
@@ -192,15 +199,15 @@ bool init_display(){
  return esp_lcd_new_panel_spd2010(handle,&config,&panel)==ESP_OK&&esp_lcd_panel_reset(panel)==ESP_OK&&esp_lcd_panel_init(panel)==ESP_OK&&esp_lcd_panel_disp_on_off(panel,true)==ESP_OK;
 }
 bool flush(int32_t x1,int32_t y1,int32_t x2,int32_t y2,const uint8_t* p,uint32_t stride,void*){
- if(display_fault)return false;
+ if(display_fault.load())return false;
  int l=edge(x1),r=edge(x2+1),t=edge(y1),b=edge(y2+1);
  if(l==r||t==b)return true;
- if(!raster(x1,y1,x2,y2,p,stride,dma,dma_bytes))return false;
- if(esp_lcd_panel_draw_bitmap(panel,l,t,r,b,dma)!=ESP_OK){display_fault=true;ledcWrite(backlight,0);return false;}
+ if(!raster(x1,y1,x2,y2,p,stride,dma,dma_bytes)){display_errors++;return false;}
+ if(esp_lcd_panel_draw_bitmap(panel,l,t,r,b,dma)!=ESP_OK){display_errors++;display_fault=true;ledcWrite(backlight,0);return false;}
  // DMA uses a separate scratch buffer, not LVGL's source. If completion is
  // lost, latch a fault and never touch the possibly owned scratch buffer again.
- if(xSemaphoreTake(completed,pdMS_TO_TICKS(250))==pdTRUE)return true;
- display_fault=true;ledcWrite(backlight,0);
+ if(xSemaphoreTake(completed,pdMS_TO_TICKS(250))==pdTRUE){display_flushes++;return true;}
+ display_errors++;display_fault=true;ledcWrite(backlight,0);
  Serial.println("RiOS: display DMA completion timed out; reboot required");
  return false;
 }
@@ -236,9 +243,10 @@ bool pointer(int32_t* x,int32_t* y,bool* pressed,void*){
   if(h[5]!=0||!n||n>sizeof data||!touch_read(0x0003,data,n))return false;
  }
  if(!done)return false;
- if(contact&&(px>=physical||py>=physical))return false;
+ if(contact&&!inside_panel(px,py))return false;
  pen_down=contact;*pressed=contact;
  if(contact){
+  touch_reports++;
   // Wake on actual fresh contacts, including activity while already awake.
   rio_rtos_board_emit(nullptr,{RioBoardEvent::Wake,0});
   if(!screen_awake)wake_touch_blocked=true;
@@ -266,12 +274,43 @@ bool read_sensor(void*,RioSensorSample* s){
  for(unsigned i=1;i<5;i++){uint32_t x=adc[i];unsigned j=i;while(j&&adc[j-1]>x){adc[j]=adc[j-1];--j;}adc[j]=x;}
  unsigned mv=unsigned(uint64_t(adc[2])*300000u/99048u);
  if(mv>=2500&&mv<=4400){s->battery_mv=uint16_t(mv);s->local.battery_mv=uint16_t(mv);s->local.valid|=RIO_SENSOR_VOLTAGE;}
+ last_battery_mv.store(s->local.battery_mv,std::memory_order_relaxed);
+ last_battery_ms.store(millis(),std::memory_order_release);
  if(imu_available){
   BusLock lock;if(lock.held){
    if(read_accel_locked(s->local.accel_x_g,s->local.accel_y_g,s->local.accel_z_g))s->local.valid|=RIO_SENSOR_ACCEL;
   }
  }
  return true;
+}
+void poll_diagnostics(){
+ // USB CDC only, bounded input and output. No flash, NVS, SD writes, credentials,
+ // network requests, playback, shutdown or arbitrary commands.
+ bool requested=false;
+ for(unsigned n=0;n<32&&Serial.available()>0;n++){
+  int ch=Serial.read();if(ch>=0&&diag_command.feed(char(ch)))requested=true;
+ }
+ uint32_t now=millis();
+ if(!requested||(diagnostic_sent&&now-last_diagnostic<1000))return;
+ diagnostic_sent=true;last_diagnostic=now;
+ const auto r=rio_rtos_stats();
+ Diagnostics d{};
+ d.uptime_ms=now;d.runtime_ready=r.initialized&&!r.shutting_down;
+ d.display_flushes=display_flushes.load();d.display_errors=display_errors.load();d.display_fault=display_fault.load();
+ d.touch_reports=touch_reports.load();d.sensor_samples=r.sensor_samples;
+ d.boot_down=digitalRead(boot)==LOW;d.pwr_down=digitalRead(power_key)==LOW;
+ d.imu_initialized=imu_available;
+ {
+  BusLock lock(0);if(lock.held){
+   int64_t utc=0;d.rtc_checked=true;d.rtc_valid=rtc_read_locked(true,utc);
+   if(imu_available){float x=0,y=0,z=0;d.imu_checked=true;d.imu_valid=read_accel_locked(x,y,z);}
+  }
+ }
+ if(now-last_battery_ms.load(std::memory_order_acquire)<=5000)d.battery_mv=uint16_t(last_battery_mv.load(std::memory_order_relaxed));
+ d.sd_mounted_at_boot=sd_mounted_at_boot;d.sd_bytes_at_boot=sd_bytes_at_boot;d.wav_tracks=uint8_t(track_count);
+ d.audio_configured=sound!=nullptr;d.alert_configured=r.alert_available;
+ d.gateway_worker_started=r.gateway_started;d.voice_configured=r.voice_available;
+ char msg[768];if(diagnostic_json(d,msg,sizeof msg)){Serial.print("RIO_SELFTEST ");Serial.println(msg);}
 }
 }
 bool rio_waveshare_start(){
@@ -323,6 +362,7 @@ bool rio_waveshare_start(){
  running=rio_rtos_start(c);if(running)ledcWrite(backlight,512);return running;
 }
 void rio_waveshare_poll(){
+ poll_diagnostics();
  if(!running)return;RioRawInput raw{};raw.crown_down=digitalRead(boot)==LOW;
  // Sample at 25 Hz only when the shared bus is immediately available, so
  // shake wake never invents motion or monopolizes touch/RTC.

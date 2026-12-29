@@ -4,6 +4,13 @@
 using namespace rio_ws146;
 int main(){
  assert(edge(0)==0&&edge(logical)==physical);
+ assert(!inside_panel(-1,206)&&!inside_panel(412,206));
+ assert(!inside_panel(0,0)&&!inside_panel(411,411)&&inside_panel(206,206));
+ assert(inside_panel(0,205)&&inside_panel(411,206)&&inside_panel(206,0)&&inside_panel(205,411));
+ for(int y=0;y<physical;y++)for(int x=0;x<physical;x++){
+  assert(inside_panel(x,y)==inside_panel(physical-1-x,y));
+  assert(inside_panel(x,y)==inside_panel(x,physical-1-y));
+ }
  assert(touch_coord(0)==0&&touch_coord(411)==465);
  for(int x=0;x<physical;++x)assert(edge(sample(x))<=x&&x<edge(sample(x)+1));
  std::vector<uint8_t> src(logical*logical*2),out(physical*physical*2);

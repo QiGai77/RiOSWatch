@@ -64,8 +64,7 @@ void rgb(uint16_t p,uint8_t* out) {
 uint16_t pixel_at(int x,int y,bool panel){
   if(!panel)return fb[y*RIO_W+x];
   // SPD2010 board sampling; the real circular panel has no visible corners.
-  const int dx=2*x+1-rio_ws146::physical,dy=2*y+1-rio_ws146::physical;
-  if(dx*dx+dy*dy>rio_ws146::physical*rio_ws146::physical)return 0;
+  if(!rio_ws146::inside_panel(x,y))return 0;
   return fb[rio_ws146::sample(y)*RIO_W+rio_ws146::sample(x)];
 }
 std::vector<uint8_t> png_bytes(bool panel) {
@@ -182,6 +181,7 @@ namespace {
 using namespace rio_host;
 static bool panel_pixels=false;
 int input_coord(int p){if(!panel_pixels)return p;if(p<0||p>=rio_ws146::physical)throw std::runtime_error("physical touch out of range");return rio_ws146::touch_coord(p);}
+void validate_touch(int x,int y){if(panel_pixels&&!rio_ws146::inside_panel(x,y))throw std::runtime_error("touch outside circular panel");}
 static constexpr const char* pages[]={"HOME","TASKS","APPS","APP_DETAIL","ATTACHMENTS","MUSIC","APPROVAL_DETAIL"};
 static constexpr const char* states[]={"IDLE","LISTENING","THINKING","SPEAKING","SEARCH","CODE","DOCUMENT","COMPUTER","PHONE","REMINDER","PLAYING","DONE","APPROVAL","OFFLINE"};
 static constexpr const char* apps[]={"CLOCK","WEATHER","CALENDAR","ALARM","TIMER","STOPWATCH","MUSIC","SETTINGS","BATTERY","WORLD_CLOCK","NOTIFICATIONS","LEVEL","NOISE","CAMERA","ABOUT","CALCULATOR","FLASHLIGHT","CONTROLS","HEALTH","FILES","WORKOUT","HEALTH_HISTORY","MINI_APPS","PHONE","LOCAL_MUSIC","CONNECTORS","SKILLS","AUTOMATIONS"};
@@ -218,9 +218,9 @@ int run_line(const std::string& line,bool demo){
   std::string op;if(!(in>>op)||op[0]=='#')return 0;
   if(op=="quit")return 1;
   if(op=="wait"){advance_app(duration(in));}
-  else if(op=="tap"){int x=arg<int>(in),y=arg<int>(in);tap(input_coord(x),input_coord(y),gateway_tick);advance_app(120);}
-  else if(op=="hold"){int x=arg<int>(in),y=arg<int>(in);hold(input_coord(x),input_coord(y),duration(in),gateway_tick);advance_app(120);}
-  else if(op=="swipe"){int x1=arg<int>(in),y1=arg<int>(in),x2=arg<int>(in),y2=arg<int>(in);swipe(input_coord(x1),input_coord(y1),input_coord(x2),input_coord(y2),duration(in),gateway_tick);advance_app(150);}
+  else if(op=="tap"){int x=arg<int>(in),y=arg<int>(in);validate_touch(x,y);tap(input_coord(x),input_coord(y),gateway_tick);advance_app(120);}
+  else if(op=="hold"){int x=arg<int>(in),y=arg<int>(in);validate_touch(x,y);hold(input_coord(x),input_coord(y),duration(in),gateway_tick);advance_app(120);}
+  else if(op=="swipe"){int x1=arg<int>(in),y1=arg<int>(in),x2=arg<int>(in),y2=arg<int>(in);validate_touch(x1,y1);validate_touch(x2,y2);swipe(input_coord(x1),input_coord(y1),input_coord(x2),input_coord(y2),duration(in),gateway_tick);advance_app(150);}
   else if(op=="snapshot"){auto f=strarg(in);if(!snapshot(f,panel_pixels))throw std::runtime_error("snapshot failed "+f);std::cout<<"SNAPSHOT "<<f<<" flushes="<<flush_count()<<'\n';}
   else if(op=="crown"){rio_app_input_crown_click();advance_app(120);}
   else if(op=="turn"){rio_app_input_crown_turn(arg<int>(in));advance_app(120);}
@@ -293,6 +293,19 @@ int run_line(const std::string& line,bool demo){
   else if(op=="assert-mini-apps"){assert_true(rio_miniapps_count()==arg<unsigned>(in),"installed mini apps");}
   else if(op=="assert-mini-counter"){auto id=arg<std::string>(in);uint32_t got=0;auto want=arg<uint32_t>(in);assert_true(rio_miniapps_counter(id.c_str(),&got)&&got==want,"mini counter state");}
   else if(op=="assert-doc"){auto mode=arg<std::string>(in);auto page=arg<unsigned>(in);auto d=rio_documents_status();assert_true(d.active&&!d.waiting&&(mode=="document"?d.document&&d.ready:!d.document)&&d.page==page,"document view ready");}
+  else if(op=="assert-calendar-widget"){
+#if LV_USE_CALENDAR
+    auto visible_calendar=[](auto&& self,lv_obj_t* root)->bool{
+      if(lv_obj_has_flag(root,LV_OBJ_FLAG_HIDDEN))return false;
+      if(lv_obj_check_type(root,&lv_calendar_class))return true;
+      for(uint32_t i=0;i<lv_obj_get_child_count(root);i++)if(self(self,lv_obj_get_child(root,i)))return true;
+      return false;
+    };
+    assert_true(visible_calendar(visible_calendar,lv_screen_active()),"local calendar widget");
+#else
+    throw std::runtime_error("local calendar not enabled");
+#endif
+  }
   else if(op=="assert-page"){auto v=arg<std::string>(in);assert_true(rio_app_model()->page==(v=="MINI_APPS"?int(RIO_MINI_APPS):v=="DOCUMENTS"?int(RIO_DOCUMENTS):v=="TYPE"?int(RIO_TYPE):v=="ISLAND_SETTINGS"?int(RIO_ISLAND_SETTINGS):v=="AGENT_SETTINGS"?int(RIO_AGENT_SETTINGS):v=="ONBOARDING"?int(RIO_ONBOARDING):index_of(pages,v)),v);}
   else if(op=="assert-state"){auto v=arg<std::string>(in);assert_true(rio_app_model()->state==index_of(states,v),v);}
   else if(op=="assert-app"){auto v=arg<std::string>(in);assert_true(rio_app_model()->app==(v=="MINI_APPS"?int(RIO_APP_MINI_APPS):v=="PHONE"?int(RIO_APP_PHONE):v=="FILES"?int(RIO_APP_FILES):index_of(apps,v)),v);}
