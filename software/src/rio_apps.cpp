@@ -225,6 +225,23 @@ bool valid_time(const RioModel* m,std::time_t& now,std::tm& local){
     auto* t=std::gmtime(&stamp);
     if(!t)return false;local=*t;return true;
 }
+// Numeric timestamps on the HTTP/MCU wire are UTC seconds. Preserve
+// already-formatted legacy labels; never invent a local offset when unknown.
+const char* notice_time(const RioModel* m,const char* raw,char* out,size_t cap){
+    constexpr const char* missing="Arrival time unavailable";
+    if(!raw||!*raw)return missing;
+    for(const char* p=raw;*p;++p)if(*p<'0'||*p>'9')return raw;
+    constexpr uint64_t max_utc=4102444799ULL;
+    uint64_t utc=0;
+    for(const char* p=raw;*p;++p){unsigned d=unsigned(*p-'0');if(utc>(max_utc-d)/10)return missing;utc=utc*10+d;}
+    if(utc<1577836800ULL)return missing;
+    const int64_t local=int64_t(utc)+(m->civil_time_valid?int64_t(m->utc_offset_minutes)*60:0);
+    const std::time_t stamp=std::time_t(local);
+    if(int64_t(stamp)!=local)return missing;
+    const auto* t=std::gmtime(&stamp);if(!t)return missing;
+    std::snprintf(out,cap,"%02d-%02d %02d:%02d%s",t->tm_mon+1,t->tm_mday,t->tm_hour,t->tm_min,m->civil_time_valid?"":" UTC");
+    return out;
+}
 void show_pair(AppView* a,const char* icon,const char* title,const char* explain,const char* footer){
     auto* orb=box(a->main,187,132,92,92,CARD,46);
     auto* symbol=lv_label_create(orb);lv_obj_set_style_text_font(symbol,font(40),0);lv_obj_set_style_text_color(symbol,rio_theme::color(BLUE),0);lv_label_set_text(symbol,icon);lv_obj_center(symbol);
@@ -298,13 +315,23 @@ void data_rows(AppView*a,bool music){
  for(unsigned i=0;i<8;++i){
    auto* row=lv_button_create(a->scroll);plain(row,CARD,LV_OPA_COVER,22);lv_obj_set_size(row,366,h);lv_obj_set_pos(row,10,int(i)*(h+8));
    a->service_rows[i]=row;
-   a->service_titles[i]=label(row,"",18,8,330,20,TEXT,LV_TEXT_ALIGN_LEFT);lv_label_set_long_mode(a->service_titles[i],LV_LABEL_LONG_DOT);
-   a->service_bodies[i]=label(row,"",18,36,330,music?16:18,MUTED,LV_TEXT_ALIGN_LEFT);
-   lv_label_set_long_mode(a->service_bodies[i],music?LV_LABEL_LONG_DOT:LV_LABEL_LONG_WRAP);
+   a->service_titles[i]=label(row,"",18,8,330,20,TEXT,LV_TEXT_ALIGN_LEFT);
+   // LV_LABEL_LONG_DOT only bounds text if the label has an explicit height.
+   // Reserve two title/body lines in notification cards without moving the
+   // Mark read target; compact music rows retain one line per field.
+   lv_obj_set_style_text_line_space(a->service_titles[i],0,0);
+   lv_obj_set_height(a->service_titles[i],music?22:44);
+   lv_label_set_long_mode(a->service_titles[i],LV_LABEL_LONG_DOT);
+   a->service_bodies[i]=label(row,"",18,music?36:54,330,music?16:18,MUTED,LV_TEXT_ALIGN_LEFT);
+   lv_obj_set_style_text_line_space(a->service_bodies[i],0,0);
+   lv_obj_set_height(a->service_bodies[i],music?18:42);
+   lv_label_set_long_mode(a->service_bodies[i],LV_LABEL_LONG_DOT);
    if(!music){
       lv_obj_remove_flag(row,LV_OBJ_FLAG_CLICKABLE);
-      lv_obj_set_height(a->service_bodies[i],55);lv_label_set_long_mode(a->service_bodies[i],LV_LABEL_LONG_DOT);
-      a->service_meta[i]=label(row,"",18,96,330,16,MUTED,LV_TEXT_ALIGN_LEFT);lv_label_set_long_mode(a->service_meta[i],LV_LABEL_LONG_WRAP);
+      a->service_meta[i]=label(row,"",18,97,330,16,MUTED,LV_TEXT_ALIGN_LEFT);
+      lv_obj_set_style_text_line_space(a->service_meta[i],0,0);
+      lv_obj_set_height(a->service_meta[i],36);
+      lv_label_set_long_mode(a->service_meta[i],LV_LABEL_LONG_DOT);
       a->service_bindings[i]=a->used;
       auto read=button(a,row,"Mark read",199,134,148,38,RIO_ACT_NOTIFICATION_READ,0,true);
       lv_obj_set_style_text_font(read.t,font(18),0);
@@ -625,7 +652,7 @@ void update(AppView* a,const RioModel* m){
         text(a->primary,live?"All caught up":!m->online?"Gateway offline":s.notifications_status==RIO_DATA_STALE?"Notifications stale":"Not available");
         if(!m->online&&m->offline_cue_count){std::snprintf(buf,sizeof buf,"%u saved offline cues",unsigned(m->offline_cue_count));text(a->secondary,buf);}
         else text(a->secondary,live?"Task updates and reminders appear here.":!m->online?"Reconnect the RIO gateway.":s.notifications_status==RIO_DATA_STALE?"Waiting for a current snapshot.":"No notification service data.");
-        for(unsigned i=0;i<8;++i){const bool v=live&&i<s.notification_count;show_row(a,i,v,v?s.notifications[i].id:0,v&&!s.notifications[i].read);if(v){auto&n=s.notifications[i];text(a->service_titles[i],n.title);text(a->service_bodies[i],n.body);std::snprintf(buf,sizeof buf,"%s\n%s",n.app[0]?n.app:"Unknown source",n.received_at[0]?n.received_at:"Arrival time unavailable");text(a->service_meta[i],buf);
+        for(unsigned i=0;i<8;++i){const bool v=live&&i<s.notification_count;show_row(a,i,v,v?s.notifications[i].id:0,v&&!s.notifications[i].read);if(v){auto&n=s.notifications[i];text(a->service_titles[i],n.title);text(a->service_bodies[i],n.body);char arrived[32]{};std::snprintf(buf,sizeof buf,"%s\n%s",n.app[0]?n.app:"Unknown source",notice_time(m,n.received_at,arrived,sizeof arrived));text(a->service_meta[i],buf);
             if(a->notification_cta[i]){
               auto* c=lv_obj_get_child(a->notification_cta[i],0);text(c,n.read?"Read":"Mark read");
             }}}if(a->service_end)lv_obj_set_y(a->service_end,live&&s.notification_count?int(s.notification_count)*187+70:0);break;}

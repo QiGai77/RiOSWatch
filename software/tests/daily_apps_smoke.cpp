@@ -15,6 +15,11 @@ static void op(RioApp a,unsigned v){act(RIO_ACT_APP_ACTION,enc(a,v));}
 static void app(RioApp a){act(RIO_ACT_DETAIL,a);}
 static std::vector<std::pair<RioAction,uint32_t>> calls;
 static void hook(RioAction a,uint32_t v,void*){calls.emplace_back(a,v);}
+static lv_obj_t* label_prefix(lv_obj_t* o,const char* text){
+ if(lv_obj_check_type(o,&lv_label_class)&&!std::strncmp(lv_label_get_text(o),text,std::strlen(text)))return o;
+ for(unsigned i=0;i<lv_obj_get_child_count(o);++i)if(auto* child=label_prefix(lv_obj_get_child(o,i),text))return child;
+ return nullptr;
+}
 int main(int argc,char** argv){
  using namespace rio_host;
  auto out=std::filesystem::path(argc>1?argv[1]:"daily-preview");std::filesystem::create_directories(out);
@@ -59,6 +64,35 @@ int main(int argc,char** argv){
  auto prefs=rio_app_get_daily_settings();prefs.alarm_enabled=1;prefs.alarm_minutes=7*60;prefs.last_alarm_day=20000;
  CHECK(rio_app_set_daily_settings(prefs));CHECK(rio_app_set_utc_time(20000LL*86400+7*3600+15,0));rio_app_tick(1000);CHECK(!rio_app_model()->alarm_ringing);
  CHECK(rio_app_set_utc_time(20001LL*86400+7*3600-1,0));rio_app_tick(1000);CHECK(rio_app_model()->alarm_ringing);CHECK(rio_app_get_daily_settings().last_alarm_day==20001);op(RIO_APP_ALARM,5);CHECK(!rio_app_model()->alarm_ringing);
+ // A real task completion title wrapped over its body at 412px. Use the
+ // actual Waveshare profile and LVGL rectangles, not just a screenshot hash.
+ rio_app_init_profile(false,RIO_PROFILE_WAVESHARE_146);
+ CHECK(rio_app_set_service_session(hook,nullptr,true,1));
+ RioWatchServices notices{};notices.music_volume=255;notices.music_position_ms=-1;
+ notices.notifications_status=RIO_DATA_AVAILABLE;notices.notification_count=1;notices.unread=1;
+ auto& n=notices.notifications[0];n.id=11;
+ std::strcpy(n.title,"Completed: Generate combined-watch.txt");
+ std::strcpy(n.body,"Completed in current session; result is available in the requested task.");
+ std::strcpy(n.app,"RiOS Agent");std::strcpy(n.received_at,"2026-12-29 08:47");
+ CHECK(rio_app_set_watch_services_scoped(1,1,&notices));app(RIO_APP_NOTIFICATIONS);
+ auto* title=label_prefix(lv_screen_active(),"Completed: Generate");
+ auto* body=label_prefix(lv_screen_active(),"Completed in current");
+ auto* info=label_prefix(lv_screen_active(),"RiOS Agent");
+ auto* read=label_prefix(lv_screen_active(),"Mark read");
+ CHECK(title&&body&&info&&read);lv_obj_update_layout(lv_screen_active());
+ lv_area_t ar_title{},ar_body{},ar_meta{},ar_read{};lv_obj_get_coords(title,&ar_title);lv_obj_get_coords(body,&ar_body);
+ lv_obj_get_coords(info,&ar_meta);lv_obj_get_coords(lv_obj_get_parent(read),&ar_read);
+ CHECK(ar_title.y2<ar_body.y1&&ar_body.y2<ar_meta.y1&&ar_meta.y2<ar_read.y1);
+ CHECK(snapshot((out/"waveshare-notice-layout.png").string()));
+ // Numeric UTC timestamps from authenticated gateway JSON are dates, not
+ // raw epoch counters. A known offset converts to local; unknown uses UTC.
+ CHECK(rio_app_set_utc_time(1798280640LL,480));
+ std::strcpy(n.received_at,"1798280640");CHECK(rio_app_set_watch_services_scoped(1,2,&notices));advance(30,tick);
+ info=label_prefix(lv_screen_active(),"RiOS Agent");CHECK(info&&std::strstr(lv_label_get_text(info),"12-26 18:24"));
+ rio_app_set_clock(nullptr,nullptr);advance(30,tick);
+ info=label_prefix(lv_screen_active(),"RiOS Agent");CHECK(info&&std::strstr(lv_label_get_text(info),"12-26 10:24 UTC"));
+ std::strcpy(n.received_at,"999999999999999999999999999999");CHECK(rio_app_set_watch_services_scoped(1,3,&notices));advance(30,tick);
+ info=label_prefix(lv_screen_active(),"RiOS Agent");CHECK(info&&std::strstr(lv_label_get_text(info),"Arrival time unavailable"));
  CHECK(flush_count()>0);shutdown();
  std::puts("PASS native daily apps touch, calc, flashlight exit, controls, sensor fixture+expiry, agenda, weather dispatch, prefs CRC/alarm replay guard");return 0;
 }
