@@ -16,6 +16,9 @@ with tempfile.TemporaryDirectory(prefix="rios-doc-native-") as t:
     pdf=fitz.open()
     for i in range(2):
         p=pdf.new_page(width=500,height=600);p.insert_text((45,90),f"Actual native PDF {i+1}",fontsize=25);p.draw_rect(fitz.Rect(80,120,420,350),fill=(0.2+0.5*i,0.4,0.8-0.5*i))
+        # Unique corner markers verify the round display's 1x full-page fit.
+        for rect,color in [((8,8,45,45),(1,0,0)),((455,8,492,45),(0,1,0)),((8,555,45,592),(0,0,1)),((455,555,492,592),(1,0,1))]:
+            p.draw_rect(fitz.Rect(*rect),color=color,fill=color)
     pdf.save(authorized/"a-report-very-long-filename-for-watch.pdf");pdf.close()
     token=secrets.token_urlsafe(32);s=serve(tmp/"gateway-work",token,port=0,provider=Provider(),step_delay=.02)
     routes=install(s,authorized);worker=threading.Thread(target=s.serve_forever,daemon=True);worker.start()
@@ -28,9 +31,9 @@ with tempfile.TemporaryDirectory(prefix="rios-doc-native-") as t:
             with urllib.request.urlopen(r,timeout=5) as res:
                 raw=res.read();return res.status,json.loads(raw) if res.headers["Content-Type"].startswith("application/json") else raw,res.headers
         except urllib.error.HTTPError as e:return e.code,json.loads(e.read()),e.headers
-    def run(lines,name):
+    def run(lines,name,panel=False):
         script=tmp/(name+".txt");script.write_text("\n".join(lines)+"\nquit\n")
-        proc=subprocess.run([str(host),"--gateway",base,"--script",str(script)],env=dict(os.environ,RIO_GATEWAY_TOKEN=token),cwd=out,text=True,capture_output=True,timeout=70)
+        proc=subprocess.run([str(host),*(["--panel-pixels"] if panel else []),"--gateway",base,"--script",str(script)],env=dict(os.environ,RIO_GATEWAY_TOKEN=token),cwd=out,text=True,capture_output=True,timeout=70)
         if proc.returncode:raise AssertionError(proc.stdout+"\n"+proc.stderr)
         assert token not in proc.stdout+proc.stderr
         print(proc.stdout)
@@ -71,6 +74,19 @@ with tempfile.TemporaryDirectory(prefix="rios-doc-native-") as t:
             assert frame.crop((104,77,362,82)).getbbox() is None,"long filename overlaps metadata"
             assert frame.crop((104,82,362,97)).getbbox() is not None,"page/zoom metadata disappeared"
             assert frame.crop((104,98,362,102)).getbbox() is None,"page metadata overlaps preview"
+
+        # Waveshare has no rotary crown: real physical gestures/coordinates
+        # must navigate the same file and retain all corners at full 1x.
+        run(["assert-online 1","dispatch APPS","dispatch DETAIL 19",*sync(),"assert-doc directory 0",
+             "swipe 320 211 90 211 320","tap 206 210",*sync(4),"assert-doc document 0",
+             "tap 256 377",*sync(3),"assert-doc-full 1 1","snapshot panel-pdf-full-fit.png",
+             "tap 206 206","tap 206 338",*sync(3),"assert-doc-full 1 2","snapshot panel-pdf-full-zoom.png",
+             "swipe 320 206 90 206 320",*sync(3),"assert-doc-full 1 2"],"panel-full-fit",panel=True)
+        with Image.open(out/"panel-pdf-full-fit.png").convert("RGB") as frame:
+            assert frame.size==(412,412)
+            pixels=list(frame.getdata())
+            for marker in [(255,0,0),(0,255,0),(0,0,255),(255,0,255)]:
+                assert sum(all(abs(a-b)<=8 for a,b in zip(pixel,marker)) for pixel in pixels)>=25,("full page corner clipped",marker)
 
         # Resource browsing explicitly disabled; task attachment preview remains available.
         with routes.lock:routes.explorer=None

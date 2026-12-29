@@ -181,7 +181,13 @@ void rio_documents_refresh(lv_obj_t* root){if(!root||root!=view)return;
   button(root,"Back to page",153,398,160,48,0x303B4C,6);return;
  }
  if(mode==Mode::Document&&fullscreen){
-  if(ready){picture=lv_image_create(root);lv_image_set_src(picture,&image);lv_image_set_scale(picture,256);lv_obj_center(picture);attach_touch(picture);}
+  if(ready){picture=lv_image_create(root);lv_image_set_src(picture,&image);
+   // At 1x, a whole document must fit within the circular Waveshare panel.
+   // 178/256 gives a 324px logical square (inside the 466px circle), keeping
+   // all four page corners visible. Zoomed tiles still use the whole display
+   // and remain pannable; the original reference profile is unchanged.
+   const bool fit=model&&model->device_profile==RIO_PROFILE_WAVESHARE_146&&zoom==1;
+   lv_image_set_scale(picture,fit?178:256);lv_obj_center(picture);attach_touch(picture);}
   else {auto* cover=lv_obj_create(root);lv_obj_set_size(cover,466,466);lv_obj_set_pos(cover,0,0);lv_obj_set_style_bg_opa(cover,LV_OPA_TRANSP,0);lv_obj_set_style_border_width(cover,0,0);attach_touch(cover);}
   if(chrome){
    button(root,"Exit full",164,26,138,44,0x2C3548,5);
