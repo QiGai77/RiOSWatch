@@ -734,7 +734,6 @@ void rio_app_tick(uint32_t elapsed_ms){
   if(!m.approval.expires_in_ms){clear_approval();local_status("Approval expired");}
   else if(old/1000!=m.approval.expires_in_ms/1000)dirty=true;}
  for(auto& p:pending)if(p.op){if(elapsed_ms>=p.remaining){uint32_t id=p.task_id;clear_pending(id);local_status("Task request timed out");}else p.remaining-=elapsed_ms;}
- while(qread!=qwrite){auto e=queue[qread];qread=(qread+1)%24;process(e);}
  if(alarm_snooze_ms){if(elapsed_ms>=alarm_snooze_ms){alarm_snooze_ms=0;m.alarm_ringing=true;dirty=true;}else alarm_snooze_ms-=elapsed_ms;}
  if(m.island_transfer.valid){if(elapsed_ms>=m.island_transfer.ttl_ms){m.island_transfer={};dirty=true;}else m.island_transfer.ttl_ms-=elapsed_ms;}
  if(m.island_navigation.valid){if(elapsed_ms>=m.island_navigation.ttl_ms){m.island_navigation={};dirty=true;}else m.island_navigation.ttl_ms-=elapsed_ms;}
@@ -768,6 +767,10 @@ void rio_app_tick(uint32_t elapsed_ms){
   uint64_t sum=uint64_t(stopwatch_ms)+elapsed_ms,steps=sum/1000;stopwatch_ms=uint32_t(sum%1000);uint8_t cs=uint8_t(stopwatch_ms/10);if(cs!=m.stopwatch_centi){m.stopwatch_centi=cs;if(m.page==RIO_APP_DETAIL&&m.app==RIO_APP_STOPWATCH)dirty=true;}
   if(steps){m.stopwatch_seconds=uint32_t(std::min<uint64_t>(359999,uint64_t(m.stopwatch_seconds)+steps));dirty=true;}
  }
+ // The queued input is sampled at this tick. Charge the elapsed interval
+ // to the state that existed *before* it, including stopwatch laps/pause,
+ // timer start/resume and snooze. Expiry still precedes approval decisions.
+ while(qread!=qwrite){auto e=queue[qread];qread=(qread+1)%24;process(e);}
  if(m.profile_configured&&m.profile_pending_sync&&m.online&&!m.demo&&hook&&!m.chat_busy&&!m.speech_active&&!m.conversation_active&&profile_sync_epoch!=m.service_epoch){
   char wire[180];profile_preferences_wire(wire);
   if(rio_app_profile(wire))profile_sync_epoch=m.service_epoch;

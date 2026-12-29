@@ -37,7 +37,25 @@ int main(int argc,char** argv){
  RioCalc c{};rio_daily::calc_reset(c);rio_daily::calc_press(c,6);rio_daily::calc_press(c,RIO_CALC_MUL);rio_daily::calc_press(c,7);rio_daily::calc_press(c,RIO_CALC_EQ);CHECK(!std::strcmp(c.display,"42"));
  rio_daily::calc_press(c,RIO_CALC_DIV);rio_daily::calc_press(c,0);rio_daily::calc_press(c,RIO_CALC_EQ);CHECK(c.failed&&!std::strcmp(c.display,"Error"));
  rio_daily::calc_press(c,3);CHECK(!std::strcmp(c.display,"3"));
- CHECK(init());rio_app_init(false);CHECK(rio_app_set_utc_time(1798280640LL,480));
+ CHECK(init());rio_app_init_profile(false,RIO_PROFILE_WAVESHARE_146);CHECK(rio_app_set_utc_time(1798280640LL,480));
+ // A command sampled at the end of a delayed UI tick cannot change the
+ // elapsed interval that happened before the command. Charge existing timers
+ // up to a pause/lap, not a newly started/resumed timer for the prior interval.
+ app(RIO_APP_TIMER);rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_TIMER,2),nullptr);rio_app_tick(0);
+ rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_TIMER,1),nullptr);rio_app_tick(5000);CHECK(rio_app_model()->timer_running&&rio_app_model()->timer_seconds==300);
+ rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_TIMER,1),nullptr);rio_app_tick(2000);CHECK(!rio_app_model()->timer_running&&rio_app_model()->timer_seconds==298);
+ rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_TIMER,1),nullptr);rio_app_tick(5000);CHECK(rio_app_model()->timer_running&&rio_app_model()->timer_seconds==298);
+ rio_app_tick(1000);CHECK(rio_app_model()->timer_seconds==297);rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_TIMER,2),nullptr);rio_app_tick(0);
+ app(RIO_APP_STOPWATCH);rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_STOPWATCH,2),nullptr);rio_app_tick(0);
+ rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_STOPWATCH,1),nullptr);rio_app_tick(4000);CHECK(rio_app_model()->stopwatch_running&&rio_app_model()->stopwatch_seconds==0);
+ rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_STOPWATCH,3),nullptr);rio_app_tick(1230);CHECK(rio_app_model()->stopwatch_lap_count==1&&rio_app_model()->stopwatch_laps[0]==123);
+ rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_STOPWATCH,1),nullptr);rio_app_tick(2000);CHECK(!rio_app_model()->stopwatch_running&&rio_app_model()->stopwatch_seconds==3&&rio_app_model()->stopwatch_centi==23);CHECK(snapshot((out/"waveshare-stopwatch-timing.png").string(),true));
+ rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_STOPWATCH,2),nullptr);rio_app_tick(0);
+ // Snooze starts at the owner's action, not at the start of the preceding tick.
+ auto original_prefs=rio_app_get_daily_settings();auto alarm_prefs=original_prefs;alarm_prefs.alarm_enabled=1;alarm_prefs.alarm_minutes=420;alarm_prefs.last_alarm_day=-1;
+ CHECK(rio_app_set_daily_settings(alarm_prefs));CHECK(rio_app_set_utc_time(20800LL*86400+7*3600-1,0));rio_app_tick(1000);CHECK(rio_app_model()->alarm_ringing);
+ rio_app_dispatch(RIO_ACT_ISLAND_SNOOZE,0,nullptr);rio_app_tick(5000);CHECK(!rio_app_model()->alarm_ringing);rio_app_tick(295000);CHECK(!rio_app_model()->alarm_ringing);rio_app_tick(5000);CHECK(rio_app_model()->alarm_ringing);
+ rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_ALARM,5),nullptr);rio_app_tick(0);CHECK(rio_app_set_daily_settings(original_prefs));rio_app_init(false);CHECK(rio_app_set_utc_time(1798280640LL,480));
  app(RIO_APP_CALCULATOR);
  tap(110,186,tick); // 7
  tap(350,244,tick); // multiply
