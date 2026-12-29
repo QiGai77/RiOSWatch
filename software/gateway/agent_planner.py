@@ -372,8 +372,7 @@ class Planner:
             # Serialize the local notice with the cancellation fence. A
             # previously published review notice may remain as read history,
             # but must not reappear as an unread approval after cancellation.
-            try:self.gateway.watch.notifications.acknowledge(self._plan_notice_id(rid))
-            except Exception:pass
+            self._retire_plan_notice_locked(rid)
             cancel_provider=getattr(self.active_providers.pop(rid,None),"cancel_request",None)
         if changed:self._notify()
         result={"ok":True,"status":"cancelled"}
@@ -395,9 +394,20 @@ class Planner:
             except (OSError,ValueError):raise APIError(503,"proposal_archive_failed") from None
         if self.states[pid]=="pending" and self.clock()>=p.expires_mono:
             self.states[pid]="expired"
-            run=self.pi_runs.get(self.plan_ids.get(pid))
+            source=self.plan_ids.get(pid)
+            run=self.pi_runs.get(source)
             if run and run["state"]=="awaiting_approval":run["state"]="expired"
-            self.active_providers.pop(self.plan_ids.get(pid),None)
+            self._retire_plan_notice_locked(source)
+            cancel_provider=getattr(self.active_providers.pop(source,None),"cancel_request",None)
+            if callable(cancel_provider):
+                # Expiry is observed while planner (and sometimes gateway) locks
+                # are held. Release the parked turn off-thread so a slow
+                # sidecar cannot block the watch snapshot or another decision.
+                def release():
+                    try:cancel_provider(source)
+                    except Exception:pass
+                try:threading.Thread(target=release,daemon=True,name="rio-expired-review").start()
+                except RuntimeError:pass
         view=p.public(self.states[pid],self.clock(),self.tasks.get(pid))
         run=self.pi_runs.get(self.plan_ids.get(pid))
         if run and pid in run["proposal_ids"]:
@@ -643,6 +653,20 @@ class Planner:
     def _plan_notice_id(rid):
         return "plan-"+rid if len(rid)<=24 else "plan-long-"+hashlib.sha256(rid.encode()).hexdigest()[:24]
 
+    def _retire_plan_notice_locked(self,rid):
+        """Historical approval receipts remain readable but no longer demand action."""
+        if rid is not None:
+            try:self.gateway.watch.notifications.acknowledge(self._plan_notice_id(rid))
+            except Exception:pass
+
+    def _plan_notice_is_live_locked(self,rid,result):
+        # An owner can settle the gate after plan() publishes it but before the
+        # asynchronous completion worker has acquired the planner lock.
+        pids={pid for pid,source in self.plan_ids.items() if source==rid}
+        if result.get("proposal"):pids.add(result["proposal"]["id"])
+        if not pids:return not result.get("approval_queued")
+        return any(self._current(pid)["state"]=="pending" for pid in pids)
+
     def _async_reply(self,entry):
         rid=entry["request_id"]
         if self.requests.cancelled(rid):
@@ -687,8 +711,9 @@ class Planner:
                     entry["status"]="completed";entry["result"]=copy.deepcopy(result)
                     if notice:
                         try:
-                            title=(result.get("text") or "Agent reply ready")[:79]
-                            self.gateway.watch.notifications.push({"id":self._plan_notice_id(rid),"app":"RiOS Agent","title":title,"body":""})
+                            if self._plan_notice_is_live_locked(rid,result):
+                                title=(result.get("text") or "Agent reply ready")[:79]
+                                self.gateway.watch.notifications.push({"id":self._plan_notice_id(rid),"app":"RiOS Agent","title":title,"body":""})
                         except Exception:pass
             except Exception as exc:
                 code=exc.code if isinstance(exc,APIError) else "plan_failed"
@@ -842,6 +867,7 @@ class Planner:
             else:
                 self.states[proposal_id]="submitting"
                 execute=True
+            self._retire_plan_notice_locked(source_rid)
         try:
             if handoff:
                 # Exactly one proposal submission, no remote approval/execution. The paired

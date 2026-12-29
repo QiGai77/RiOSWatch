@@ -266,6 +266,8 @@ class Gateway:
         self.cv = threading.Condition()
         self.epoch = secrets.randbelow(0xffffffff) + 1
         self.seq = 1
+        self._snapshot_approval_key = None
+        self._snapshot_seq = 0
         self.tasks = {}
         self.task_alerted=set()
         self.companion_jobs = {}
@@ -329,7 +331,17 @@ class Gateway:
                 tasks.append(view)
             # Active-first, then most-recent terminal, bounded snapshot.
             tasks.sort(key=lambda t:(t["state"] not in STATES, t["id"] if t["state"] in STATES else -t["id"]))
-            pending=self.planner.snapshot();return {"session_epoch":self.epoch,"seq":self.seq, "service":"online","status":"Local gateway", "proposal":pending[0] if pending else None,"tasks":tasks[:6],
+            pending=self.planner.snapshot()
+            approval=pending[0] if pending else None
+            key=(approval["id"],approval["digest"]) if approval else None
+            # Proposal expiry is lazy and may be observed by any planner call.
+            # A changed approval head must never be returned with the same
+            # sequence: the native ESP32/host clients ignore equal sequences.
+            if self._snapshot_seq==self.seq and key!=self._snapshot_approval_key:
+                self.bump()
+            self._snapshot_approval_key=key
+            self._snapshot_seq=self.seq
+            return {"session_epoch":self.epoch,"seq":self.seq, "service":"online","status":"Local gateway", "proposal":approval,"tasks":tasks[:6],
                     "active":sum(t["state"] in STATES for t in tasks),
                     "attachments":[dict(a) for a in self.attachments.values() if a["task_id"] in {t["id"] for t in tasks[:6]}]}
 

@@ -96,6 +96,7 @@ def install_native(planner,engine):
             if planner._current(proposal_id)["state"]!="pending":
                 planner.requests.pop(rid,None);raise APIError(409,"proposal_not_pending")
             planner.states[proposal_id]="submitting" if decision=="approve" else "rejected" if decision=="reject" else "cancelled"
+            planner._retire_plan_notice_locked(planner.plan_ids.get(proposal_id))
         try:
             if decision=="approve":
                 params=json.loads(p.params_json)

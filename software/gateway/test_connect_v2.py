@@ -157,6 +157,20 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(result["result"]["proposal"]["state"],"pending")
         self.assertEqual(self.req("/v1/plan/async",dict(body,request_id="ordinary",message="Discuss the weather"))[0],503)
 
+    def test_async_connect_disconnect_retires_approval_notice(self):
+        self.g.gateway.planner.provider=type("OfflineProvider",(),{"endpoint":""})()
+        body={"request_id":"disconnect-notice","session_epoch":self.epoch,"message":"list workspace"}
+        status,result=self.req("/v1/plan/async",body)
+        self.assertIn(status,(200,202),result)
+        end=time.monotonic()+4
+        while result["status"]=="accepted" and time.monotonic()<end:
+            time.sleep(.02);status,result=self.req("/v1/plan/async/disconnect-notice")
+        self.assertEqual(result["status"],"completed",result)
+        self.assertEqual(self.g.gateway.watch.notifications.snapshot()["unread"],1)
+        self.assertEqual(self.req("/v1/connect/disconnect",{})[0],200)
+        self.assertEqual(self.g.gateway.watch.notifications.snapshot()["unread"],0)
+        self.assertEqual(self.req("/v1/plan/async/disconnect-notice")[1]["status"],"cancelled")
+
     def test_connect_rejects_reserved_personal_plan_identity(self):
         special="personal-"+"a"*48
         body={"session_epoch":self.epoch,"request_id":special}

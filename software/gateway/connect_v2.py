@@ -178,6 +178,7 @@ class ConnectPlanner(Planner):
                     source=self.plan_ids.get(pid)
                     if source:
                         self.requests.cancel(source)
+                        self._retire_plan_notice_locked(source)
                         cancel_ids.append(source)
         if changed:self._notify()
         cancel_provider=getattr(self.provider,"cancel_request",None)

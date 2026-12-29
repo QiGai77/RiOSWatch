@@ -51,6 +51,123 @@ class GatewayTest(unittest.TestCase):
             response=http.client.HTTPResponse(sock);response.begin()
             return response.status,json.loads(response.read())
         finally:sock.close()
+    def test_snapshot_sequence_advances_when_approval_head_expires(self):
+        class Fixture:
+            endpoint="fixture-only"
+            def choose(self,messages):
+                return {"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}}
+        planner=self.s.gateway.planner
+        clock=[100.0];planner.clock=lambda:clock[0];planner.ttl=10
+        planner.provider=Fixture()
+        epoch=self.s.gateway.epoch
+        body={"session_epoch":epoch,"message":"Generate audit.txt"}
+        c,first,_=self.req("/v1/plan",dict(body,request_id="first-expiry",conversation_id="one"))
+        self.assertEqual(c,200,first)
+        clock[0]=105
+        c,second,_=self.req("/v1/plan",dict(body,request_id="second-expiry",conversation_id="two"))
+        self.assertEqual(c,200,second)
+        self.assertTrue(second["approval_queued"])
+        before=self.snap()
+        self.assertEqual(before["proposal"]["id"],first["proposal"]["id"])
+        clock[0]=109
+        self.assertEqual(self.snap()["seq"],before["seq"])
+        clock[0]=111
+        # A separate lookup may retire an approval before the watch polls.
+        retired=planner.get(first["proposal"]["id"],epoch)
+        self.assertEqual(retired["proposal"]["state"],"expired")
+        after=self.snap()
+        self.assertGreater(after["seq"],before["seq"])
+        self.assertNotEqual(after["proposal"]["id"],first["proposal"]["id"])
+        clock[0]=116
+        final=self.snap()
+        self.assertGreater(final["seq"],after["seq"])
+        self.assertIsNone(final["proposal"])
+
+    def test_expired_async_approval_retires_notice_and_releases_provider(self):
+        began,release,finished=threading.Event(),threading.Event(),threading.Event()
+        calls=[]
+        class Fixture:
+            endpoint="fixture-only"
+            model_provider="fixture"
+            def choose_scoped(self,messages,**kwargs):
+                return {"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}}
+            def cancel_request(self,rid):
+                calls.append(rid);began.set();release.wait(5);finished.set();return True
+            def settle_verified(self,*a,**kw):
+                raise AssertionError("expired approval must never settle")
+        planner=self.s.gateway.planner
+        clock=[100.0];planner.clock=lambda:clock[0];planner.ttl=10;planner.provider=Fixture()
+        body={"session_epoch":self.s.gateway.epoch,"message":"Generate audit.txt","request_id":"expire-async"}
+        c,res,_=self.req("/v1/plan/async",body)
+        self.assertIn(c,(200,202))
+        deadline=time.monotonic()+3
+        while res["status"]=="accepted" and time.monotonic()<deadline:
+            time.sleep(.02)
+            c,res,_=self.req("/v1/plan/async/expire-async")
+        self.assertEqual(res["status"],"completed",res)
+        self.assertEqual(self.s.gateway.watch.notifications.snapshot()["unread"],1)
+        clock[0]=111
+        try:
+            self.assertIsNone(self.snap()["proposal"])
+            self.assertTrue(began.wait(1),"expired provider was not released")
+            self.assertEqual(planner.pi_run_status("expire-async",self.s.gateway.epoch)["run"]["state"],"expired")
+            self.assertEqual(self.s.gateway.watch.notifications.snapshot()["unread"],0)
+            # Repeated snapshots while release is blocked remain responsive.
+            self.assertIsNone(self.snap()["proposal"])
+            self.assertEqual(calls,["expire-async"])
+        finally:
+            release.set()
+            if began.is_set():self.assertTrue(finished.wait(2))
+
+    def test_async_approval_notice_is_read_on_rejection(self):
+        class Fixture:
+            endpoint="fixture-only"
+            def choose(self,messages):
+                return {"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}}
+        self.s.gateway.planner.provider=Fixture()
+        body={"session_epoch":self.s.gateway.epoch,"message":"Generate audit.txt","request_id":"notice-reject"}
+        c,res,_=self.req("/v1/plan/async",body)
+        self.assertIn(c,(200,202))
+        deadline=time.monotonic()+3
+        while res["status"]=="accepted" and time.monotonic()<deadline:
+            time.sleep(.02);c,res,_=self.req("/v1/plan/async/notice-reject")
+        self.assertEqual(res["status"],"completed",res)
+        proposal=res["result"]["proposal"]
+        self.assertEqual(self.s.gateway.watch.notifications.snapshot()["unread"],1)
+        c,decision,_=self.req(f"/v1/proposals/{proposal['id']}/decision",{"session_epoch":self.s.gateway.epoch,"request_id":"reject-notice","digest":proposal["digest"],"decision":"reject"})
+        self.assertEqual(c,200,decision)
+        self.assertEqual(self.s.gateway.watch.notifications.snapshot()["unread"],0)
+        c,replay,_=self.req("/v1/plan/async",body)
+        self.assertEqual(replay["result"]["proposal"]["state"],"rejected")
+        self.assertEqual(self.s.gateway.watch.notifications.snapshot()["unread"],0)
+
+    def test_late_async_completion_does_not_resurrect_rejected_notice(self):
+        class Fixture:
+            endpoint="fixture-only"
+            def choose(self,messages):
+                return {"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}}
+        planner=self.s.gateway.planner;planner.provider=Fixture()
+        began,release=threading.Event(),threading.Event()
+        original=planner.plan
+        def slow_return(data):
+            result=original(data);began.set();release.wait(5);return result
+        planner.plan=slow_return
+        body={"session_epoch":self.s.gateway.epoch,"message":"Generate audit.txt","request_id":"late-review"}
+        c,res,_=self.req("/v1/plan/async",body)
+        self.assertIn(c,(200,202))
+        try:
+            self.assertTrue(began.wait(3))
+            proposal=self.snap()["proposal"]
+            c,decision,_=self.req(f"/v1/proposals/{proposal['id']}/decision",{"session_epoch":self.s.gateway.epoch,"request_id":"reject-late-review","digest":proposal["digest"],"decision":"reject"})
+            self.assertEqual(c,200,decision)
+        finally:release.set()
+        deadline=time.monotonic()+3
+        while res["status"]=="accepted" and time.monotonic()<deadline:
+            time.sleep(.02);c,res,_=self.req("/v1/plan/async/late-review")
+        self.assertEqual(res["status"],"completed",res)
+        self.assertEqual(res["result"]["proposal"]["state"],"rejected")
+        self.assertEqual(self.s.gateway.watch.notifications.snapshot()["unread"],0)
+
     def test_legacy_companion_cancel_wins_over_delayed_approval(self):
         entered,release=threading.Event(),threading.Event()
         executed=[]

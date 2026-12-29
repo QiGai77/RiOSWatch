@@ -189,6 +189,18 @@ class TestRealHTTP(unittest.TestCase):
         self.assertEqual(result["result"]["proposal"]["state"],"pending")
         self.assertFalse(self.model.calls)
 
+    def test_native_async_rejection_retires_approval_notice(self):
+        body={"request_id":"native-notice","session_epoch":self.c.epoch,"message":"draft note.md: Study"}
+        result=self.c.request("/v1/plan/async",body)
+        end=time.monotonic()+4
+        while result["status"]=="accepted" and time.monotonic()<end:
+            time.sleep(.02);result=self.c.request("/v1/plan/async/native-notice")
+        self.assertEqual(result["status"],"completed",result)
+        p=result["result"]["proposal"]
+        self.assertEqual(self.server.gateway.watch.notifications.snapshot()["unread"],1)
+        self.c.request(f"/v1/proposals/{p['id']}/decision",{"request_id":"native-notice-reject","session_epoch":self.c.epoch,"digest":p["digest"],"decision":"reject"})
+        self.assertEqual(self.server.gateway.watch.notifications.snapshot()["unread"],0)
+
     def test_native_draft_replay_after_model_unavailable_and_reserved_identity(self):
         body={"request_id":"draft-weak-link","session_epoch":self.c.epoch,"message":"draft note.md: Study"}
         p=self.c.request("/v1/plan",body)["proposal"]
