@@ -40,7 +40,7 @@ typedef struct {
 } RioWatchServices;
 typedef struct {
  RioPage page; RioState state; bool demo, online, muted, playing, speech_active;
- bool onboarding_done;bool alarm_ringing,timer_ringing; bool civil_time_valid; int64_t utc_seconds; int16_t utc_offset_minutes; uint8_t battery,volume; char time[12], date[32],status[96],transcript[192],track[64],artist[64];
+ bool onboarding_done;bool alarm_ringing,timer_ringing,offline_ringing; bool civil_time_valid; int64_t utc_seconds; int16_t utc_offset_minutes; uint8_t battery,volume; char time[12], date[32],status[96],transcript[192],track[64],artist[64];
  RioTask tasks[RIO_MAX_TASKS]; uint8_t task_count; uint32_t selected_task; bool task_detail_open; uint8_t app_focus;
  uint32_t service_epoch,watch_services_seq;RioWatchServices watch_services; RioApproval approval; bool approval_valid,approval_decision_pending,conversation_active;
  RioCalc calc; RioLocalSensors local_sensors; bool flashlight,dnd,calendar_agenda,display_control_available,alert_output_available,prefs_storage_available,prefs_storage_error; uint8_t brightness;

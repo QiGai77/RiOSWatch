@@ -47,6 +47,7 @@ std::atomic<uint32_t> gps_command{0},gps_fixes{0},fitness_writes{0};
 std::atomic<bool> fitness_allowed{false},fitness_error{false},fitness_dirty{false};
 bool fitness_boot_valid=false;FitnessFrame fitness_ui{},fitness_worker{};
 bool applied_panel=false,last_panel_awake=true,alert_applied=false,last_vibration=false,last_sound=false;
+bool last_offline_cue=false;
 uint8_t last_brightness=0;
 std::atomic<uint32_t> ticks{0},overruns{0},drops{0},voice_count{0},sensors{0},ui_free{0},voice_free{0},sensor_free{0};
 QueueHandle_t inputq=nullptr,voiceq=nullptr,sensorq=nullptr,clockq=nullptr,settingsq=nullptr,gpsq=nullptr,fitnessq=nullptr;
@@ -163,7 +164,12 @@ void update_outputs(uint32_t now){
  bool alert=m->alarm_ringing||m->timer_ringing;
  bool sound=alert&&!m->muted&&m->volume>0;
  bool active=m->speech_active||m->conversation_active||m->state==RIO_APPROVAL||alert||m->flashlight;
- if(active)user_activity=now;
+ // A previously authorized generic offline cue should be visible even when
+ // the idle LCD is dark. Wake once on its rising edge, silently; do not pin
+ // the display on, since the cached cue still needs gateway verification.
+ const bool offline_cue=m->offline_ringing&&!m->dnd;
+ if(active||(offline_cue&&!last_offline_cue))user_activity=now;
+ last_offline_cue=offline_cue;
  bool awake=active||!c.idle_timeout_ms||now-user_activity<c.idle_timeout_ms;
  uint8_t brightness=m->flashlight?100:m->brightness;
  if(c.enable_power_policy&&panel_available.load()){

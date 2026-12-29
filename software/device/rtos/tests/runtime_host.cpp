@@ -24,6 +24,7 @@ std::atomic<bool> cancel_play{false},playing_busy{false};
 std::atomic<unsigned> terminal_turns{0};bool stress_mode=false,speaker_alert_mode=false,power_idle_mode=false,gateway_retry_mode=false;
 std::atomic<unsigned> gateway_starts{0};std::atomic<bool> requested_reconnect{false},fixture_gateway_running{false};
 std::atomic<unsigned> panel_dim{0},panel_off{0},panel_off_zero{0},panel_active{0},touch_forwarded{0};
+std::atomic<bool> offline_cue_fixture{false},offline_cue_dnd_fixture{false};
 std::atomic<bool> touch_pressed{false};RioDeviceTouch actual_touch=nullptr;void* actual_touch_ctx=nullptr;
 std::atomic<unsigned> tone_chunks{0};
 std::set<std::string> tts_ids;
@@ -38,7 +39,7 @@ bool rio_app_set_daily_settings(RioDailySettings s){assert_ui();settings=s;model
 void rio_app_set_daily_capabilities(bool,bool,bool,bool err){assert_ui();model.prefs_storage_error=err;}
 void rio_app_set_local_sensors(const RioLocalSensors* s){assert_ui();assert(s->valid&RIO_SENSOR_BATTERY);assert(s->battery_pct==73);assert(!(s->valid&RIO_SENSOR_HEART));sensor_count++;}
 bool rio_app_set_utc_time(int64_t utc,int16_t offset){assert_ui();assert(utc>=1704067200);model.civil_time_valid=true;model.utc_seconds=utc;model.utc_offset_minutes=offset;clock_updates++;return true;}
-bool rio_device_poll(uint32_t){assert_ui();poll_count++;if(power_idle_mode&&actual_touch){int32_t x=0,y=0;bool down=false;if(actual_touch(&x,&y,&down,actual_touch_ctx)&&down)touch_forwarded++;}return true;}
+bool rio_device_poll(uint32_t){assert_ui();poll_count++;if(power_idle_mode){model.offline_ringing=offline_cue_fixture.load();model.dnd=offline_cue_dnd_fixture.load();}if(power_idle_mode&&actual_touch){int32_t x=0,y=0;bool down=false;if(actual_touch(&x,&y,&down,actual_touch_ctx)&&down)touch_forwarded++;}return true;}
 void rio_app_dispatch(RioAction a,uint32_t value,void*){assert_ui();assert(a==RIO_ACT_OPEN_ONBOARDING&&value==0);}
 void rio_app_input_crown_click(){assert_ui();crown_count++;}
 void rio_app_input_crown_turn(int){assert_ui();crown_count++;}
@@ -152,14 +153,26 @@ int main(int argc,char** argv){
   until_impl([]{return panel_dim.load()>0&&panel_off_zero.load()>0;},"idle dim & off",3200);
   auto active=panel_active.load();auto ticks=rio_rtos_stats().ui_ticks;vTaskDelay(240);
   assert(rio_rtos_stats().ui_ticks-ticks<=7); // 60ms cadence instead of active 10ms
-  touch_pressed=true;
+  // Real runtime receives a generic offline reminder while LCD is already off.
+  // Wake once so it can be seen, with no alarm sound or perpetual active state.
+  offline_cue_fixture=true;
   until([]{return panel_active.load()>1;});
+  assert(alert_on==0);const auto wake_count=panel_active.load(),off_count=panel_off_zero.load();
+  until_impl([&]{return panel_off_zero.load()>off_count;},"generic cue must allow subsequent idle off",3200);
+  vTaskDelay(200);assert(panel_active.load()==wake_count&&alert_on==0);
+  offline_cue_fixture=false;vTaskDelay(100);
+  offline_cue_dnd_fixture=true;offline_cue_fixture=true;vTaskDelay(180);
+  assert(panel_active.load()==wake_count&&alert_on==0);
+  offline_cue_fixture=false;offline_cue_dnd_fixture=false;vTaskDelay(100);
+  active=panel_active.load();
+  touch_pressed=true;
+  until([&]{return panel_active.load()>active;});
   assert(panel_active.load()>active&&touch_forwarded.load()==0); // wake only
   vTaskDelay(100);assert(touch_forwarded.load()==0); // held wake touch remains suppressed
   touch_pressed=false;vTaskDelay(150);
   touch_pressed=true;until([]{return touch_forwarded.load()>0;});touch_pressed=false;
   rio_rtos_shutdown();shim_join();assert(rio_rtos_stats().drained);
-  puts("PASS idle dim/off, reduced UI cadence, wake-only touch and next gesture dispatch");return 0;
+  puts("PASS idle dim/off, reduced UI cadence, silent generic cue wake/DND, wake-only touch and next gesture dispatch");return 0;
  }
  until([]{return rio_rtos_stats().initialized&&rio_rtos_stats().gateway_started;});
  assert(settings_read);assert(rio_rtos_stats().prefs_storage_error==invalid_prefs);
