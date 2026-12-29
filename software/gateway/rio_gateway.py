@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import stat
+import tempfile
 import threading
 import time
 import wave
@@ -110,6 +111,37 @@ def publish_json_archive(path, data):
     # operation's temporary file could not be removed. Never truncate it.
     part=path.parent/(".archive-"+path.name+"-"+secrets.token_hex(16)+".part")
     publish_verified_artifact(path,raw,private_part=part)
+
+def replace_verified_json_settings(path,data,prefix):
+    """Atomically replace one mutable setting only after its bytes verify.
+
+    Unlike immutable task/approval archives, this intentionally replaces the
+    previous authorized setting, which remains intact on any staging failure.
+    """
+    try:raw=json.dumps(data,ensure_ascii=False).encode("utf-8")
+    except (TypeError,ValueError,UnicodeError) as exc:
+        raise OSError("invalid settings data") from exc
+    path.parent.mkdir(parents=True,exist_ok=True)
+    fd,name=tempfile.mkstemp(dir=str(path.parent),prefix=prefix)
+    part=Path(name);info=None
+    try:
+        # mkstemp is exclusive and creates a private 0600 file.
+        try:
+            info=os.fstat(fd)
+            output=os.fdopen(fd,"wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with output as f:
+            if f.write(raw)!=len(raw):raise OSError("incomplete settings write")
+        with part.open("rb") as f:
+            if not _same_artifact(info,os.fstat(f.fileno())) or f.read(MAX_FILE+1)!=raw:
+                raise OSError("settings write verification failed")
+        if not _same_artifact(info,part.lstat()):raise OSError("settings stage changed")
+        os.replace(part,path)
+    except BaseException:
+        discard_owned_artifact(part,info)
+        raise
 
 def checked_name(value):
     if not isinstance(value, str) or not NAME.fullmatch(value) or value in (".", ".."):

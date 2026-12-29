@@ -4,18 +4,16 @@ from collections import OrderedDict
 import hashlib
 import hmac
 import json
-import os
 import re
-import tempfile
 import threading
 import time
 from dataclasses import dataclass
 if __package__:
-    from .rio_gateway import APIError, REQUEST, checked_name, checked_id, context_size, bounded_context, bounded_history, publish_json_archive
+    from .rio_gateway import APIError, REQUEST, checked_name, checked_id, context_size, bounded_context, bounded_history, publish_json_archive, replace_verified_json_settings
     from .lifecycle import RequestLedger
     from .fast_path import match_fast_path, execute_fast_path
 else:
-    from rio_gateway import APIError, REQUEST, checked_name, checked_id, context_size, bounded_context, bounded_history, publish_json_archive
+    from rio_gateway import APIError, REQUEST, checked_name, checked_id, context_size, bounded_context, bounded_history, publish_json_archive, replace_verified_json_settings
     from lifecycle import RequestLedger
     from fast_path import match_fast_path, execute_fast_path
 
@@ -216,18 +214,7 @@ class Planner:
         return set()
 
     def _save_trust_policy(self,actions):
-        self.gateway.run.mkdir(parents=True,exist_ok=True)
-        fd,tmp_name=tempfile.mkstemp(dir=str(self.gateway.run),prefix=".trust-")
-        try:
-            try:os.chmod(tmp_name,0o600)
-            except OSError:pass
-            with os.fdopen(fd,"w",encoding="utf-8") as f:
-                json.dump(sorted(actions),f)
-            os.replace(tmp_name,self._trust_path)
-        except BaseException:
-            try:os.unlink(tmp_name)
-            except OSError:pass
-            raise
+        replace_verified_json_settings(self._trust_path,sorted(actions),".trust-")
 
     def trust_policy(self):
         with self.lock:
@@ -243,7 +230,8 @@ class Planner:
             raise APIError(400,"action_not_readonly")
         with self.lock:
             clean=set(actions)
-            self._save_trust_policy(clean)
+            try:self._save_trust_policy(clean)
+            except OSError:raise APIError(503,"trust_policy_storage_unavailable") from None
             self.auto_approve_readonly=clean
             return {"ok":True,"auto_approve_readonly":sorted(self.auto_approve_readonly),"allowed_readonly":sorted(READ_ONLY_ACTIONS)}
 

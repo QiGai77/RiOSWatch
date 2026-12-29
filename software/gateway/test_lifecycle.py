@@ -84,6 +84,48 @@ def archive_storage_fault(part,final,mode):
     with patch.object(Path,"open",opened),patch.object(os,"open",side_effect=osopened),patch.object(os,"fdopen",side_effect=fdopened):
         yield seen
 
+@contextmanager
+def settings_storage_fault(prefix,mode,wrong=None):
+    """Actual mkstemp and disk writes, scoped to one private settings stage."""
+    from unittest.mock import patch
+    original_temp=tempfile.mkstemp;original_fd=os.fdopen
+    seen=[];fds={}
+    sentinel=b"another private file"
+    def opened(*args,**kwargs):
+        fd,path=original_temp(*args,**kwargs)
+        if kwargs.get("prefix")==prefix:
+            seen.append(Path(path));fds[fd]=Path(path)
+        return fd,path
+    def fdopened(fd,*args,**kwargs):
+        f=original_fd(fd,*args,**kwargs)
+        if fd not in fds:return f
+        path=fds.pop(fd);written=[]
+        class BrokenWriter:
+            def __enter__(self):return self
+            def __exit__(self,*exc):
+                if mode=="wrong" and written and isinstance(written[0],str) and exc[0] is None:
+                    intended="".join(written)
+                    if len(intended.encode("utf-8"))!=len(wrong):raise AssertionError("wrong fixture length")
+                    f.write(wrong.decode("utf-8"))
+                f.close()
+            def fileno(self):return f.fileno()
+            def write(self,raw):
+                if mode=="wrong":
+                    written.append(raw)
+                    if isinstance(raw,str):return len(raw)
+                    if len(raw)!=len(wrong):raise AssertionError("wrong fixture length")
+                    return f.write(wrong)
+                n=f.write(raw[:max(0,len(raw)-1)])
+                if mode=="replace":
+                    f.close();other=path.with_name(path.name+"-replacement")
+                    other.write_bytes(sentinel);other.replace(path)
+                    raise OSError("synthetic replaced temp")
+                if mode=="raise":raise OSError("synthetic disk full")
+                return n
+        return BrokenWriter()
+    with patch.object(tempfile,"mkstemp",side_effect=opened),patch.object(os,"fdopen",side_effect=fdopened):
+        yield seen
+
 class ShutdownTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
@@ -174,12 +216,11 @@ class ShutdownTests(unittest.TestCase):
 
     def test_watch_profile_failed_save_does_not_leak_capacity(self):
         from unittest.mock import patch
-        from gateway import watch_profile
-        original=watch_profile.os.replace;target=self.g.profile_dir/"watch-preferences.json";calls=[]
+        original=os.replace;target=self.g.profile_dir/"watch-preferences.json";calls=[]
         def failing(source,dest,*args,**kwargs):
             if Path(dest)==target:calls.append(1);raise OSError("synthetic settings storage unavailable")
             return original(source,dest,*args,**kwargs)
-        with patch.object(watch_profile.os,"replace",side_effect=failing):
+        with patch.object(os,"replace",side_effect=failing):
             for i in range(16):
                 self.assertEqual(self.archive_http("/v1/watch/profile",self.profile_request(f"failed-profile-{i}",cid=f"watch-failed-{i}"))[0],400)
         self.assertEqual(len(calls),16)
@@ -187,6 +228,64 @@ class ShutdownTests(unittest.TestCase):
         code,_=self.archive_http("/v1/watch/profile",self.profile_request("fresh-profile",cid="watch-fresh"))
         self.assertEqual((leaked,code),(0,200))
         self.assertEqual(self.g.planner.watch_preferences["name"],"Fixture")
+
+    def _assert_preference_save_fault(self,mode):
+        from gateway.watch_profile import load_preferences
+        old=self.profile_request("prefs-old","Old",voice="stella")
+        intended=self.profile_request("prefs-new","New",voice="tide")
+        self.assertEqual(self.archive_http("/v1/watch/profile",old)[0],200)
+        target=self.g.profile_dir/"watch-preferences.json"
+        oldbytes=target.read_bytes();oldcfg=load_preferences(self.g.profile_dir)
+        wrong={**oldcfg,"name":"Bad","voice":"tide"}
+        wrongbytes=json.dumps(wrong,ensure_ascii=False).encode()
+        with settings_storage_fault(".watch-pref-",mode,wrongbytes) as seen:
+            code,res=self.archive_http("/v1/watch/profile",intended)
+        self.assertEqual(len(seen),1)
+        leftovers=seen[0].read_bytes() if seen[0].exists() else None
+        self.assertEqual((code,res.get("error"),self.g.planner.watch_preferences,load_preferences(self.g.profile_dir),
+                          target.read_bytes()==oldbytes,leftovers),(400,"profile_rejected",oldcfg,oldcfg,True,
+                          b"another private file" if mode=="replace" else None))
+        self.assertEqual(self.g.watch_voice,"stella")
+        self.assertEqual(self.archive_http("/v1/watch/profile",intended)[0],400)
+        # A new explicit Save request after storage recovery commits once.
+        self.assertEqual(self.archive_http("/v1/watch/profile",{**intended,"request_id":"prefs-retry"})[0],200)
+        self.assertEqual(load_preferences(self.g.profile_dir)["name"],"New")
+        self.assertEqual(self.g.watch_voice,"tide")
+        if os.name!="nt":self.assertEqual(target.stat().st_mode&0o777,0o600)
+        if mode=="replace":self.assertEqual(seen[0].read_bytes(),b"another private file")
+
+    def test_preference_short_save_preserves_authorized_config(self):self._assert_preference_save_fault("short")
+    def test_preference_equal_length_wrong_json_preserves_config(self):self._assert_preference_save_fault("wrong")
+    def test_preference_disk_full_preserves_config(self):self._assert_preference_save_fault("raise")
+    def test_preference_failed_temp_replacement_preserves_owner_file(self):self._assert_preference_save_fault("replace")
+
+    def _assert_trust_save_fault(self,mode):
+        old={"actions":["hash"],"confirm":True}
+        intended={"actions":["github.repos"],"confirm":True}
+        self.assertEqual(self.archive_http("/v1/policy/trust",old)[0],200)
+        target=self.g.planner._trust_path;oldbytes=target.read_bytes()
+        wrong=json.dumps(["gmail.search"]).encode()
+        self.assertEqual(len(wrong),len(json.dumps(intended["actions"]).encode()))
+        with settings_storage_fault(".trust-",mode,wrong) as seen:
+            try:code,res=self.archive_http("/v1/policy/trust",intended)
+            except http.client.RemoteDisconnected:code,res=0,{"error":"remote_disconnected"}
+        self.assertEqual(len(seen),1)
+        leftovers=seen[0].read_bytes() if seen[0].exists() else None
+        self.assertEqual((code,res.get("error"),self.g.planner.trust_policy()["auto_approve_readonly"],
+                          sorted(self.g.planner._load_trust_policy()),target.read_bytes()==oldbytes,leftovers),
+                         (503,"trust_policy_storage_unavailable",["hash"],["hash"],True,
+                          b"another private file" if mode=="replace" else None))
+        self.assertEqual(self.archive_http("/v1/policy/trust",intended)[0],200)
+        self.assertEqual(self.g.planner.trust_policy()["auto_approve_readonly"],["github.repos"])
+        self.assertEqual(sorted(self.g.planner._load_trust_policy()),["github.repos"])
+        self.assertFalse(self.g.tasks)
+        if os.name!="nt":self.assertEqual(target.stat().st_mode&0o777,0o600)
+        if mode=="replace":self.assertEqual(seen[0].read_bytes(),b"another private file")
+
+    def test_trust_short_save_preserves_authorized_policy(self):self._assert_trust_save_fault("short")
+    def test_trust_equal_length_wrong_json_cannot_grant_new_policy(self):self._assert_trust_save_fault("wrong")
+    def test_trust_disk_full_reports_failure_preserves_policy(self):self._assert_trust_save_fault("raise")
+    def test_trust_failed_temp_replacement_preserves_owner_file(self):self._assert_trust_save_fault("replace")
 
     def _assert_task_archive_fault(self,mode):
         from unittest.mock import patch

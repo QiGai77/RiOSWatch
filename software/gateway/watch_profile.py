@@ -1,8 +1,6 @@
 """Ephemeral watch profiles. Neither bearer keys nor settings enter planner history."""
 import json
 import hashlib
-import os
-import tempfile
 import urllib.parse
 import secrets
 import re
@@ -27,17 +25,11 @@ def load_preferences(root):
     except (OSError,TypeError,ValueError):return {}
 
 def save_preferences(root,cfg):
-    root.mkdir(parents=True,exist_ok=True)
-    fd,tmp=tempfile.mkstemp(dir=str(root),prefix=".watch-pref-")
-    try:
-        try:os.fchmod(fd,0o600)
-        except (AttributeError,OSError):pass
-        with os.fdopen(fd,"w",encoding="utf-8") as f:json.dump(cfg,f,ensure_ascii=False)
-        os.replace(tmp,root/"watch-preferences.json")
-    except BaseException:
-        try:os.unlink(tmp)
-        except OSError:pass
-        raise
+    if __package__:
+        from .rio_gateway import replace_verified_json_settings
+    else:
+        from rio_gateway import replace_verified_json_settings
+    replace_verified_json_settings(root/"watch-preferences.json",cfg,".watch-pref-")
 
 def preference_style(cfg):
     lang={"zh":"Chinese","en":"English","ja":"Japanese"}[cfg["language"]]
