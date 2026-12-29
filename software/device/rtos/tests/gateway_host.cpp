@@ -247,6 +247,22 @@ int main(int argc,char** argv){
   rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
   puts("PASS MCU malformed legacy preview sends failure receipt; explicit retry succeeds");return 0;
  }
+ if(argc==2&&!strcmp(argv[1],"image_oom")){
+  slow_image_mode=true;release_document=true;assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq;});const auto original=ui_epoch;
+  const auto fails=fixture_heap_malloc_failures.load();fixture_heap_fail_preview=true;
+  model.selected_task=7;ui_hook(RIO_ACT_OPEN_ATTACHMENT,7,ui_context);
+  until([&]{return fixture_heap_malloc_failures>fails;});until([]{return image_errors==1;},700);
+  assert(image_calls==0&&image_results==0&&model.online&&ui_epoch==original);
+  fixture_heap_fail_preview=false;fixture_heap_watch_size=51200;ui_hook(RIO_ACT_OPEN_ATTACHMENT,7,ui_context);
+  until([]{return image_results==1;});assert(image_errors==1&&image_calls==1&&ui_epoch==original&&fixture_heap_watched.load()==nullptr);
+  // A buffer in the I/O worker must be released even if stop races the
+  // pending response; the small receipt queue has no heap ownership leak.
+  release_document=false;ui_hook(RIO_ACT_OPEN_ATTACHMENT,7,ui_context);
+  until([]{return image_calls==2&&fixture_heap_watched.load()!=nullptr;});
+  rio_esp_gateway_stop();release_document=true;request_cv.notify_all();shim_join();
+  assert(!rio_esp_gateway_worker_active()&&fixture_heap_watched.load()==nullptr);
+  puts("PASS MCU PSRAM preview allocation failure reports error without losing task link; retry and shutdown free buffers");return 0;
+ }
  if(argc==2&&!strcmp(argv[1],"snapshot_mime")){
   assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq;});const auto original_epoch=ui_epoch;
   malformed_snapshot_mime=true;until([]{return !model.online;},1800);

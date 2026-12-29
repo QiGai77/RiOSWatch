@@ -39,7 +39,11 @@ struct DocReply {uint32_t generation,remote;rio_doc_wire::Result info;uint8_t* p
 void free_doc(DocReply* d){if(d){heap_caps_free(d->pixels);heap_caps_free(d);}}
 void drain_docs(){if(!documents)return;DocReply* d=nullptr;while(xQueueReceive(documents,&d,0)==pdPASS)free_doc(d);}
 void publish_doc(DocReply* d){drain_docs();if(xQueueSend(documents,&d,0)!=pdPASS)free_doc(d);}
-struct Preview {uint32_t generation,remote,local,task,id,nonce;bool ok;uint8_t pixels[51200];};
+constexpr size_t PREVIEW_BYTES=160u*160u*2u;
+struct Preview {uint32_t generation,remote,local,task,id,nonce;bool ok;uint8_t* pixels;};
+void drain_previews(){if(!previews)return;Preview p{};while(xQueueReceive(previews,&p,0)==pdPASS)heap_caps_free(p.pixels);}
+void publish_preview(Preview p){drain_previews();if(xQueueSend(previews,&p,0)!=pdPASS)heap_caps_free(p.pixels);}
+
 struct Services {uint32_t generation,epoch,seq;rio_wire::Watch value;};
 rio_wire::RemoteID visible[RIO_MAX_NOTIFICATIONS+RIO_MAX_TRACKS+1]{};
 uint8_t visible_count=0;uint32_t service_seq=0;bool music_paused=false;
@@ -174,13 +178,17 @@ void run_chat_job(const ChatJob& j){
 }
 void run_image_job(const Event& e){
  if(!live.load()||e.generation!=generation.load()||!e.remote||!e.parent||!e.task)return;
- auto* p=(Preview*)heap_caps_malloc(sizeof(Preview),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
- if(!p)return;
- p->generation=e.generation;p->remote=e.remote;p->local=e.local;p->task=e.parent;p->id=e.task;p->nonce=e.nonce;
- char path[128];snprintf(path,sizeof(path),"/v1/tasks/%lu/attachments/%lu/preview",(unsigned long)e.parent,(unsigned long)e.task);
- size_t got=0;int code=0;
- p->ok=http(path,nullptr,(char*)p->pixels,got,code,e.remote,sizeof(p->pixels),true);
- if(live.load()&&e.generation==generation.load())publish(previews,p);else heap_caps_free(p);
+ // Reserve the small receipt slot at gateway start. A failed large PSRAM
+ // allocation can therefore report an immediate scoped error without
+ // requiring another allocation or losing the mandatory task connection.
+ Preview p{e.generation,e.remote,e.local,e.parent,e.task,e.nonce,false,nullptr};
+ p.pixels=(uint8_t*)heap_caps_malloc(PREVIEW_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+ if(p.pixels){
+   char path[128];snprintf(path,sizeof(path),"/v1/tasks/%lu/attachments/%lu/preview",(unsigned long)e.parent,(unsigned long)e.task);
+   size_t got=0;int code=0;p.ok=http(path,nullptr,(char*)p.pixels,got,code,e.remote,PREVIEW_BYTES,true);
+   if(!p.ok){heap_caps_free(p.pixels);p.pixels=nullptr;}
+ }
+ if(live.load()&&e.generation==generation.load())publish_preview(p);else heap_caps_free(p.pixels);
 }
 void run_doc_job(const Event& e){
  if(!live.load()||e.generation!=generation.load())return;
@@ -368,7 +376,7 @@ void worker(void* context){
  while(chat_worker_running.load())vTaskDelay(pdMS_TO_TICKS(20));
  // Final drain after both producers stop also catches a result that raced
  // the UI's early shutdown drain.
- drain_docs();drain<Preview>(previews);drain<Services>(watches);
+ drain_docs();drain_previews();drain<Services>(watches);
  WiFi.disconnect(false,false);
  memset(&cfg,0,sizeof(cfg));worker_running.store(false);vTaskDelete(nullptr);
 }
@@ -462,7 +470,7 @@ bool rio_esp_gateway_start(const RioEspGatewayConfig& input){
  for(const char* p=pending.token;*p;p++)if((unsigned char)*p<=32||(unsigned char)*p>=127)return false;
  if(!events)events=xQueueCreate(4,sizeof(Event));if(!control_events)control_events=xQueueCreate(4,sizeof(Event));if(!results)results=xQueueCreate(4,sizeof(Result));
  if(!wakeq)wakeq=xQueueCreate(1,sizeof(uint8_t));if(!wakeq)return false;
- if(!chatq)chatq=xQueueCreate(1,sizeof(ChatJob));if(!chat_replies)chat_replies=xQueueCreate(1,sizeof(ChatReply));if(!cancelq)cancelq=xQueueCreate(8,sizeof(CancelJob));if(!chatq||!chat_replies||!cancelq)return false;if(!previews)previews=xQueueCreate(1,sizeof(Preview*));if(!watches)watches=xQueueCreate(1,sizeof(Services*));if(!documents)documents=xQueueCreate(1,sizeof(DocReply*));
+ if(!chatq)chatq=xQueueCreate(1,sizeof(ChatJob));if(!chat_replies)chat_replies=xQueueCreate(1,sizeof(ChatReply));if(!cancelq)cancelq=xQueueCreate(8,sizeof(CancelJob));if(!chatq||!chat_replies||!cancelq)return false;if(!previews)previews=xQueueCreate(1,sizeof(Preview));if(!watches)watches=xQueueCreate(1,sizeof(Services*));if(!documents)documents=xQueueCreate(1,sizeof(DocReply*));
  if(!doc_events)doc_events=xQueueCreate(1,sizeof(Event));
  if(!events||!control_events||!results||!previews||!watches||!documents||!doc_events)return false;
  // Prefer external RAM to keep internal RAM available for TLS/task stacks.
@@ -472,7 +480,7 @@ bool rio_esp_gateway_start(const RioEspGatewayConfig& input){
  if(!body)body=(char*)heap_caps_malloc(rio_wire::TASK_BODY,MALLOC_CAP_8BIT);
  if(!body)return false;
  drain_docs();
- drain<Preview>(previews);drain<Services>(watches);
+ drain_previews();drain<Services>(watches);
  xQueueReset(wakeq);xQueueReset(doc_events);reset_events();xQueueReset(results);xQueueReset(chatq);xQueueReset(chat_replies);xQueueReset(cancelq);chat_active_turn.store(0);cfg=pending;memset(&pending,0,sizeof(pending));
  request_tag=esp_random();live.store(true);worker_running.store(true);chat_worker_running.store(true);seen_generation=next_generation(false);running=true;
  if(xTaskCreatePinnedToCore(worker,"rio-https",12288,body,2,nullptr,0)!=pdPASS){heap_caps_free(body);live.store(false);worker_running.store(false);chat_worker_running.store(false);running=false;memset(&cfg,0,sizeof(cfg));return false;}
@@ -528,14 +536,14 @@ void rio_esp_gateway_poll(){
    }heap_caps_free(w);
  }
  DocReply* document=nullptr;if(xQueueReceive(documents,&document,0)==pdPASS){if(document&&document->generation==generation.load()&&document->remote==remote_epoch&&document->info.request.epoch==local_epoch)rio_doc_wire::apply(document->info,document->pixels);free_doc(document);}
- Preview* preview=nullptr;if(xQueueReceive(previews,&preview,0)==pdPASS){
-    if(preview&&preview->generation==generation.load()&&preview->remote==remote_epoch&&preview->local==local_epoch){
-       if(preview->ok)rio_app_set_preview_rgb565(local_epoch,preview->task,preview->id,preview->nonce,160,160,preview->pixels,sizeof(preview->pixels));
-       else rio_app_preview_failed(local_epoch,preview->task,preview->id,preview->nonce);
+ Preview preview{};if(xQueueReceive(previews,&preview,0)==pdPASS){
+    if(preview.generation==generation.load()&&preview.remote==remote_epoch&&preview.local==local_epoch){
+       if(preview.ok&&preview.pixels)rio_app_set_preview_rgb565(local_epoch,preview.task,preview.id,preview.nonce,160,160,preview.pixels,PREVIEW_BYTES);
+       else rio_app_preview_failed(local_epoch,preview.task,preview.id,preview.nonce);
     }
-    heap_caps_free(preview);
+    heap_caps_free(preview.pixels);
  }
 }
-void rio_esp_gateway_stop(){live.store(false);wake_gateway();running=false;unlink_ui();reset_events();if(results)xQueueReset(results);if(chatq)xQueueReset(chatq);if(doc_events)xQueueReset(doc_events);drain_docs();drain<Preview>(previews);drain<Services>(watches);}
+void rio_esp_gateway_stop(){live.store(false);wake_gateway();running=false;unlink_ui();reset_events();if(results)xQueueReset(results);if(chatq)xQueueReset(chatq);if(doc_events)xQueueReset(doc_events);drain_docs();drain_previews();drain<Services>(watches);}
 
 bool rio_esp_gateway_worker_active(){return worker_running.load()||chat_worker_running.load();}
