@@ -13,6 +13,9 @@ import time
 import unittest
 import urllib.request
 import urllib.error
+from contextlib import contextmanager
+from unittest.mock import patch
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from rio_gateway import serve, Provider, DeepSeekProvider, APIError, wav_from_pcm, safe_open
 
@@ -427,6 +430,134 @@ class GatewayTest(unittest.TestCase):
             self.assertEqual(raw,b"\xe0\x07"*25600)
         self.assertEqual(self.req(path+"/preview",epoch=0)[0],409)
         self.assertEqual(self.req("/v1/tasks/99/attachments/"+str(att["id"])+"/preview")[0],404)
+    @contextmanager
+    def local_voice_peer(self,mode):
+        """Real urllib transport to an owner-local synthetic speech peer."""
+        import rio_gateway
+        from local_voice import voice_from_environment
+        state={"mode":mode,"calls":[],"errors":[],"entered":threading.Event(),"release":threading.Event()}
+        pcm=b"\x00\x00\x01\x00"
+        class Peer(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]));state["calls"].append(self.path)
+                mode=state["mode"]
+                if mode=="asr-block":
+                    state["entered"].set();state["release"].wait(5)
+                if self.path.endswith("/asr"):
+                    payload=json.dumps({"request_id":"synthetic","text":"\ud800" if mode=="asr-surrogate" else "fixture speech","duration_ms":200}).encode()
+                    self.send_response(200);self.send_header("Content-Type","application/json")
+                    self.send_header("Content-Length",str(len(payload)));self.end_headers();self.wfile.write(payload);return
+                if mode=="error":
+                    payload=b"synthetic upstream rate limit"
+                    self.send_response(429);self.send_header("Content-Type","text/plain")
+                    self.send_header("Content-Length",str(len(payload)));self.end_headers();self.wfile.write(payload);return
+                self.send_response(200);self.send_header("Content-Type","audio/pcm")
+                if mode=="duplicate":
+                    self.send_header("Content-Length",str(len(pcm)));self.send_header("Content-Length",str(len(pcm)+2))
+                elif mode=="length-chunked":
+                    self.send_header("Content-Length",str(len(pcm)));self.send_header("Transfer-Encoding","chunked")
+                elif mode in ("chunk-truncated","chunk-valid"):
+                    self.send_header("Transfer-Encoding","chunked")
+                else:self.send_header("Content-Length",str(len(pcm)+(2 if mode=="truncated" else 0)))
+                self.end_headers()
+                if mode in ("length-chunked","chunk-valid"):self.wfile.write(b"4\r\n"+pcm+b"\r\n0\r\n\r\n")
+                elif mode=="chunk-truncated":self.wfile.write(b"6\r\n"+pcm)
+                else:self.wfile.write(pcm)
+                self.close_connection=True
+        peer=ThreadingHTTPServer(("127.0.0.1",0),Peer)
+        th=threading.Thread(target=peer.serve_forever,daemon=True);th.start()
+        try:
+            with patch.object(rio_gateway,"DS_BASE","http://127.0.0.1:"+str(peer.server_port)):
+                provider=DeepSeekProvider("fixture-voice-token")
+                original=provider.opener
+                class Capture:
+                    def open(self,*args,**kwargs):
+                        try:return original.open(*args,**kwargs)
+                        except urllib.error.HTTPError as e:state["errors"].append(e);raise
+                provider.opener=Capture()
+                self.s.gateway.provider=provider
+                self.s.gateway.voice_provider=voice_from_environment({"RIO_ASR_PROVIDER":"deepseek","RIO_TTS_PROVIDER":"deepseek"})
+                yield state
+        finally:
+            state["release"].set()
+            for response in state["errors"]:response.close()
+            peer.shutdown();peer.server_close();th.join(2)
+
+    def voice_asr_raw(self,rid,conn=None):
+        import http.client
+        connection=conn or http.client.HTTPConnection("127.0.0.1",self.s.server_port,timeout=3)
+        raw=wav_from_pcm(b"\x00\x00"*4800)
+        connection.request("POST","/v1/asr",raw,{"Authorization":"Bearer "+TOKEN,"X-RIO-Session":str(self.s.gateway.epoch),
+                                                "Content-Type":"audio/wav","X-Request-ID":rid})
+        if conn is not None:return
+        try:
+            r=connection.getresponse();return r.status,json.loads(r.read())
+        except http.client.RemoteDisconnected:return 0,{"error":"remote_disconnected"}
+        finally:connection.close()
+
+    def voice_tts_payload(self,rid):
+        return {"request_id":rid,"session_epoch":self.s.gateway.epoch,"text":"fixture speech","voice_id":"stella","format":"pcm"}
+
+    def test_real_voice_asr_invalid_unicode_has_terminal_error_receipt(self):
+        with self.local_voice_peer("asr-surrogate") as state:
+            first=self.voice_asr_raw("asr-bad")
+            replay=self.voice_asr_raw("asr-bad")
+            self.assertEqual((first,replay,len(state["calls"])),((502,{"ok":False,"error":"provider_error"}),(502,{"ok":False,"error":"provider_error"}),1))
+            state["mode"]="valid"
+            code,result=self.voice_asr_raw("asr-fresh")
+            self.assertEqual((code,result["text"],len(state["calls"])),(200,"fixture speech",2))
+
+    def test_real_voice_tts_http_error_response_is_closed_and_not_replayed(self):
+        with self.local_voice_peer("error") as state:
+            p=self.voice_tts_payload("tts-error")
+            first=self.req("/v1/tts",p)[:2];again=self.req("/v1/tts",p)[:2]
+            self.assertEqual((first,again,len(state["calls"]),len(state["errors"])),
+                             ((502,{"ok":False,"error":"provider_error"}),(502,{"ok":False,"error":"provider_error"}),1,1))
+            self.assertTrue(state["errors"][0].fp.closed)
+
+    def _assert_tts_bad_framing(self,mode):
+        with self.local_voice_peer(mode) as state:
+            p=self.voice_tts_payload("tts-"+mode)
+            first=self.req("/v1/tts",p)[:2];again=self.req("/v1/tts",p)[:2]
+            self.assertEqual((first,again,len(state["calls"])),
+                             ((502,{"ok":False,"error":"provider_error"}),(502,{"ok":False,"error":"provider_error"}),1))
+            state["mode"]="valid"
+            status,raw,headers=self.req("/v1/tts",self.voice_tts_payload("tts-recovered"))
+            self.assertEqual((status,len(raw),len(state["calls"])),(200,4,2))
+            self.assertEqual(headers["X-SHA256"],hashlib.sha256(raw).hexdigest())
+
+    def test_real_voice_tts_duplicate_length_is_rejected(self):self._assert_tts_bad_framing("duplicate")
+    def test_real_voice_tts_ambiguous_length_and_chunked_rejected(self):self._assert_tts_bad_framing("length-chunked")
+    def test_real_voice_tts_truncated_body_is_not_replayed(self):self._assert_tts_bad_framing("truncated")
+    def test_real_voice_tts_truncated_chunk_is_not_replayed(self):self._assert_tts_bad_framing("chunk-truncated")
+
+    def test_real_voice_tts_unambiguous_chunked_response_remains_supported(self):
+        with self.local_voice_peer("chunk-valid") as state:
+            p=self.voice_tts_payload("valid-chunk")
+            status,raw,headers=self.req("/v1/tts",p)
+            self.assertEqual((status,raw),(200,b"\x00\x00\x01\x00"))
+            self.assertEqual(headers["X-SHA256"],hashlib.sha256(raw).hexdigest())
+            self.assertEqual(self.req("/v1/tts",p)[:2],(200,raw))
+            self.assertEqual(state["calls"],["/v1/tools/tts"])
+
+    def test_real_voice_client_disconnect_preserves_exact_single_provider_call(self):
+        with self.local_voice_peer("asr-block") as state:
+            connection=http.client.HTTPConnection("127.0.0.1",self.s.server_port,timeout=3)
+            self.voice_asr_raw("drop-client",connection)
+            try:self.assertTrue(state["entered"].wait(3))
+            finally:connection.close()
+            try:
+                # Dropping the local HTTP request cannot recall an upstream
+                # ASR operation. Exact replay must not send another one.
+                self.assertEqual(self.voice_asr_raw("drop-client")[0],409)
+                self.assertEqual(state["calls"],["/v1/tools/asr"])
+            finally:state["release"].set()
+            until=time.monotonic()+3
+            while self.s.gateway.voice_active and time.monotonic()<until:time.sleep(.01)
+            code,result=self.voice_asr_raw("drop-client")
+            self.assertEqual((code,result["text"],state["calls"]),(200,"fixture speech",["/v1/tools/asr"]))
+
     def test_ds_voice_full_http_cli_and_wire_fixture(self):
         class Response(io.BytesIO):
             def __init__(self,data,ctype):
