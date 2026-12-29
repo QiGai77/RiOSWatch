@@ -342,7 +342,7 @@ class Gateway:
             if manager is not None:manager.stop.set();manager.wake.set()
             changed=False
             for tid,t in self.tasks.items():
-                if t["state"] in STATES and (t["kind"]=="files" or tid in self.local_workflows):
+                if t["state"] in STATES and (t["kind"]=="files" or tid in self.local_workflows or t.get("mcp_call_started") is False):
                     t.update(state="cancelled",subtitle="Gateway closed; local task stopped")
                     changed=True
             if changed:self.bump()
@@ -633,6 +633,12 @@ class Gateway:
             elif action=="resume" and state=="paused":
                 new = "running"
             elif action=="cancel" and state in STATES:
+                if t.get("mcp_call_started") is True:
+                    # Stop the local wait/subprocess, not an operation the
+                    # external tool may already have performed.
+                    t.update(state="failed",subtitle="MCP stop requested; result unconfirmed",outcome_unconfirmed=True)
+                    self.bump()
+                    return {"ok":True,"task_id":task_id,"state":"failed","outcome_unconfirmed":True}
                 new = "cancelled"
             else:
                 raise APIError(409,"invalid_transition")

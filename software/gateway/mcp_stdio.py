@@ -15,7 +15,8 @@ MCP_TIMEOUT=15
 SDK_VERSION="2.4.1"
 
 class McpError(Exception):
-    def __init__(self,code,status=400):self.code=code;self.status=status;super().__init__(code)
+    def __init__(self,code,status=400,*,outcome_unconfirmed=False):
+        self.code=code;self.status=status;self.outcome_unconfirmed=outcome_unconfirmed;super().__init__(code)
 
 def _need(v,code="mcp_invalid_config",status=400):
     if not v:raise McpError(code,status)
@@ -128,22 +129,24 @@ class McpRegistry:
         _need(tool is not None and params["fingerprint"]==tool.fingerprint,"mcp_configuration_changed",409)
         _need(bool(sep)==(tool.argument is not None),"mcp_invalid_target")
         return tool,tool.target(value)
-    def invoke(self,params,cancelled=lambda:False):
+    def invoke(self,params,cancelled=lambda:False,on_call=lambda:True):
         # Reparse owner configuration at execution; never trust an old prepared entry.
         tool,args=McpRegistry(self.path).resolve(params)
         if cancelled():raise McpError("mcp_cancelled",409)
         _need(sdk_available(),"mcp_sdk_not_installed",503)
-        try:return asyncio.run(_invoke(tool,args,cancelled))
+        try:return asyncio.run(_invoke(tool,args,cancelled,on_call))
         except McpError:raise
         except ImportError:raise McpError("mcp_sdk_not_installed",503) from None
         except Exception:raise McpError("mcp_tool_failed",502) from None
 
-async def _invoke(tool,args,cancelled):
+async def _invoke(tool,args,cancelled,on_call):
     from mcp import Client,StdioServerParameters,stdio_client
     # SDK v2 negotiates modern/legacy protocol, inherits only its documented
     # minimal env. No gateway/provider credentials are passed to the child.
     p=StdioServerParameters(command=tool.command,args=list(tool.args),cwd=tool.cwd,env={},encoding_error_handler="strict")
+    call_started=False;verified_failure=False
     async def operation():
+        nonlocal call_started,verified_failure
         with open(os.devnull,"w") as quiet:
             async with Client(stdio_client(p,errlog=quiet),read_timeout_seconds=MCP_TIMEOUT,cache=None) as client:
                 try:
@@ -155,9 +158,14 @@ async def _invoke(tool,args,cancelled):
                     props=schema.get("properties",{});required=schema.get("required",[])
                     _need(type(props) is dict and type(required) is list and set(required)<=set(args) and set(props)==set(args),"mcp_tool_schema_changed",409)
                     if args:_need(all(type(props[k]) is dict and props[k].get("type")=="string" for k in args),"mcp_tool_schema_changed",409)
-                    if cancelled():raise McpError("mcp_cancelled",409)
+                    if cancelled() or not on_call():raise McpError("mcp_cancelled",409)
+                    # This claim occurs immediately before the SDK call. Once
+                    # admitted, a lost response cannot prove that the remote
+                    # tool did not perform its operation.
+                    call_started=True
                     result=await client.call_tool(tool.name,args,read_timeout_seconds=MCP_TIMEOUT)
                     row=result.model_dump(mode="json",exclude_none=True)
+                    verified_failure=row.get("is_error") is True and row.get("result_type","complete")=="complete"
                     _need(not row.get("is_error") and row.get("result_type","complete")=="complete","mcp_tool_failed",502)
                     content=row.get("content",[])
                     _need(type(content) is list and all(type(x) is dict and x.get("type")=="text" and isinstance(x.get("text"),str) for x in content),"mcp_result_unsupported",502)
@@ -181,6 +189,13 @@ async def _invoke(tool,args,cancelled):
         result=task.result()
         if isinstance(result,McpError):raise result
         return result
+    except McpError as failure:
+        if call_started and not verified_failure:failure.outcome_unconfirmed=True
+        raise
+    except (asyncio.CancelledError,Exception):
+        # SDK transport/process exceptions may be wrapped in an exception
+        # group. Preserve the call boundary, never retry a possible side effect.
+        raise McpError("mcp_tool_failed",502,outcome_unconfirmed=call_started and not verified_failure) from None
     finally:
         if not task.done():
             task.cancel()

@@ -98,7 +98,7 @@ def _validate_approval(gateway, proposal):
 def _worker(gateway, registry, tid, action, params, taskdir):
     # A queued cancellation prevents the request. Once a bounded HTTPS GET has
     # been sent, cancellation suppresses result publication but cannot recall it.
-    mcp=action=="mcp.call"
+    mcp=action=="mcp.call";mcp_result_received=False
     part = taskdir / (".mcp-result.part" if mcp else ".connector-result.part")
     final = taskdir / ("mcp-result.json" if mcp else "connector-result.json")
     try:
@@ -113,7 +113,14 @@ def _worker(gateway, registry, tid, action, params, taskdir):
         if mcp:
             def cancelled():
                 with gateway.cv:return gateway.tasks.get(tid,{}).get("state") not in STATES
-            result=registry.invoke(params,cancelled)
+            def claim_call():
+                with gateway.cv:
+                    task=gateway.tasks.get(tid)
+                    if not task or task["state"] not in STATES or gateway.closing:return False
+                    task["mcp_call_started"]=True
+                    return True
+            result=registry.invoke(params,cancelled,on_call=claim_call)
+            mcp_result_received=True
             if not cancelled():gateway.mcp_verified_stamp=registry.config_stamp
         else:result=registry.dispatch(action, params)
         raw = json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",",":")).encode("utf-8")
@@ -149,7 +156,11 @@ def _worker(gateway, registry, tid, action, params, taskdir):
                            "mcp_tool_schema_changed":"MCP tool schema changed",
                            "mcp_sdk_not_installed":"MCP SDK not installed",
                            "mcp_timeout":"MCP request timed out"}.get(getattr(exc,"code",None),"MCP request failed" if mcp else "Connector read failed")
-                task.update(state="failed",progress=0,subtitle=message)
+                if mcp and (getattr(exc,"outcome_unconfirmed",False) or mcp_result_received):
+                    task.update(state="failed",progress=0,subtitle="MCP result unconfirmed; check locally",outcome_unconfirmed=True)
+                else:
+                    if mcp and not task.get("mcp_call_started"):message+=" before tool call"
+                    task.update(state="failed",progress=0,subtitle=message)
                 gateway.bump()
     finally:
         try: part.unlink(missing_ok=True)
@@ -191,6 +202,7 @@ def submit_approved_connector(gateway, proposal):
         except OSError: raise APIError(503,"task_workspace_unavailable") from None
         gateway.tasks[tid] = {"id":tid,"kind":"document","state":"queued","progress":0,
                          "title":"MCP: "+params["target"].split(":",1)[0] if action=="mcp.call" else "Connector: "+action,"subtitle":"Approved MCP queued" if action=="mcp.call" else "Approved read queued","shots":0,"files":0}
+        if action=="mcp.call":gateway.tasks[tid]["mcp_call_started"]=False
         gateway.bump()
         gateway._start_worker(tid,_worker,gateway,registry,tid,action,params,taskdir)
         return {"ok":True,"task_id":tid}

@@ -5,7 +5,8 @@ from gateway.mcp_stdio import McpRegistry,McpError
 try:SDK=importlib.metadata.version("mcp")=="2.4.1"
 except importlib.metadata.PackageNotFoundError:SDK=False
 FIXTURE='''from mcp.server import MCPServer
-import asyncio
+import asyncio,os
+from pathlib import Path
 m=MCPServer("RiOS local fixture")
 @m.tool()
 def echo(query:str)->str:return "fixture: "+query
@@ -18,11 +19,29 @@ def env_check()->str:
 @m.tool()
 def incompatible(n:int)->str:return str(n)
 @m.tool()
-def huge(query:str)->str:return "x"*40000
+def huge(query:str)->str:
+    effect("huge",query)
+    return "x"*40000
 @m.tool()
 async def slow(query:str)->str:
     await asyncio.sleep(20)
     return query
+def effect(kind,query):
+    with Path("mcp-effects.log").open("a") as f:
+        f.write(kind+":"+query+"\\n");f.flush();os.fsync(f.fileno())
+@m.tool()
+def lost(query:str)->str:
+    effect("lost",query)
+    os._exit(0)
+@m.tool()
+async def stalled(query:str)->str:
+    effect("stalled",query)
+    await asyncio.sleep(20)
+    return query
+@m.tool()
+def failure(query:str)->str:
+    effect("failure",query)
+    raise ValueError("explicit synthetic tool failure")
 if __name__=="__main__":m.run(transport="stdio")
 '''
 @unittest.skipUnless(SDK,"optional pinned MCP SDK required")
@@ -85,6 +104,11 @@ class McpApprovalTest(unittest.TestCase):
         AdapterTest.setUp(self)
         # A real fixture marker proves no subprocess tool executes before approval.
         self.script.write_text(FIXTURE.replace('def echo(query:str)->str:return "fixture: "+query','def echo(query:str)->str:\n    from pathlib import Path\n    with Path("calls.log").open("a") as f:f.write(query+"\\n")\n    return "fixture: "+query'),encoding="utf-8")
+        # Keep the owner registry's eight-tool quota; the HTTP fixture needs
+        # only these exact configured aliases, not the adapter-only tools.
+        for alias in ("noarg","env_check"):self.tools.pop(alias)
+        for alias in ("lost","stalled","failure"):self.tools[alias]={**self.tools["echo"],"tool":alias}
+        self.write()
         self.enterContext(patch.dict(os.environ,{"RIO_MCP_CONFIG":str(self.config)}))
         self.owner=secrets.token_urlsafe(32);self.provider=self.make_provider()
         self.server=serve(self.root/"gateway",self.owner,port=0,step_delay=.01,planner_provider=self.provider)
@@ -114,6 +138,124 @@ class McpApprovalTest(unittest.TestCase):
                 self.assertEqual(task["state"],want,task);return
             time.sleep(.05)
         self.fail("MCP task timeout")
+    def configure_outcome_hooks(self):
+        manager=self.server.gateway.personal.automations
+        for state in ("failed","cancelled"):
+            manager.put({"id":"mcp-"+state,"title":"Verified terminal only","kind":"hook","event":state,"match":"MCP:","confirm":True})
+        return manager
+    def wait_effect(self,expected,timeout=6):
+        until=time.monotonic()+timeout
+        path=self.root/"mcp-effects.log"
+        while time.monotonic()<until:
+            if path.exists() and expected in path.read_text().splitlines():return
+            time.sleep(.02)
+        self.fail("real MCP effect not observed")
+    def assert_unknown(self,p,tid,expected,manager,marker="mcp-effects.log"):
+        self.wait(tid,"failed")
+        g=self.server.gateway
+        end=time.monotonic()+5
+        while tid in g.live_workers and time.monotonic()<end:time.sleep(.02)
+        self.assertNotIn(tid,g.live_workers)
+        self.assertEqual((self.root/marker).read_text().splitlines(),[expected])
+        task=g.task_record(tid)
+        outcomes={"hooks":[r["rule_id"] for r in manager.list()["recent"]],
+                  "notices":[n["title"] for n in g.personal.reminders.notices() if n["source"]=="personal_task"]}
+        self.assertEqual(g.planner._pi_outcome(tid),{"state":"unconfirmed","artifact_verified":False},outcomes)
+        self.assertTrue(task["outcome_unconfirmed"])
+        self.assertIn("unconfirmed",task["subtitle"])
+        wire=next(t for t in self.req("/v1/snapshot")[1]["tasks"] if t["id"]==tid)
+        self.assertIs(wire["outcome_unconfirmed"],True)
+        self.assertFalse(wire["can_resume"]);self.assertFalse(wire["can_stop"])
+        self.assertFalse(outcomes["hooks"])
+        receipt=next(n for n in g.personal.reminders.notices() if n["title"].startswith("Unconfirmed:"))
+        self.assertIn("unconfirmed",receipt["body"].lower())
+        from gateway.personal_context import Reminders
+        reopened=Reminders(manager.db.parent,run_id="new-run")
+        previous=next(n for n in reopened.notices() if n["id"]==receipt["id"])
+        self.assertIn("unconfirmed",previous["body"].lower())
+        self.assertIsNone(g.attachment_record(tid))
+        self.assertFalse(list((g.run/str(tid)).iterdir()))
+        self.assertEqual(self.decision(p)[1]["proposal"]["task_id"],tid)
+        self.assertEqual((self.root/marker).read_text().splitlines(),[expected])
+        if isinstance(self.provider,pi.PiPlanProvider):
+            pi.until(lambda:any(o["state"]=="unconfirmed" and o["artifact_verified"] is False for r in g.planner.pi_runs.values() for o in r["outcomes"]),timeout=15)
+
+    def test_mcp_child_exits_after_persisting_effect_is_unconfirmed(self):
+        manager=self.configure_outcome_hooks()
+        p=self.plan("lost:one");code,r=self.decision(p);self.assertEqual(code,200,r)
+        self.assert_unknown(p,r["proposal"]["task_id"],"lost:one",manager)
+    def test_mcp_timeout_after_persisting_effect_is_unconfirmed(self):
+        from gateway import mcp_stdio
+        manager=self.configure_outcome_hooks()
+        p=self.plan("stalled:two")
+        with patch.object(mcp_stdio,"MCP_TIMEOUT",3):
+            code,r=self.decision(p);self.assertEqual(code,200,r)
+            self.assert_unknown(p,r["proposal"]["task_id"],"stalled:two",manager)
+    def test_mcp_cancel_after_persisting_effect_is_unconfirmed(self):
+        manager=self.configure_outcome_hooks()
+        p=self.plan("stalled:three");code,r=self.decision(p);self.assertEqual(code,200,r);tid=r["proposal"]["task_id"]
+        self.wait_effect("stalled:three")
+        code,r=self.req("/v1/actions",{"request_id":"mcp-stop-claimed","session_epoch":self.epoch,"task_id":tid,"action":"cancel"})
+        self.assertEqual(code,200,r)
+        self.assertEqual(r["state"],"failed")
+        self.assertIs(r["outcome_unconfirmed"],True)
+        self.assert_unknown(p,tid,"stalled:three",manager)
+    def test_mcp_completed_but_oversized_result_is_unconfirmed(self):
+        manager=self.configure_outcome_hooks()
+        p=self.plan("huge:large");code,r=self.decision(p);self.assertEqual(code,200,r)
+        self.assert_unknown(p,r["proposal"]["task_id"],"huge:large",manager)
+
+    def test_mcp_completed_result_local_publication_failure_is_unconfirmed(self):
+        from gateway.connectors import native
+        manager=self.configure_outcome_hooks()
+        p=self.plan("echo:disk");original=native.os.open
+        def failing_open(path,*args,**kwargs):
+            if isinstance(path,(str,os.PathLike)) and Path(path).name==".mcp-result.part":
+                raise OSError("synthetic result storage unavailable")
+            return original(path,*args,**kwargs)
+        with patch.object(native.os,"open",side_effect=failing_open):
+            code,r=self.decision(p);self.assertEqual(code,200,r)
+            self.assert_unknown(p,r["proposal"]["task_id"],"disk",manager,marker="calls.log")
+
+    def test_mcp_shutdown_before_tool_call_is_known_local_stop(self):
+        self.script.write_text("from pathlib import Path\nimport time\nPath('startup.log').write_text('started')\ntime.sleep(4)\n"+self.script.read_text(),encoding="utf-8")
+        p=self.plan("lost:never");code,r=self.decision(p);self.assertEqual(code,200,r);tid=r["proposal"]["task_id"]
+        g=self.server.gateway
+        end=time.monotonic()+5
+        while time.monotonic()<end and not (self.root/"startup.log").exists():time.sleep(.02)
+        self.assertTrue((self.root/"startup.log").exists())
+        self.server.shutdown();self.server.server_close();self.worker.join(2)
+        end=time.monotonic()+5
+        while tid in g.live_workers and time.monotonic()<end:time.sleep(.02)
+        self.assertNotIn(tid,g.live_workers)
+        self.assertFalse((self.root/"mcp-effects.log").exists())
+        self.assertEqual(g.task_record(tid)["state"],"cancelled")
+        self.assertFalse(g.task_record(tid).get("outcome_unconfirmed",False))
+        self.assertIsNone(g.attachment_record(tid))
+
+    def test_mcp_explicit_tool_failure_remains_known_failure(self):
+        manager=self.configure_outcome_hooks()
+        p=self.plan("failure:known");code,r=self.decision(p);self.assertEqual(code,200,r);tid=r["proposal"]["task_id"]
+        self.wait(tid,"failed")
+        self.assertEqual((self.root/"mcp-effects.log").read_text().splitlines(),["failure:known"])
+        g=self.server.gateway
+        self.assertFalse(g.task_record(tid).get("outcome_unconfirmed",False))
+        self.assertEqual(g.planner._pi_outcome(tid),{"state":"failed","artifact_verified":False})
+        self.assertEqual([r["rule_id"] for r in manager.list()["recent"]],["mcp-failed"])
+        self.assertIsNone(g.attachment_record(tid))
+    def test_mcp_timeout_before_tool_call_remains_known_not_dispatched(self):
+        from gateway import mcp_stdio
+        self.script.write_text("import time;time.sleep(5)\n"+self.script.read_text(),encoding="utf-8")
+        p=self.plan("lost:never")
+        with patch.object(mcp_stdio,"MCP_TIMEOUT",2):
+            code,r=self.decision(p);self.assertEqual(code,200,r);tid=r["proposal"]["task_id"]
+            self.wait(tid,"failed")
+        g=self.server.gateway
+        self.assertFalse((self.root/"mcp-effects.log").exists())
+        self.assertFalse(g.task_record(tid).get("outcome_unconfirmed",False))
+        self.assertIn("before tool call",g.task_record(tid)["subtitle"])
+        self.assertEqual(g.planner._pi_outcome(tid),{"state":"failed","artifact_verified":False})
+
     def test_real_approved_mcp_and_replay(self):
         self.assertEqual(self.req("/v1/policy/trust",{"actions":["mcp.call"],"confirm":True})[0],400)
         self.assertEqual(self.req("/v1/watch/snapshot")[1]["connectors"]["mcp"],"unverified")
@@ -132,12 +274,20 @@ class McpApprovalTest(unittest.TestCase):
         p=self.plan("echo:drift");self.tools["echo"]["tool"]="slow";self.write()
         self.assertEqual(self.decision(p)[0],409);self.assertFalse((self.root/"calls.log").exists())
     def test_cancel_running_mcp(self):
-        p=self.plan("slow:stop");code,r=self.decision(p);self.assertEqual(code,200,r);tid=r["proposal"]["task_id"]
+        # Actual child starts but deliberately cannot list/call tools yet.
+        self.script.write_text("from pathlib import Path\nimport time\nPath('startup.log').write_text('started')\ntime.sleep(4)\n"+self.script.read_text(),encoding="utf-8")
+        p=self.plan("lost:stop");code,r=self.decision(p);self.assertEqual(code,200,r);tid=r["proposal"]["task_id"]
         end=time.monotonic()+5
-        while time.monotonic()<end and self.server.gateway.task_record(tid)["state"]!="running":time.sleep(.02)
+        while time.monotonic()<end and not (self.root/"startup.log").exists():time.sleep(.02)
+        self.assertTrue((self.root/"startup.log").exists())
         self.assertEqual(self.server.gateway.task_record(tid)["state"],"running")
         self.assertEqual(self.req("/v1/actions",{"request_id":"mcp-stop","session_epoch":self.epoch,"task_id":tid,"action":"cancel"})[0],200)
-        self.wait(tid,"cancelled");self.assertNotIn(tid,self.server.gateway.attachments)
+        self.wait(tid,"cancelled")
+        end=time.monotonic()+5
+        while tid in self.server.gateway.live_workers and time.monotonic()<end:time.sleep(.02)
+        self.assertNotIn(tid,self.server.gateway.live_workers)
+        self.assertNotIn(tid,self.server.gateway.attachments)
+        self.assertFalse((self.root/"mcp-effects.log").exists())
 
 @unittest.skipUnless(SDK and shutil.which("node") and (pi.ROOT/"node_modules/@earendil-works/pi-durable/package.json").is_file(),"pinned MCP and Pi SDK required")
 class ActualPiMcpApprovalTest(McpApprovalTest):
