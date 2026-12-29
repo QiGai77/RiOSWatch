@@ -136,6 +136,15 @@ class PhoneLink:
                 self.media={"state":state,"id":mid,"control":bool(acts),"app":b["package"],"title":(b["title"] if s["media_details"] else "") or "Phone media",
                     "artist":b["artist"] if s["media_details"] else "","duration_ms":b["duration_ms"],"position_ms":b["position_ms"],"volume":b["volume"],"actions":acts}
             else:check(False,"unknown_phone_event")
+            if kind in ("call","media"):
+                # A pending approval is for the previously observed exact
+                # target. Once it becomes unavailable, do not let it block a
+                # current target or revive if the old ID later reappears.
+                # Claimed commands remain unconfirmed until result/expiry.
+                for c in self.commands.values():
+                    if c["status"]=="pending":
+                        try:self.target(c["action"],c["target_id"])
+                        except APIError:c["status"]="stale"
             s["heartbeat"]=self.clock();return {"ok":True,"expires_in":int(s["expires"]-self.clock())}
     def target(self,action,target):
         if action in CALL:
@@ -330,11 +339,17 @@ def install(server,pair_token):
                     check(g.auth(self.headers.get("X-RIO-Watch-Auth","")),"watch_auth_required",401)
                     if method=="GET" and path=="/v1/phone/relay/snapshot":
                         r=g.snapshot()
-                    elif method=="POST" and path=="/v1/phone/relay/plan":
-                        r=g.planner.plan(body(self))
-                    elif method=="POST" and path=="/v1/phone/relay/plan/async":
-                        r=g.planner.plan_async(body(self))
-                        if r.get("status")=="accepted":
+                    elif method=="POST" and path in ("/v1/phone/relay/plan","/v1/phone/relay/plan/async"):
+                        payload=body(self)
+                        # On a weak link, reading a fragmented body may outlive
+                        # revoke or lease/heartbeat expiry. Check authority at
+                        # admission of the complete request, not just headers.
+                        # Do not hold the phone lock during inference/dispatch.
+                        with link.lock:
+                            s=link.auth(token,sid)
+                            check(s.get("watch_relay") is True,"phone_relay_not_authorized",403)
+                        r=g.planner.plan_async(payload) if path.endswith("/async") else g.planner.plan(payload)
+                        if path.endswith("/async") and r.get("status")=="accepted":
                             self.send_json(202,r);return
                     elif method=="GET" and (m:=re.fullmatch(r"/v1/phone/relay/plan/async/([A-Za-z0-9_.-]{1,80})",path)):
                         r=g.planner.plan_async_status(m[1],g.epoch)

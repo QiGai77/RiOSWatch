@@ -239,6 +239,90 @@ class PhoneTests(unittest.TestCase):
             self.assertEqual(self.req("/v1/phone/pair",b,"setup",server=s,ctx=ctx)[0],200)
         finally:s.shutdown();s.server_close();th.join()
 
+    def test_relay_post_revocation_checked_after_fragmented_body(self):
+        from unittest.mock import patch
+        from gateway import phone_link
+        for index,(route,reason) in enumerate((r,why) for r in ("plan","plan/async") for why in ("revoke","heartbeat")):
+            with self.subTest(route=route,reason=reason):
+                if index:
+                    self.setup=self.req("/v1/phone/watch/pair-code",{})[1]["pair_token"]
+                self.pair(watch_relay=True)
+                now=[self.link.clock()]
+                self.link.clock=lambda:now[0]
+                before=len(self.s.gateway.personal.reminders.list())
+                reached=threading.Event()
+                real_body=phone_link.body
+                def observed_body(handler):
+                    if handler.path=="/v1/phone/relay/"+route:reached.set()
+                    return real_body(handler)
+                payload=json.dumps({"request_id":"relay-delayed-"+route.replace("/","-")+"-"+reason,
+                    "session_epoch":self.epoch,"message":"remind me in 1 min to isolated relay fixture"}).encode()
+                c=http.client.HTTPConnection("127.0.0.1",self.s.server_port,timeout=5)
+                try:
+                    planner=self.s.gateway.planner
+                    with patch.object(phone_link,"body",side_effect=observed_body), \
+                         patch.object(planner,"plan",wraps=planner.plan) as plan, \
+                         patch.object(planner,"plan_async",wraps=planner.plan_async) as plan_async:
+                        c.putrequest("POST","/v1/phone/relay/"+route)
+                        for k,v in {"Authorization":"Bearer "+self.phone,"X-RIO-Phone-Session":self.sid,
+                            "X-RIO-Watch-Auth":"Bearer "+self.owner,"Content-Type":"application/json",
+                            "Content-Length":str(len(payload))}.items():c.putheader(k,v)
+                        c.endheaders(payload[:8])
+                        self.assertTrue(reached.wait(3))
+                        if reason=="revoke":self.assertEqual(self.req("/v1/phone/watch/revoke",{})[0],200)
+                        else:now[0]+=26
+                        c.send(payload[8:])
+                        r=c.getresponse()
+                        result=(r.status,json.loads(r.read()),len(self.s.gateway.personal.reminders.list())-before,
+                                plan.call_count,plan_async.call_count)
+                        self.assertEqual(result,(401,{"ok":False,"error":"phone_unauthorized"},0,0,0))
+                finally:
+                    c.close()
+                    # Independently reap a lost heartbeat before re-pairing
+                    # even when the assertion above failed on the old code.
+                    self.req("/v1/phone/watch/status")
+
+    def test_claimed_phone_command_not_reclassified_as_pending_or_stale(self):
+        self.pair()
+        call={"kind":"call","state":"ringing","id":"call-a","control":True}
+        self.assertEqual(self.event(call)[0],200)
+        c=self.queue("call.answer","call-a")
+        self.assertEqual(self.claim(c)[1]["command"]["status"],"claimed")
+        self.assertEqual(self.event({**call,"state":"active"})[0],200)
+        self.assertEqual(self.req("/v1/phone/watch/status")[1]["commands"][0]["status"],"claimed")
+        self.assertEqual(self.req("/v1/phone/result",{"id":c["id"],"digest":c["digest"],"status":"dispatched"},"phone")[0],200)
+        self.assertEqual(self.req("/v1/phone/watch/status")[1]["commands"][0]["status"],"dispatched")
+
+    def test_stale_call_confirmation_does_not_block_or_resurrect(self):
+        self.pair()
+        first={"kind":"call","state":"ringing","id":"call-a","control":True}
+        second={**first,"id":"call-b"}
+        self.assertEqual(self.event(first)[0],200)
+        c=self.queue("call.answer","call-a")
+        self.assertEqual(self.event(second)[0],200)
+        status=self.req("/v1/phone/watch/status")[1]
+        self.assertEqual(status["commands"][0]["status"],"stale")
+        self.assertFalse(self.req("/v1/phone/commands",who="phone")[1]["commands"])
+        d=self.queue("call.answer","call-b",rid="next-call")
+        self.assertEqual(self.event(first)[0],200)
+        self.assertEqual(self.claim(c)[0],409)
+        self.assertEqual(self.claim(d)[0],409)
+        self.assertEqual(self.queue("call.answer","call-a",rid="current-call")["status"],"pending")
+
+    def test_stale_media_confirmation_does_not_block_current_session(self):
+        self.pair()
+        media={"kind":"media","package":"org.owner.media","id":"media-a","state":"paused",
+            "title":"","artist":"","duration_ms":0,"position_ms":None,"volume":40,"actions":["media.play"]}
+        self.assertEqual(self.event(media)[0],200)
+        c=self.queue("media.play","media-a")
+        self.assertEqual(self.event({**media,"state":"unavailable","id":None,"actions":[]})[0],200)
+        status=self.req("/v1/phone/watch/status")[1]
+        self.assertEqual(status["commands"][0]["status"],"stale")
+        self.assertEqual(self.event(media)[0],200)
+        self.assertEqual(self.claim(c)[0],409)
+        new=self.queue("media.play","media-a",rid="current-media")
+        self.assertEqual(new["status"],"pending")
+
     def test_dual_authenticated_watch_relay(self):
         # Without watch_relay=True -> 403
         self.pair()
