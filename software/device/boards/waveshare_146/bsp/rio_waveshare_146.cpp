@@ -330,7 +330,11 @@ bool rio_waveshare_start(){
  RioRtosConfig c{};c.device.draw_a=draw_a;c.device.draw_b=draw_b;c.device.draw_bytes_each=sizeof draw_a;
  c.device.flush=flush;c.device.touch=pointer;c.device.volume=volume;c.device.demo=false;c.device.profile=RIO_PROFILE_WAVESHARE_146;
  c.read_sensor=read_sensor;c.read_clock=read_clock;c.board_ctx=&clock_cfg;
- c.idle_timeout_ms=30000; // display blanking, not ESP deep sleep
+ c.idle_timeout_ms=30000; // fallback blanking, not ESP deep sleep
+ // Use the existing runtime power policy so an idle LCD is not polled
+ // at the active 10 ms UI cadence. IPS backlight off, no fake AOD or deep sleep.
+ c.enable_power_policy=true;
+ c.power={15000,30000,30000,25,8,false};
  c.load_settings=rio_esp_prefs_load;c.save_settings=rio_esp_prefs_save;c.panel_output=panel_output;
  c.load_fitness=rio_esp_fitness_load;c.save_fitness=rio_esp_fitness_save;
  if(validate_assets()){c.svg_asset_read=asset_read;c.svg_asset_bytes=pack_bytes;}

@@ -21,20 +21,22 @@ std::atomic<unsigned> storage_writes{0},clock_updates{0},alert_on{0},panel_updat
 std::atomic<bool> invalid_prefs{false},settings_read{false},tts_subtitle{false};
 std::atomic<unsigned> tts_calls{0},play_calls{0},play_ends{0},play_stopped{0};
 std::atomic<bool> cancel_play{false},playing_busy{false};
-std::atomic<unsigned> terminal_turns{0};bool stress_mode=false,speaker_alert_mode=false;
+std::atomic<unsigned> terminal_turns{0};bool stress_mode=false,speaker_alert_mode=false,power_idle_mode=false;
+std::atomic<unsigned> panel_dim{0},panel_off{0},panel_off_zero{0},panel_active{0},touch_forwarded{0};
+std::atomic<bool> touch_pressed{false};RioDeviceTouch actual_touch=nullptr;void* actual_touch_ctx=nullptr;
 std::atomic<unsigned> tone_chunks{0};
 std::set<std::string> tts_ids;
 rio_fitness::Fitness fitness;std::atomic<int> gps_request{RIO_GPS_NONE};std::atomic<uint32_t> test_generation{1};std::atomic<unsigned> gps_start_count{0},gps_stop_count{0},gps_submit_count{0},fitness_saved{0};std::atomic<bool> fitness_status_error{false};
 static void assert_ui(){assert(std::this_thread::get_id()==owner);}
 extern "C" {
-bool rio_device_init(const RioDeviceConfig*){owner=std::this_thread::get_id();model={};model.brightness=80;model.volume=50;fitness.init();return true;}
+bool rio_device_init(const RioDeviceConfig* cfg){owner=std::this_thread::get_id();if(power_idle_mode){actual_touch=cfg->touch;actual_touch_ctx=cfg->driver_ctx;}model={};model.brightness=80;model.volume=50;fitness.init();return true;}
 const RioModel* rio_app_model(){assert_ui();return &model;}
 RioDailySettings rio_app_get_daily_settings(){assert_ui();return settings;}
 bool rio_app_set_daily_settings(RioDailySettings s){assert_ui();settings=s;model.brightness=s.brightness;model.volume=s.volume;model.muted=s.muted;model.onboarding_done=s.onboarding_done!=0;return true;}
 void rio_app_set_daily_capabilities(bool,bool,bool,bool err){assert_ui();model.prefs_storage_error=err;}
 void rio_app_set_local_sensors(const RioLocalSensors* s){assert_ui();assert(s->valid&RIO_SENSOR_BATTERY);assert(s->battery_pct==73);assert(!(s->valid&RIO_SENSOR_HEART));sensor_count++;}
 bool rio_app_set_utc_time(int64_t utc,int16_t offset){assert_ui();assert(utc>=1704067200);model.civil_time_valid=true;model.utc_seconds=utc;model.utc_offset_minutes=offset;clock_updates++;return true;}
-bool rio_device_poll(uint32_t){assert_ui();poll_count++;return true;}
+bool rio_device_poll(uint32_t){assert_ui();poll_count++;if(power_idle_mode&&actual_touch){int32_t x=0,y=0;bool down=false;if(actual_touch(&x,&y,&down,actual_touch_ctx)&&down)touch_forwarded++;}return true;}
 void rio_app_dispatch(RioAction a,uint32_t value,void*){assert_ui();assert(a==RIO_ACT_OPEN_ONBOARDING&&value==0);}
 void rio_app_input_crown_click(){assert_ui();crown_count++;}
 void rio_app_input_crown_turn(int){assert_ui();crown_count++;}
@@ -100,17 +102,23 @@ bool sensor(void*,RioSensorSample* s){assert(std::this_thread::get_id()!=owner);
 bool clock_read(void*,RioUtcSample* s){assert(std::this_thread::get_id()!=owner);*s={1770000000,480};return true;}
 RioPrefsLoad load_settings(void*,uint8_t* out,size_t n){settings_read=true;RioDailySettings b{30,0,1,60,0,355,-1};assert(rio_daily::prefs_encode(b,out,n));if(invalid_prefs)out[4]^=0x01;return RioPrefsLoad::Read;}
 bool save_settings(void*,const uint8_t* in,size_t n){assert(std::this_thread::get_id()!=owner);assert(!invalid_prefs);RioDailySettings d{};assert(rio_daily::prefs_decode(in,n,d));assert(d.volume==65);storage_writes++;return true;}
-bool panel(void*,bool,uint8_t b){assert_ui();assert(b>=25&&b<=100);panel_updates++;return true;}
+bool panel(void*,bool awake,uint8_t b){assert_ui();
+ if(power_idle_mode){if(!awake){if(b==0)panel_off_zero++;panel_off++;}else if(b==25)panel_dim++;else{assert(b>=25&&b<=100);panel_active++;}}
+ else assert(b>=25&&b<=100);
+ panel_updates++;return true;
+}
+bool touch_fixture(int32_t* x,int32_t* y,bool* down,void*){assert_ui();*x=200;*y=200;*down=touch_pressed.load();return true;}
 bool alert(void*,bool a,bool v){assert_ui();assert(!a||v);if(v)alert_on++;return true;}
 template<class F>void until_impl(F f,const char* name,int ms=2000){for(int i=0;i<ms/5;i++){if(f())return;vTaskDelay(5);}fprintf(stderr,"Timeout %s polls=%u begun=%u ended=%u http=%u reply=%d minus=%u\n",name,poll_count.load(),voice_begin.load(),voice_end.load(),http_calls.load(),got_reply.load(),minus_count.load());assert(f());}
 #define until(x) until_impl(x,#x)
 int main(int argc,char** argv){
- stress_mode=argc>1&&!strcmp(argv[1],"ptt_stress");speaker_alert_mode=argc>1&&!strcmp(argv[1],"speaker_alert");invalid_prefs=argc>1&&!stress_mode&&!speaker_alert_mode;
+ stress_mode=argc>1&&!strcmp(argv[1],"ptt_stress");speaker_alert_mode=argc>1&&!strcmp(argv[1],"speaker_alert");power_idle_mode=argc>1&&!strcmp(argv[1],"power_idle");invalid_prefs=argc>1&&!stress_mode&&!speaker_alert_mode&&!power_idle_mode;
  std::vector<uint8_t> audio(RIO_VOICE_PLAYBACK_MAX),work(RIO_VOICE_WORK_BYTES);
  RioRtosConfig cfg{};cfg.enable_gateway=true;cfg.enable_voice=true;cfg.read_sensor=sensor;cfg.read_clock=clock_read;cfg.load_settings=load_settings;cfg.save_settings=save_settings;cfg.panel_output=panel;cfg.alert_output=alert;cfg.gps_sources=RIO_GPS_LOCAL;cfg.gps_start=gps_start;cfg.gps_poll=gps_read;cfg.gps_stop=gps_stop;cfg.load_fitness=fitness_load;cfg.save_fitness=fitness_save;
  cfg.voice.http=http;cfg.voice.ready=ready;cfg.voice.sha256=hash;
  cfg.voice.audio=audio.data();cfg.voice.audio_capacity=audio.size();cfg.voice.work=work.data();cfg.voice.work_capacity=work.size();
  cfg.voice.boot_nonce=13;cfg.voice.voice_id="stella";cfg.voice.sample_rate=16000;cfg.voice.bsp.capture_begin=begin;cfg.voice.bsp.capture_read=capture;cfg.voice.bsp.capture_end=end;cfg.voice.bsp.now_ms=now_ms;cfg.voice.bsp.playback_begin=play_begin;cfg.voice.bsp.playback_write=play_write;cfg.voice.bsp.playback_end=play_end;
+ if(power_idle_mode){cfg.enable_gateway=false;cfg.enable_voice=false;cfg.enable_power_policy=true;cfg.power={1000,1500,1500,25,8,false};cfg.device.touch=touch_fixture;}
  if(speaker_alert_mode){cfg.enable_gateway=false;cfg.enable_voice=false;cfg.alert_output=nullptr;cfg.shared_speaker_alert=true;}
  assert(rio_rtos_start(cfg));assert(!rio_rtos_start(cfg));
  if(speaker_alert_mode){
@@ -122,6 +130,20 @@ int main(int argc,char** argv){
   auto n=tone_chunks.load();vTaskDelay(100);assert(tone_chunks==n&&!playing_busy.load());
   rio_rtos_shutdown();shim_join();assert(rio_rtos_stats().drained);
   puts("PASS offline speaker alarm starts/stops on worker, bounded samples, no gateway/voice");return 0;
+ }
+ if(power_idle_mode){
+  until([]{return rio_rtos_stats().initialized&&panel_active.load()>0;});
+  until_impl([]{return panel_dim.load()>0&&panel_off_zero.load()>0;},"idle dim & off",3200);
+  auto active=panel_active.load();auto ticks=rio_rtos_stats().ui_ticks;vTaskDelay(240);
+  assert(rio_rtos_stats().ui_ticks-ticks<=7); // 60ms cadence instead of active 10ms
+  touch_pressed=true;
+  until([]{return panel_active.load()>1;});
+  assert(panel_active.load()>active&&touch_forwarded.load()==0); // wake only
+  vTaskDelay(100);assert(touch_forwarded.load()==0); // held wake touch remains suppressed
+  touch_pressed=false;vTaskDelay(150);
+  touch_pressed=true;until([]{return touch_forwarded.load()>0;});touch_pressed=false;
+  rio_rtos_shutdown();shim_join();assert(rio_rtos_stats().drained);
+  puts("PASS idle dim/off, reduced UI cadence, wake-only touch and next gesture dispatch");return 0;
  }
  until([]{return rio_rtos_stats().initialized&&rio_rtos_stats().gateway_started;});
  assert(settings_read);assert(rio_rtos_stats().prefs_storage_error==invalid_prefs);
