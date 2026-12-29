@@ -216,6 +216,18 @@ class ConnectGateway(Gateway):
         self.planner=ConnectPlanner(self,provider=planner_provider,companion=client)
 
     def disconnect_connect(self):
+        # Fence active workers and late registrations before the revocation
+        # round trip. Never hold a local state lock across the network call.
+        with self.cv:
+            self.companion_revoked=True
+            changed=False
+            for tid,job in self.companion_jobs.items():
+                task=self.tasks.get(tid)
+                if task is not None and task["state"] in ("queued","running","paused") and not job["stop"]:
+                    job["stop"]=True
+                    task["subtitle"]="Stop requested; awaiting companion"
+                    changed=True
+            if changed:self.bump()
         self.planner.cancel_pending_connect()
         # Stop active jobs using the paired companion's session revoke. Keep
         # already delivered owner-authorized artifacts as normal local results.
@@ -286,8 +298,12 @@ class ConnectGateway(Gateway):
                 else:p=client.status(ref,summary=True)
                 state=p["status"]
                 if state=="approved" and not execution_sent and not wants_stop:
-                    execution_sent=True
-                    if not publish("running","Local owner approved; executing"):return
+                    # Linearize the local execution claim against a watch stop.
+                    # Keep the companion network call outside the state lock.
+                    with self.cv:
+                        if self.companion_jobs[task_id]["stop"]:continue
+                        execution_sent=True
+                        if not publish("running","Local owner approved; executing"):return
                     p=client.execute(ref);state=p["status"]
                 if state=="succeeded" or p["kind"]=="terminal.run" and (state=="failed" or state=="cancelled" and execution_sent):
                     # A compact polling response never becomes a result artifact. Fetch the

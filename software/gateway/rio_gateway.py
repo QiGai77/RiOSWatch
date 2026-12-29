@@ -269,6 +269,7 @@ class Gateway:
         self.tasks = {}
         self.task_alerted=set()
         self.companion_jobs = {}
+        self.companion_revoked = False
         self.attachments = {}
         self.requests = RequestLedger(self.run,"gateway-replay",MAX_REQUESTS,APIError)
         self.conversations = OrderedDict()
@@ -450,6 +451,7 @@ class Gateway:
         """Called only by planner after an explicit watch decision and genuine companion proposal.
         The paired local operator must still approve independently before execution."""
         with self.cv:
+            if self.companion_revoked:raise APIError(503,"companion_offline")
             self._make_task_room()
             if not isinstance(summary,str) or len(summary.encode("utf-8"))>55:
                 raise APIError(400,"invalid_companion_summary")
@@ -476,6 +478,9 @@ class Gateway:
                 return False
             if state=="queued" and t["state"]!="queued":
                 return False
+            if state in STATES and self.companion_jobs[task_id]["stop"]:
+                # Stale poll responses must not erase the owner's stop receipt.
+                subtitle="Stop requested; awaiting companion"
             if attachment is not None:
                 if state in STATES or attachment.get("task_id")!=task_id or task_id in self.attachments:
                     return False
@@ -499,8 +504,12 @@ class Gateway:
                 else:p=client.status(ref)
                 state=p["status"]
                 if state=="approved" and not execution_sent and not wants_stop:
-                    execution_sent=True
-                    if not publish("running","Operator approved; executing"):return
+                    # Status was obtained outside the lock. Claim execution only
+                    # if cancellation has not won while that poll was in flight.
+                    with self.cv:
+                        if self.companion_jobs[task_id]["stop"]:continue
+                        execution_sent=True
+                        if not publish("running","Operator approved; executing"):return
                     p=client.execute(ref);state=p["status"]
                 if state=="succeeded":
                     if p["action"]["kind"]=="pc.capture_rios_frame":

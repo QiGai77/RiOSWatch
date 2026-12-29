@@ -51,6 +51,29 @@ class GatewayTest(unittest.TestCase):
             response=http.client.HTTPResponse(sock);response.begin()
             return response.status,json.loads(response.read())
         finally:sock.close()
+    def test_legacy_companion_cancel_wins_over_delayed_approval(self):
+        entered,release=threading.Event(),threading.Event()
+        executed=[]
+        class Fixture:
+            def status(self,ref):
+                entered.set()
+                if not release.wait(5):raise OSError("fixture timeout")
+                return {"status":"approved"}
+            def stop(self,ref):
+                return {"status":"cancelled"}
+            def execute(self,ref):
+                executed.append(ref)
+                return {"status":"succeeded","action":{"kind":"pc.list_text_files"},"result":{}}
+        gateway=self.s.gateway
+        tid=gateway.register_companion("fixture","pc.list_text_files",Fixture())
+        try:
+            self.assertTrue(entered.wait(3))
+            status,reply,_=self.req("/v1/actions",{"request_id":"stop-legacy","session_epoch":gateway.epoch,"task_id":tid,"action":"cancel"})
+            self.assertEqual(status,200,reply)
+        finally:release.set()
+        self.wait_state(tid,"cancelled")
+        self.assertEqual(executed,[])
+
     def test_reject_ambiguous_approval_json(self):
         class Fixture:
             endpoint="fixture-only"

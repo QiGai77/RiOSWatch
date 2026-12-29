@@ -5,7 +5,7 @@ import hashlib, http.client, io, json, os, pathlib, secrets, shutil, ssl, subpro
 from unittest.mock import patch
 from PIL import Image
 from gateway.connect_v2 import serve_connect, install
-from gateway.rio_gateway import serve
+from gateway.rio_gateway import serve, APIError
 from companion.connect.bridge import Bridge,server
 from companion.connect.gateway_client import ConnectClient, ConnectRef, CompanionClientError, endpoint
 
@@ -190,6 +190,84 @@ class ConnectTests(unittest.TestCase):
         z,_=self.approve(p);self.local(z);self.wait_task(z["task_id"],"failed");a,raw=self.raw(z["task_id"])
         result=json.loads(raw);self.assertEqual(result["result"]["exit_code"],7);self.assertEqual(result["stderr"],"err"+os.linesep)
         self.assertEqual(self.task(z["task_id"])["subtitle"],"Exit 7; output ready")
+    def test_cancel_wins_over_stale_companion_approval_poll(self):
+        entered,release=threading.Event(),threading.Event()
+        original=self.client.status
+        def stale_approval(ref,*args,**kwargs):
+            reply=original(ref,*args,**kwargs)
+            if reply["status"]=="approved":
+                entered.set()
+                if not release.wait(5):raise CompanionClientError("fixture timeout")
+            return reply
+        with patch.object(self.client,"status",side_effect=stale_approval),patch.object(self.client,"execute",wraps=self.client.execute) as execute:
+            approved,_=self.approve(self.plan("workspace.list",{"path":"."}))
+            tid=approved["task_id"]
+            self.local(approved)
+            try:
+                self.assertTrue(entered.wait(3))
+                status,reply=self.req("/v1/actions",{"task_id":tid,"action":"cancel","request_id":"cancel-before-execute","session_epoch":self.epoch})
+                self.assertEqual(status,200,reply)
+                self.assertEqual(self.task(tid)["subtitle"],"Stop requested; awaiting companion")
+            finally:release.set()
+            self.wait_task(tid,"cancelled")
+            execute.assert_not_called()
+            self.assertFalse(self.req("/v1/snapshot")[1]["attachments"])
+
+    def test_disconnect_fences_active_and_late_registered_jobs(self):
+        entered,release=threading.Event(),threading.Event()
+        revoking,revoked=threading.Event(),threading.Event()
+        original_status=self.client.status;original_disconnect=self.client.disconnect
+        results=[]
+        def stale_status(ref,*args,**kwargs):
+            reply=original_status(ref,*args,**kwargs)
+            if reply["status"]=="approved":
+                entered.set()
+                if not release.wait(5):raise CompanionClientError("fixture timeout")
+            return reply
+        def slow_disconnect():
+            revoking.set()
+            if not revoked.wait(7):raise CompanionClientError("fixture timeout")
+            return original_disconnect()
+        with patch.object(self.client,"status",side_effect=stale_status),patch.object(self.client,"execute",wraps=self.client.execute) as execute,patch.object(self.client,"disconnect",side_effect=slow_disconnect):
+            approved,_=self.approve(self.plan("workspace.list",{"path":"."}))
+            tid=approved["task_id"]
+            self.local(approved)
+            self.assertTrue(entered.wait(3))
+            worker=threading.Thread(target=lambda:results.append(self.req("/v1/connect/disconnect",{})))
+            worker.start()
+            try:
+                self.assertTrue(revoking.wait(3))
+                self.assertEqual(self.task(tid)["subtitle"],"Stop requested; awaiting companion")
+                with self.assertRaisesRegex(APIError,"companion_offline"):
+                    self.g.gateway.register_companion(ConnectRef(approved["companion_ref"]["id"],approved["companion_ref"]["digest"],self.client._session),"workspace.list",self.client)
+                release.set()
+                self.wait_task(tid,"cancelled")
+                execute.assert_not_called()
+            finally:
+                release.set();revoked.set();worker.join(8)
+            self.assertEqual(results[0][0],200,results)
+
+    def test_stale_running_poll_does_not_hide_pending_stop(self):
+        approved,_=self.approve(self.plan("workspace.list",{"path":"."}))
+        tid=approved["task_id"]
+        # Make stop transport wait so the local snapshot can be inspected while
+        # an older status reply is still being processed.
+        entered,release=threading.Event(),threading.Event()
+        original=self.client.stop
+        def slow_stop(ref):
+            entered.set()
+            if not release.wait(5):raise CompanionClientError("fixture timeout")
+            return original(ref)
+        with patch.object(self.client,"stop",side_effect=slow_stop):
+            status,reply=self.req("/v1/actions",{"task_id":tid,"action":"cancel","request_id":"stop-stale-state","session_epoch":self.epoch})
+            self.assertEqual(status,200,reply)
+            try:
+                self.assertTrue(entered.wait(3))
+                self.g.gateway._publish_companion_task(tid,"queued","Awaiting local operator approval")
+                self.assertEqual(self.task(tid)["subtitle"],"Stop requested; awaiting companion")
+            finally:release.set()
+            self.wait_task(tid,"cancelled")
+
     def test_compact_live_terminal_status_and_cancel_output(self):
         p=self.plan("terminal.run",{"argv":[self.python_command,"-c","import time;print('a',flush=True);time.sleep(5)"],"cwd":".","timeout":8})
         z,_=self.approve(p);tid=z["task_id"]
