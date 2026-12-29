@@ -21,7 +21,8 @@ std::atomic<unsigned> storage_writes{0},clock_updates{0},alert_on{0},panel_updat
 std::atomic<bool> invalid_prefs{false},settings_read{false},tts_subtitle{false};
 std::atomic<unsigned> tts_calls{0},play_calls{0},play_ends{0},play_stopped{0};
 std::atomic<bool> cancel_play{false},playing_busy{false};
-std::atomic<unsigned> terminal_turns{0};bool stress_mode=false;
+std::atomic<unsigned> terminal_turns{0};bool stress_mode=false,speaker_alert_mode=false;
+std::atomic<unsigned> tone_chunks{0};
 std::set<std::string> tts_ids;
 rio_fitness::Fitness fitness;std::atomic<int> gps_request{RIO_GPS_NONE};std::atomic<uint32_t> test_generation{1};std::atomic<unsigned> gps_start_count{0},gps_stop_count{0},gps_submit_count{0},fitness_saved{0};std::atomic<bool> fitness_status_error{false};
 static void assert_ui(){assert(std::this_thread::get_id()==owner);}
@@ -40,7 +41,7 @@ void rio_app_input_crown_turn(int){assert_ui();crown_count++;}
 void rio_app_input_plus(){assert_ui();settings.volume=65;model.volume=65;model.alarm_ringing=true;
  fitness.clock(true,1770000000,480);fitness.health_action(1);RioLocalSensors sensor{};sensor.valid=RIO_SENSOR_STEPS;sensor.steps_today=123;fitness.observe(&sensor);
 }
-void rio_app_input_minus(){assert_ui();minus_count++;if(cid){cid=0;if(hook)hook(RIO_ACT_STOP,1,77,0,false,hookctx);}}
+void rio_app_input_minus(){assert_ui();minus_count++;if(speaker_alert_mode)model.alarm_ringing=false;if(cid){cid=0;if(hook)hook(RIO_ACT_STOP,1,77,0,false,hookctx);}}
 void rio_app_input_talk(bool p){assert_ui();if(p){++talk_start;cid=++next_id;if(hook&&!hook(RIO_ACT_TALK_START,1,77,cid,false,hookctx))cid=0;}else{++talk_end;if(cid&&hook)hook(RIO_ACT_TALK_END,1,77,cid,false,hookctx);}}
 uint32_t rio_app_conversation_id(){assert_ui();return cid;}
 bool rio_app_conversation_feedback(uint32_t e,uint32_t id,RioState,const char*,const char* t,bool){assert_ui();assert(e==1&&id==cid);if(t&&strstr(t,"reply-ready"))got_reply=true;if(t&&strlen(t)<184&&strstr(t,"字幕"))tts_subtitle=true;return true;}
@@ -75,8 +76,8 @@ void end(void*){assert(std::this_thread::get_id()!=owner);voice_end++;}
 uint32_t now_ms(void*){return xTaskGetTickCount();}
 bool ready(void*){return true;}
 bool hash(const uint8_t*p,size_t n,uint8_t out[32]){return SHA256(p,n,out)!=nullptr;}
-bool play_begin(void*,uint32_t rate,size_t n){assert(std::this_thread::get_id()!=owner);assert(rate==24000&&n==(cancel_play?8192:4));play_calls++;playing_busy=true;return true;}
-bool play_write(void*,const int16_t* p,size_t n){assert(std::this_thread::get_id()!=owner);assert(n==(cancel_play?512:4)&&p[0]==10);if(cancel_play)vTaskDelay(25);return true;}
+bool play_begin(void*,uint32_t rate,size_t n){assert(std::this_thread::get_id()!=owner);assert(rate==24000&&n==(speaker_alert_mode?24000u:cancel_play?8192u:4u));play_calls++;playing_busy=true;return true;}
+bool play_write(void*,const int16_t* p,size_t n){assert(std::this_thread::get_id()!=owner);if(speaker_alert_mode){assert(n==480);bool nonzero=false;for(size_t i=0;i<n;i++){assert(p[i]>=-3000&&p[i]<=3000);nonzero|=p[i]!=0;}if(nonzero)tone_chunks++;vTaskDelay(20);return true;}assert(n==(cancel_play?512:4)&&p[0]==10);if(cancel_play)vTaskDelay(25);return true;}
 void play_end(void*,bool stop){assert(std::this_thread::get_id()!=owner);playing_busy=false;if(!stop)play_ends++;else play_stopped++;}
 bool http(void*,const RioVoiceHttpRequest* req,RioVoiceHttpResponse* r,RioVoiceCancelCheck cancelled,void* ctx){
  assert(std::this_thread::get_id()!=owner);assert(req->remote_epoch==77);http_calls++;
@@ -104,13 +105,24 @@ bool alert(void*,bool a,bool v){assert_ui();assert(!a||v);if(v)alert_on++;return
 template<class F>void until_impl(F f,const char* name,int ms=2000){for(int i=0;i<ms/5;i++){if(f())return;vTaskDelay(5);}fprintf(stderr,"Timeout %s polls=%u begun=%u ended=%u http=%u reply=%d minus=%u\n",name,poll_count.load(),voice_begin.load(),voice_end.load(),http_calls.load(),got_reply.load(),minus_count.load());assert(f());}
 #define until(x) until_impl(x,#x)
 int main(int argc,char** argv){
- stress_mode=argc>1&&!strcmp(argv[1],"ptt_stress");invalid_prefs=argc>1&&!stress_mode;
+ stress_mode=argc>1&&!strcmp(argv[1],"ptt_stress");speaker_alert_mode=argc>1&&!strcmp(argv[1],"speaker_alert");invalid_prefs=argc>1&&!stress_mode&&!speaker_alert_mode;
  std::vector<uint8_t> audio(RIO_VOICE_PLAYBACK_MAX),work(RIO_VOICE_WORK_BYTES);
  RioRtosConfig cfg{};cfg.enable_gateway=true;cfg.enable_voice=true;cfg.read_sensor=sensor;cfg.read_clock=clock_read;cfg.load_settings=load_settings;cfg.save_settings=save_settings;cfg.panel_output=panel;cfg.alert_output=alert;cfg.gps_sources=RIO_GPS_LOCAL;cfg.gps_start=gps_start;cfg.gps_poll=gps_read;cfg.gps_stop=gps_stop;cfg.load_fitness=fitness_load;cfg.save_fitness=fitness_save;
  cfg.voice.http=http;cfg.voice.ready=ready;cfg.voice.sha256=hash;
  cfg.voice.audio=audio.data();cfg.voice.audio_capacity=audio.size();cfg.voice.work=work.data();cfg.voice.work_capacity=work.size();
  cfg.voice.boot_nonce=13;cfg.voice.voice_id="stella";cfg.voice.sample_rate=16000;cfg.voice.bsp.capture_begin=begin;cfg.voice.bsp.capture_read=capture;cfg.voice.bsp.capture_end=end;cfg.voice.bsp.now_ms=now_ms;cfg.voice.bsp.playback_begin=play_begin;cfg.voice.bsp.playback_write=play_write;cfg.voice.bsp.playback_end=play_end;
+ if(speaker_alert_mode){cfg.enable_gateway=false;cfg.enable_voice=false;cfg.alert_output=nullptr;cfg.shared_speaker_alert=true;}
  assert(rio_rtos_start(cfg));assert(!rio_rtos_start(cfg));
+ if(speaker_alert_mode){
+  until([]{return rio_rtos_stats().initialized&&rio_rtos_stats().alert_available;});
+  assert(rio_rtos_post({RioInputKind::Plus,0}));
+  until([]{return tone_chunks>=3;});
+  assert(rio_rtos_post({RioInputKind::Minus,0}));
+  until([]{return play_stopped==1&&!playing_busy.load();});
+  auto n=tone_chunks.load();vTaskDelay(100);assert(tone_chunks==n&&!playing_busy.load());
+  rio_rtos_shutdown();shim_join();assert(rio_rtos_stats().drained);
+  puts("PASS offline speaker alarm starts/stops on worker, bounded samples, no gateway/voice");return 0;
+ }
  until([]{return rio_rtos_stats().initialized&&rio_rtos_stats().gateway_started;});
  assert(settings_read);assert(rio_rtos_stats().prefs_storage_error==invalid_prefs);
  if(stress_mode){

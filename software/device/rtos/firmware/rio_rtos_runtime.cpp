@@ -1,5 +1,6 @@
 #include "rio_rtos_runtime.h"
 #include "rio_aod.h"
+#include "rio_alert_tone.h"
 #ifdef ARDUINO_ARCH_ESP32
 #include "rio_svg_bridge.h"
 #include "rio_miniapps_esp.h"
@@ -32,7 +33,7 @@ RioRtosConfig c{};
 std::atomic<bool> once{false},running{false},initialized{false},shutting{false};
 std::atomic<bool> gateway_started{false},voice_available{false},start_gate{false};
 std::atomic<bool> ui_exited{true},voice_exited{true},sensor_exited{true};
-std::atomic<bool> ptt_desired{false},stop_latched{false},wake_latched{false};
+std::atomic<bool> ptt_desired{false},stop_latched{false},wake_latched{false},speaker_alert_requested{false};
 std::atomic<bool> prefs_allowed{false},prefs_error{false},panel_available{false},alert_available{false},save_dirty{false};
 std::atomic<uint32_t> prefs_writes{0},clock_samples{0};
 RioDailySettings boot_settings{};
@@ -179,7 +180,8 @@ void update_outputs(uint32_t now){
  }
  if(alert_available.load()&&(!alert_applied||alert!=last_vibration||sound!=last_sound)){
   alert_applied=true;last_vibration=alert;last_sound=sound;
-  if(!c.alert_output(c.board_ctx,sound,alert)){
+  if(c.shared_speaker_alert)speaker_alert_requested.store(sound,std::memory_order_release);
+  else if(!c.alert_output(c.board_ctx,sound,alert)){
    // Driver must guarantee outputs off on error and during cancellation.
    alert_available=false;
   }
@@ -266,6 +268,7 @@ void ui_main(void*){
    vTaskDelayUntil(&wake,period(cadence));
  }
  stop_voice();gps_command.store(0);rio_aod_update(false,nullptr,0,nullptr,nullptr);
+ speaker_alert_requested=false;
  if(c.alert_output)c.alert_output(c.board_ctx,false,false);
  if(c.panel_output)c.panel_output(c.board_ctx,false,last_brightness?last_brightness:25);
  rio_esp_gateway_stop();rio_esp_gateway_bind_voice(nullptr,nullptr);
@@ -273,14 +276,24 @@ void ui_main(void*){
 }
 void voice_main(void*){
  wait_start();if(!running.load()){voice_exited=true;vTaskDelete(nullptr);return;}
+ const auto& bsp=c.voice.bsp;
+ const RioAudioOutput speaker{bsp.ctx,bsp.playback_begin,bsp.playback_write,bsp.playback_end};
+ RioAlertTone tone{};
  while(running.load()||(voice&&rio_voice_busy(voice))){
-   // BSP capture/playback callbacks MUST be bounded; the existing transport has finite TCP/TLS deadlines.
-   rio_local_poll(!running.load()||(voice&&rio_voice_busy(voice)));
-   if(voice)rio_voice_worker_poll(voice);
+   // Exactly one speaker owner. A newly requested voice turn waits until
+   // music/tone has released its channel, then starts on the next worker tick.
+   const bool voice_wait=voice&&(rio_voice_busy(voice)||ptt_desired.load(std::memory_order_acquire));
+   const bool alert=c.shared_speaker_alert&&running.load()&&!voice_wait&&speaker_alert_requested.load(std::memory_order_acquire);
+   if(!alert)tone.stop(speaker);
+   rio_local_poll(!running.load()||voice_wait||alert);
+   if(alert&&!tone.poll(true,speaker)){
+    speaker_alert_requested=false;alert_available=false;
+   }
+   if(voice&&!tone.active&&rio_local_view().state!=RioPlayState::Playing)rio_voice_worker_poll(voice);
    voice_free.store(uxTaskGetStackHighWaterMark(nullptr));
    vTaskDelay(period(VOICE_PERIOD_MS));
  }
- rio_local_shutdown();
+ tone.stop(speaker);rio_local_shutdown();
  voice_exited=true;voice_available=false;vTaskDelete(nullptr);
 }
 void sensor_main(void*){
@@ -324,7 +337,9 @@ bool rio_rtos_start(const RioRtosConfig& in){
  bool expected=false;if(!once.compare_exchange_strong(expected,true))return false;
  c=in;
  if(c.idle_timeout_ms>600000)c.idle_timeout_ms=600000;
- panel_available=bool(c.panel_output);alert_available=bool(c.alert_output);
+ panel_available=bool(c.panel_output);
+ c.shared_speaker_alert=c.shared_speaker_alert&&!c.alert_output&&c.voice.bsp.playback_begin&&c.voice.bsp.playback_write&&c.voice.bsp.playback_end;
+ alert_available=bool(c.alert_output)||c.shared_speaker_alert;
  c.gps_sources&=uint8_t(RIO_GPS_LOCAL|RIO_GPS_PAIRED);
  if(!c.gps_start||!c.gps_poll||!c.gps_stop)c.gps_sources&=~RIO_GPS_LOCAL;
  if(c.load_fitness&&c.save_fitness){
@@ -362,7 +377,7 @@ bool rio_rtos_start(const RioRtosConfig& in){
  const auto& speaker=c.voice.bsp;
  const bool local=rio_local_configure(c.local_tracks,c.local_track_count,
    {speaker.ctx,speaker.playback_begin,speaker.playback_write,speaker.playback_end});
- if(voice||local){
+ if(voice||local||c.shared_speaker_alert){
    voice_exited=false;
    if(xTaskCreatePinnedToCore(voice_main,"rio-voice",VOICE_STACK,nullptr,VOICE_PRIO,&voice_task,VOICE_CORE)!=pdPASS){ok=false;voice_exited=true;}
    else voice_available=(voice!=nullptr);

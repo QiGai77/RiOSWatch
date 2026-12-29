@@ -35,6 +35,7 @@ uint8_t* dma=nullptr;
 alignas(32) uint8_t draw_a[LV_DRAW_BUF_SIZE(RIO_W,RIO_DEVICE_DEFAULT_ROWS,LV_COLOR_FORMAT_RGB565)];
 alignas(32) uint8_t draw_b[LV_DRAW_BUF_SIZE(RIO_W,RIO_DEVICE_DEFAULT_ROWS,LV_COLOR_FORMAT_RGB565)];
 RioBoardConditioner keys{};
+PowerKeyWake power_wake{};
 RioEspI2s* sound=nullptr;
 RioEspClockConfig clock_cfg{480,[](void*){return time(nullptr)>=1704067200;},nullptr};
 String ssid,password,origin,token,ca;
@@ -305,6 +306,7 @@ bool rio_waveshare_start(){
  sound=rio_esp_i2s_create(audio);
  if(sound){
   c.voice.bsp=rio_esp_i2s_callbacks(sound);
+  c.shared_speaker_alert=true; // speaker only; no vibration output
   c.local_tracks=tracks;c.local_track_count=track_count;
  }
  if(ssid.length()&&origin.startsWith("https://")&&token.length()&&ca.length()){
@@ -332,5 +334,6 @@ void rio_waveshare_poll(){
    raw.motion_valid=read_accel_locked(raw.gx,raw.gy,raw.gz);
   }
  }
+ if(power_wake.poll(digitalRead(power_key)==LOW,now))rio_rtos_board_emit(nullptr,{RioBoardEvent::Wake,0});
  rio_board_conditioner_poll(&keys,raw,now,rio_rtos_board_emit,nullptr);
 }

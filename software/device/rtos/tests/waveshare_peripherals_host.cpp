@@ -3,6 +3,13 @@
 #include <iostream>
 using namespace rio_ws146;
 int main(){
+ PowerKeyWake key{};
+ assert(!key.poll(true,0));assert(!key.poll(true,100)); // held at startup
+ assert(!key.poll(false,110));assert(!key.poll(false,135));
+ assert(!key.poll(true,140));assert(!key.poll(false,150)); // bounce
+ assert(!key.poll(true,160));assert(!key.poll(true,184));assert(key.poll(true,185));
+ assert(!key.poll(true,500));assert(!key.poll(false,510));assert(!key.poll(false,535));
+ assert(!key.poll(true,0xfffffff0u));assert(key.poll(true,9)); // wrap
  uint8_t r[7]{};int64_t t=0;
  for(int64_t day=rtc_min_utc;day<=rtc_max_utc;day+=86400){
   for(int64_t sec:{day,day+86399}){
@@ -23,5 +30,5 @@ int main(){
  auto put=[&](unsigned i,uint32_t x){for(unsigned j=0;j<4;j++)h[i+j]=uint8_t(x>>(8*j));};
  put(4,40);put(16,16);put(20,0x10001);put(24,24000);put(28,48000);put(32,0x100002);put(40,4);
  assert(supported_music_header(h,48));assert(!supported_music_header(h,46));put(24,44100);assert(!supported_music_header(h,48));put(24,24000);put(40,3);assert(!supported_music_header(h,47));
- std::cout<<"Waveshare RTC calendar, invalid flags, UTC tag and WAV validation passed\n";
+ std::cout<<"Waveshare RTC calendar, invalid flags, UTC tag, WAV and PWR debounce passed\n";
 }

@@ -5,6 +5,18 @@
 
 namespace rio_ws146 {
 constexpr int64_t rtc_min_utc=1704067200LL, rtc_max_utc=4102444799LL;
+// Separate PWR input is wake-only. Never change the battery hold latch
+// from a key event before the board's physical shutdown behavior is confirmed.
+struct PowerKeyWake {
+ bool initialized=false,raw=false,stable=false,armed=false;uint32_t changed=0;
+ bool poll(bool down,uint32_t now){
+  if(!initialized){initialized=true;raw=stable=down;changed=now;armed=!down;return false;}
+  if(down!=raw){raw=down;changed=now;}
+  if(raw==stable||now-changed<25)return false;
+  stable=raw;if(!stable){armed=true;return false;}
+  if(!armed)return false;armed=false;return true;
+ }
+};
 constexpr uint8_t rtc_utc_tag=0xa7; // PCF85063A dedicated RAM byte, written only after NTP/readback
 inline bool leap(unsigned y){return y%4==0&&(y%100!=0||y%400==0);}
 inline unsigned month_days(unsigned y,unsigned m){

@@ -9,6 +9,7 @@
 #include "rio_theme.h"
 #include "rio_task_island.h"
 #include "rio_smart_island.h"
+#include "rio_local_music.h"
 #include "../assets/rio_island_icons.h"
 #include "../assets/rio_frost_assets.h"
 #include "../assets/rio_font_cjk.h"
@@ -280,7 +281,11 @@ extern "C" void rio_home_refresh(lv_obj_t* view,const RioModel* model){
  if(icon){lv_image_set_src(h->badge_img,icon);lv_obj_set_pos(h->badge_img,off?262:282,off?150:172);}
  lv_obj_set_style_bg_color(h->badge,color(a),0);badge_draw(h,state);
  lv_obj_set_style_image_recolor(h->seed_obj,lv_color_hex(0x808080),0);lv_obj_set_style_image_recolor_opa(h->seed_obj,off?LV_OPA_70:LV_OPA_TRANSP,0);
- for(auto* o:h->offline_apps)show(o,off);for(int i=0;i<11;i++)show(h->wave[i],listen||(speak&&i<7));bool smooth=load_ring(h,state);show(h->smooth_halo,smooth);
+ const bool local_shortcut=model->device_profile!=RIO_PROFILE_WAVESHARE_146||rio_local_view().count>0;
+ for(int i=0,slot=0;i<4;i++){
+  const bool visible=local_shortcut||i!=2;show(h->offline_apps[i],off&&visible);
+  if(visible)lv_obj_set_x(h->offline_apps[i],(local_shortcut?138:163)+50*slot++);
+ }for(int i=0;i<11;i++)show(h->wave[i],listen||(speak&&i<7));bool smooth=load_ring(h,state);show(h->smooth_halo,smooth);
  for(auto* o:h->offline_ring)show(o,off&&!smooth);
  for(auto* o:h->ring){show(o,!smooth&&!off&&(halo_colors(state)||active(h)));lv_obj_set_style_arc_width(o,v5?17:8,LV_PART_MAIN);}
  const bool island=h->island_state.visible;show(h->voice_cancel,listen&&!island);show(h->voice_keyboard,listen&&!island);
