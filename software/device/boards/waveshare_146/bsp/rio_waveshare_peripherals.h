@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <cstring>
+#include <atomic>
 
 namespace rio_ws146 {
 constexpr int64_t rtc_min_utc=1704067200LL, rtc_max_utc=4102444799LL;
@@ -16,6 +17,22 @@ struct PowerKeyWake {
   stable=raw;if(!stable){armed=true;return false;}
   if(!armed)return false;armed=false;return true;
  }
+};
+// SNTP callback only posts a request. The sensor worker owns cadence and
+// performs I2C/RTC writes; the callback never takes the I2C mutex.
+class RtcSyncRequest {
+ std::atomic<bool> pending{false};
+ bool attempted=false;uint32_t last_attempt=0;
+public:
+ void request(){pending.store(true,std::memory_order_release);}
+ bool begin(uint32_t now){
+  if(attempted&&now-last_attempt<30000)return false;
+  // Consume the current request before writing. A newer callback occurring
+  // during the I2C/readback operation sets pending again and is not erased.
+  if(!pending.exchange(false,std::memory_order_acq_rel))return false;
+  attempted=true;last_attempt=now;return true;
+ }
+ void complete(bool success){if(!success)request();}
 };
 constexpr uint8_t rtc_utc_tag=0xa7; // PCF85063A dedicated RAM byte, written only after NTP/readback
 inline bool leap(unsigned y){return y%4==0&&(y%100!=0||y%400==0);}

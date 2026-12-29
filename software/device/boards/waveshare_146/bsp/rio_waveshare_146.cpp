@@ -48,9 +48,7 @@ std::atomic<uint32_t> display_flushes{0},display_errors{0},touch_reports{0},last
 bool sd_mounted_at_boot=false;uint64_t sd_bytes_at_boot=0;
 DiagnosticCommand diag_command{};
 uint32_t last_diagnostic=0;bool diagnostic_sent=false;
-std::atomic<bool> rtc_sync_pending{false};
-bool rtc_sync_attempted=false;
-uint32_t rtc_last_attempt=0;
+RtcSyncRequest rtc_sync_pending{};
 constexpr size_t max_tracks=32;
 RioLocalTrack tracks[max_tracks]{};
 char track_paths[max_tracks][112]{},track_titles[max_tracks][81]{};
@@ -102,7 +100,7 @@ void restore_rtc(){
  if(settimeofday(&tv,nullptr)==0)Serial.println("RiOS: board RTC restored UTC");
 }
 // SNTP callback does not touch the I2C bus or NVS.
-void ntp_synced(struct timeval*){rtc_sync_pending.store(true,std::memory_order_release);}
+void ntp_synced(struct timeval*){rtc_sync_pending.request();}
 bool write_rtc_locked(int64_t seconds){
  uint8_t r[7]{},reg=0,control=0;
  if(!encode_rtc(seconds,r)||!i2c_read(rtc,&reg,1,&control,1))return false;
@@ -121,13 +119,11 @@ bool write_rtc_locked(int64_t seconds){
 }
 bool read_clock(void* ctx,RioUtcSample* s){
  uint32_t now=millis();
- if(rtc_sync_pending.load(std::memory_order_acquire)&&(!rtc_sync_attempted||now-rtc_last_attempt>=30000)){
-  rtc_sync_attempted=true;rtc_last_attempt=now;
+ if(rtc_sync_pending.begin(now)){
   BusLock lock;
-  if(lock.held&&write_rtc_locked(time(nullptr))){
-   rtc_sync_pending.store(false,std::memory_order_release);
-   Serial.println("RiOS: board RTC synchronized to NTP");
-  }
+  const bool ok=lock.held&&write_rtc_locked(time(nullptr));
+  rtc_sync_pending.complete(ok);
+  if(ok)Serial.println("RiOS: board RTC synchronized to NTP");
  }
  return rio_esp_clock_read(ctx,s);
 }
