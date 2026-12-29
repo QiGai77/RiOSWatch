@@ -25,6 +25,7 @@
 #include <optional>
 #include <random>
 #include <map>
+#include <set>
 #include <cmath>
 #include <stdexcept>
 #include <thread>
@@ -99,6 +100,20 @@ struct Snap {
     std::vector<RioAttachment> attachments;
     json watch;std::optional<ProposalWire> proposal;
 };
+json parse_snapshot_json(const std::string& raw){
+    // JSON's ordinary last-key-wins parser must not silently reinterpret an
+    // authenticated proposal or task scope. Track decoded keys per object so
+    // escaped aliases of the same key are rejected as well.
+    std::vector<std::set<std::string>> keys;
+    return json::parse(raw,[&](int,json::parse_event_t event,json& value){
+        if(event==json::parse_event_t::object_start)keys.emplace_back();
+        else if(event==json::parse_event_t::object_end)keys.pop_back();
+        else if(event==json::parse_event_t::key){
+            if(keys.empty()||!keys.back().insert(value.get<std::string>()).second)throw std::runtime_error("duplicate snapshot key");
+        }
+        return true;
+    });
+}
 Snap decode(const json& j){
     Snap s; s.epoch=u32(j.at("session_epoch"));s.seq=u32(j.at("seq"));
     if(!s.epoch||!s.seq||j.at("service")!="online")throw std::runtime_error("not online");
@@ -125,7 +140,10 @@ Snap decode(const json& j){
     }
     if(j.contains("proposal")&&!j.at("proposal").is_null()){
         const auto& p=j.at("proposal");ProposalWire wire;
-        wire.model.id=u32(p.at("id"));wire.model.task_id=0;wire.model.expires_in_ms=u32(p.at("expires_in_ms"));
+        wire.model.id=u32(p.at("id"));wire.model.expires_in_ms=u32(p.at("expires_in_ms"));
+        if(u32(p.at("session_epoch"))!=s.epoch)throw std::runtime_error("proposal session mismatch");
+        if(p.contains("task_id"))wire.model.task_id=u32(p.at("task_id"));
+        if(wire.model.task_id&&!std::any_of(s.tasks.begin(),s.tasks.end(),[&](const RioTask& task){return task.id==wire.model.task_id;}))throw std::runtime_error("unknown proposal task");
         wire.digest=p.at("digest").get<std::string>();
         if(!wire.model.id||!wire.model.expires_in_ms||wire.model.expires_in_ms>300000||wire.digest.size()!=64||wire.digest.find_first_not_of("0123456789abcdef")!=std::string::npos||p.at("state")!="pending"||
            !text_field(wire.model.action,p.at("action"))||!text_field(wire.model.scope,p.at("scope")))throw std::runtime_error("invalid proposal");
@@ -469,7 +487,7 @@ struct RioGatewayHost::Impl {
                 {std::lock_guard lk(mutex);acks.push_back({e.local_epoch,e.id,e.nonce,accepted});}
             }
             auto r=request("/v1/snapshot");
-            std::optional<Snap> next; if(r.status==200)try{next=decode(json::parse(r.body));}catch(const std::exception&){}
+            std::optional<Snap> next; if(r.status==200)try{next=decode(parse_snapshot_json(r.body));}catch(const std::exception&){}
             if(next){auto start=std::chrono::steady_clock::now();auto w=request("/v1/watch/snapshot",nullptr,next->epoch);
                 if(w.status==200)try{next->watch=json::parse(w.body);next->watch["_local_gateway_latency_ms"]=std::min<int64_t>(600000,std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count());}catch(const std::exception&){}}
 

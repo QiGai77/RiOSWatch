@@ -8,19 +8,24 @@ import json, os, secrets, subprocess, sys, tempfile, threading, time
 host = Path(sys.argv[1]).resolve()
 token = secrets.token_urlsafe(32)
 lock = threading.Lock()
-phase = [10, 1, 'a' * 64]
+phase = [10, 1, 'a' * 64, 77, 0, False, False]
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
     def do_GET(self):
         assert self.headers['Authorization'] == 'Bearer ' + token
+        duplicate = False
         if self.path == '/v1/snapshot':
             with lock:
-                seq, pid, digest = phase
+                seq, pid, digest, embedded, scope, has_task, duplicate = phase
+            tasks = [{'id': 7, 'state': 'running', 'kind': 'files', 'progress': 20,
+                      'title': 'Scoped task', 'subtitle': 'Fixture', 'shots': 0, 'files': 0,
+                      'can_resume': False, 'can_stop': True}] if has_task else []
             body = {'session_epoch': 77, 'seq': seq, 'service': 'online',
-                    'tasks': [], 'attachments': [], 'proposal': {
-                        'id': pid, 'state': 'pending', 'digest': digest,
+                    'tasks': tasks, 'attachments': [], 'proposal': {
+                        'id': pid, 'session_epoch': embedded, 'task_id': scope,
+                        'state': 'pending', 'digest': digest,
                         'expires_in_ms': 300000, 'action': 'Read report',
                         'scope': f'Gateway inbox: report-{pid}.txt'}}
         elif self.path == '/v1/watch/snapshot':
@@ -29,6 +34,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         data = json.dumps(body).encode()
+        if duplicate:
+            data = data.replace(b'"task_id": 0', b'"task_id": 0, "task\\u005fid": 7')
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(data)))
@@ -55,9 +62,9 @@ with tempfile.TemporaryDirectory(prefix='rios-native-snapshot-') as tmp:
             if p.poll() is not None:
                 raise AssertionError(p.stdout.read() + p.stderr.read())
             raise AssertionError('Native snapshot marker missing: ' + name)
-    def change(seq, pid, digest):
+    def change(seq, pid, digest, embedded=77, scope=0, has_task=False, duplicate=False):
         with lock:
-            phase[:] = [seq, pid, digest]
+            phase[:] = [seq, pid, digest, embedded, scope, has_task, duplicate]
     try:
         step('initial', ['gateway-sync', 'assert-online 1', 'assert-approval 1'])
         # Same sequence, different proposal is not a new authoritative snapshot.
@@ -74,6 +81,21 @@ with tempfile.TemporaryDirectory(prefix='rios-native-snapshot-') as tmp:
         step('recovered', ['gateway-sync', 'gateway-sync', 'assert-online 1', 'assert-approval 3'])
         change(12, 4, 'e' * 64)
         step('regressed', ['gateway-check', 'assert-online 0', 'assert-approval 0'])
+        # Match the MCU's exact task and embedded session binding. A valid
+        # task-scoped proposal may be displayed; missing task, cross-epoch or
+        # duplicate/escaped scope fields must fail closed.
+        change(14, 5, 'f' * 64, scope=7, has_task=True)
+        step('scope-valid', ['gateway-sync', 'gateway-sync', 'assert-online 1', 'assert-approval 5'])
+        change(15, 5, 'f' * 64, scope=7)
+        step('scope-missing', ['gateway-check', 'assert-online 0', 'assert-approval 0'])
+        change(16, 6, 'a' * 64)
+        step('scope-recovered', ['gateway-sync', 'gateway-sync', 'assert-online 1', 'assert-approval 6'])
+        change(17, 7, 'b' * 64, embedded=78)
+        step('scope-epoch', ['gateway-check', 'assert-online 0', 'assert-approval 0'])
+        change(18, 8, 'c' * 64)
+        step('epoch-recovered', ['gateway-sync', 'gateway-sync', 'assert-online 1', 'assert-approval 8'])
+        change(19, 9, 'd' * 64, has_task=True, duplicate=True)
+        step('scope-duplicate', ['gateway-check', 'assert-online 0', 'assert-approval 0'])
         out, err = p.communicate('quit\n', timeout=8)
         assert p.returncode == 0, out + err
         print('PASS native snapshot freshness, approval digest fence and recovery through actual localhost HTTP')
