@@ -238,14 +238,14 @@ def valid_voice_transcript(text):
     # reject NUL. Never truncate a transcript which may contain a command.
     return isinstance(text,str) and "\0" not in text and len(text.encode("utf-8"))<=MAX_VOICE_TEXT_BYTES
 
-def strict_asr_json(raw):
+def strict_provider_json(raw):
     def unique_object(pairs):
         data={}
         for key,value in pairs:
-            if key in data:raise ValueError("duplicate ASR response field")
+            if key in data:raise ValueError("duplicate provider response field")
             data[key]=value
         return data
-    def invalid_constant(_value):raise ValueError("invalid ASR response number")
+    def invalid_constant(_value):raise ValueError("invalid provider response number")
     return json.loads(raw.decode("utf-8"),object_pairs_hook=unique_object,parse_constant=invalid_constant)
 
 def wav_from_pcm(raw):
@@ -331,7 +331,7 @@ class DeepSeekProvider:
         body=json.dumps({"model":self.model,"messages":messages,"max_tokens":512,
             "stream":False,"thinking":{"type":"disabled"}},ensure_ascii=False).encode()
         try:
-            response=json.loads(self.post("/chat/completions",body,"application/json",256*1024,"application/json"))
+            response=strict_provider_json(self.post("/chat/completions",body,"application/json",256*1024,"application/json"))
             choice=response["choices"][0]
             text=choice["message"]["content"]
             if not isinstance(text,str) or not text or len(text)>8192 or choice.get("finish_reason") not in ("stop","length"):
@@ -345,7 +345,7 @@ class DeepSeekProvider:
         boundary=secrets.token_hex(24)
         body=(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n").encode()+raw+("\r\n--"+boundary+"--\r\n").encode())
         try:
-            result=strict_asr_json(self.post("/v1/tools/asr",body,"multipart/form-data; boundary="+boundary,32768,"application/json"))
+            result=strict_provider_json(self.post("/v1/tools/asr",body,"multipart/form-data; boundary="+boundary,32768,"application/json"))
             text=result["text"]; ms=result["duration_ms"]; rid=result["request_id"]
             if (not valid_voice_transcript(text) or type(ms) is not int or not 0<=ms<=16000
                 or abs(ms-duration)>1500 or not isinstance(rid,str) or not 1<=len(rid)<=256):
@@ -1011,19 +1011,21 @@ class Gateway:
             self.chat_busy.add(cid)
         try:
             text=self.provider.chat(messages)
-            if not isinstance(text,str) or not text or len(text)>8192:
+            if not isinstance(text,str) or not text or len(text)>8192 or "\0" in text:
                 raise APIError(502,"provider_error")
             result={"ok":True,"text":text}
+            # Validate/size the UTF-8 history before committing the receipt.
+            history=bounded_history(messages+[{"role":"assistant","content":text}])
             with self.cv:
-                self.conversations[cid]=bounded_history(messages+[{"role":"assistant","content":text}])
-                self.requests[rid]=(signature,result)
+                self.requests.finish_reserved(rid,signature,result)
+                self.conversations[cid]=history
             return result
         except Exception as exc:
             code=exc.code if isinstance(exc,APIError) else "provider_error"
             status=exc.status if isinstance(exc,APIError) else 502
             with self.cv:
                 try:
-                    self.requests[rid]=(signature,APIError(status,code))
+                    self.requests.finish_reserved(rid,signature,APIError(status,code))
                 except Exception:
                     pass
             raise APIError(status,code) from None

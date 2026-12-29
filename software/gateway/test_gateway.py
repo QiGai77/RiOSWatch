@@ -643,6 +643,80 @@ class GatewayTest(unittest.TestCase):
             self.assertEqual(caught.exception.code,"plan_cancelled")
             self.assertEqual(ledger.lookup("same","original"),("original","terminal"))
 
+    @contextmanager
+    def local_chat_peer(self,mode):
+        """Synthetic loopback DeepSeek chat response; record actual context."""
+        import rio_gateway
+        state={"mode":mode,"calls":[],"entered":threading.Event(),"release":threading.Event()}
+        class Peer(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_POST(self):
+                request=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                state["calls"].append(request["messages"])
+                mode=state["mode"]
+                if mode.startswith("block"):
+                    state["entered"].set();state["release"].wait(5)
+                if mode=="duplicate":
+                    payload=b'{"choices":[{"message":{"content":"first","content":"second"},"finish_reason":"stop"}]}'
+                elif mode=="duplicate-choices":
+                    payload=b'{"choices":[],"choices":[{"message":{"content":"second"},"finish_reason":"stop"}]}'
+                elif mode=="nonfinite":
+                    payload=b'{"choices":[{"message":{"content":"fixture chat"},"finish_reason":"stop"}],"usage":{"total_tokens":NaN}}'
+                else:
+                    txt={"nul":"prefix\x00suffix","surrogate":"\ud800","block-invalid":"\ud800","chinese":"你好，完整回答"}.get(mode,"fixture chat")
+                    payload=json.dumps({"choices":[{"message":{"content":txt},"finish_reason":"stop"}]}).encode()
+                self.send_response(200);self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length",str(len(payload)));self.end_headers();self.wfile.write(payload)
+        peer=ThreadingHTTPServer(("127.0.0.1",0),Peer)
+        th=threading.Thread(target=peer.serve_forever,daemon=True);th.start()
+        try:
+            with patch.object(rio_gateway,"DS_BASE","http://127.0.0.1:"+str(peer.server_port)):
+                self.s.gateway.provider=DeepSeekProvider("fixture-chat-token")
+                yield state
+        finally:
+            state["release"].set();peer.shutdown();peer.server_close();th.join(2)
+
+    def _chat_terminal_receipt_under_sqlite_lock(self,mode,expected):
+        with self.local_chat_peer(mode) as state:
+            conn=http.client.HTTPConnection("127.0.0.1",self.s.server_port,timeout=12)
+            db=sqlite3.connect(self.s.gateway.requests.path,timeout=2)
+            data={"request_id":"locked-chat","message":"first","conversation_id":"locked"}
+            try:
+                conn.request("POST","/v1/chat",json.dumps(data),{"Authorization":"Bearer "+TOKEN,"X-RIO-Session":str(self.s.gateway.epoch),"Content-Type":"application/json"})
+                self.assertTrue(state["entered"].wait(3))
+                db.execute("BEGIN EXCLUSIVE");state["release"].set()
+                r=conn.getresponse();first=(r.status,json.loads(r.read()))
+            finally:db.rollback();db.close();state["release"].set();conn.close()
+            replay=self.req("/v1/chat",data)[:2]
+            calls=len(state["calls"])
+            state["mode"]="valid"
+            self.assertEqual(self.req("/v1/chat",dict(data,request_id="next-chat",message="next"))[0],200)
+            messages=[m["content"] for m in state["calls"][-1]]
+            self.assertEqual((first,replay,calls,messages),(expected,expected,1,["first","fixture chat","next"] if expected[0]==200 else ["next"]))
+
+    def test_real_chat_success_receipt_survives_sqlite_lock(self):
+        self._chat_terminal_receipt_under_sqlite_lock("block",(200,{"ok":True,"text":"fixture chat"}))
+
+    def test_real_chat_error_receipt_survives_sqlite_lock(self):
+        self._chat_terminal_receipt_under_sqlite_lock("block-invalid",(502,{"ok":False,"error":"provider_error"}))
+
+    def _check_chat_invalid_response(self,mode):
+        with self.local_chat_peer(mode) as state:
+            data={"request_id":"bad-chat","message":"bad","conversation_id":"strict"}
+            expected=(502,{"ok":False,"error":"provider_error"})
+            first=self.req("/v1/chat",data)[:2]
+            replay=self.req("/v1/chat",data)[:2]
+            calls=len(state["calls"])
+            state["mode"]="chinese"
+            fresh=self.req("/v1/chat",dict(data,request_id="fresh-chat",message="next"))[:2]
+            self.assertEqual((first,replay,calls,fresh,state["calls"][-1]),(expected,expected,1,(200,{"ok":True,"text":"你好，完整回答"}),[{"role":"user","content":"next"}]))
+
+    def test_real_chat_duplicate_content_rejected(self):self._check_chat_invalid_response("duplicate")
+    def test_real_chat_duplicate_choices_rejected(self):self._check_chat_invalid_response("duplicate-choices")
+    def test_real_chat_nonfinite_json_rejected(self):self._check_chat_invalid_response("nonfinite")
+    def test_real_chat_nul_response_rejected(self):self._check_chat_invalid_response("nul")
+    def test_real_chat_surrogate_response_rejected(self):self._check_chat_invalid_response("surrogate")
+
     def test_real_voice_shutdown_fences_new_partial_http_request(self):
         import rio_gateway
         with self.local_voice_peer("valid") as state:
