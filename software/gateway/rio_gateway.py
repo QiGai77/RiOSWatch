@@ -450,7 +450,11 @@ class Gateway:
             task_id = checked_id(self.next_id)
             self.next_id += 1
             taskdir = self.run / str(task_id)
-            taskdir.mkdir(mode=0o700)
+            try:taskdir.mkdir(mode=0o700)
+            except OSError:
+                # No task or worker has been published. Report a retryable
+                # admission failure instead of stranding the request ledger.
+                raise APIError(503,"task_workspace_unavailable") from None
             self.tasks[task_id] = {"id":task_id,"kind":"files","state":"queued","progress":0,
                     "title":({"generate":"Generate ","hash":"Hash ","image":"Import image "}[kind]) + name,
                     "subtitle":"Queued", "shots":0,"files":0}

@@ -53,6 +53,87 @@ class TestRealHTTP(unittest.TestCase):
         return self.c.direct({"title":title,"steps":steps})["proposal"]
     def approve(self,proposal):
         return self.c.decide(proposal["proposal_id"],proposal["digest"],"approve")["job_id"]
+    def test_archive_write_failure_does_not_poison_proposal_capacity(self):
+        from . import engine
+        workflow=[{"op":"text","text":"fixture"},{"op":"emit","input":0,"name":"audit.txt"}]
+        with patch.object(engine,"MAX_PROPOSALS",1):
+            first=self.propose(workflow)
+            self.c.decide(first["proposal_id"],first["digest"],"reject")
+            archive=self.server.gateway.run/"agent-v2-history"
+            target=archive/(first["proposal_id"]+".json")
+            original=json.dump
+            def broken_dump(value,fp,*args,**kwargs):
+                if Path(fp.name).parent==archive:
+                    fp.write('{"partial":');fp.flush()
+                    raise OSError("fixture full disk after prefix")
+                return original(value,fp,*args,**kwargs)
+            with patch.object(engine.json,"dump",side_effect=broken_dump):
+                with self.assertRaisesRegex(ValueError,"HTTP 503: proposal_archive_failed"):
+                    self.propose(workflow)
+            self.assertEqual(self.c.request("/v2/agent/proposals/"+first["proposal_id"])["proposal"]["state"],"rejected")
+            leftovers=[f.name for f in archive.iterdir()]
+            was_final=target.exists()
+            # A fresh owner request after storage recovery can use the slot;
+            # archived old approval remains readable and cannot be revived.
+            try:second=self.propose(workflow)
+            except ValueError as exc:second=str(exc)
+            self.assertIsInstance(second,dict,(leftovers,second))
+            self.assertFalse(was_final);self.assertFalse(leftovers)
+            self.assertNotEqual(second["proposal_id"],first["proposal_id"])
+            self.assertEqual(self.c.request("/v2/agent/proposals/"+first["proposal_id"])["proposal"]["state"],"rejected")
+            with self.assertRaisesRegex(ValueError,"proposal_not_pending"):self.approve(first)
+            self.assertFalse(self.model.calls)
+
+    def test_emit_write_error_removes_partial_file_and_retry_keeps_verified_prefix(self):
+        p=self.propose([{"op":"compose","prompt":"Synthetic report","inputs":[]},{"op":"emit","input":0,"name":"audit.txt"}])
+        g=self.server.gateway;taskdir=g.run/str(g.next_id)
+        original_open=Path.open
+        class BrokenWriter:
+            def __init__(self,fp):self.fp=fp
+            def __enter__(self):return self
+            def __exit__(self,*exc):self.fp.close()
+            def write(self,raw):
+                self.fp.write(raw[:4]);self.fp.flush()
+                raise OSError("fixture disk full after partial output")
+        def fault(path,*args,**kwargs):
+            fp=original_open(path,*args,**kwargs)
+            if path.parent==taskdir and path.name=="audit.txt" and args and args[0]=="xb":return BrokenWriter(fp)
+            return fp
+        with patch.object(Path,"open",fault):
+            tid=self.approve(p)
+            failed=self.wait(tid)
+        deadline=time.monotonic()+3
+        while tid in g.live_workers and time.monotonic()<deadline:time.sleep(.01)
+        self.assertEqual(failed["task"]["state"],"failed")
+        self.assertEqual(failed["failed_step"],1)
+        self.assertIsNone(failed["attachment"])
+        self.assertEqual(failed["completed_step_count"],1)
+        self.assertFalse(list(taskdir.iterdir()))
+        self.assertEqual(len(self.model.calls),1)
+        retry=self.c.post("/v2/agent/retry",job_id=tid)["proposal"]
+        self.assertEqual(retry["start_index"],1)
+        new=self.approve(retry)
+        success=self.wait(new)
+        self.assertEqual(success["task"]["state"],"completed")
+        self.assertEqual(len(self.model.calls),1)
+        raw,headers=self.c.request(f"/v1/tasks/{new}/attachments/{new}",raw=True)
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),headers["X-SHA256"])
+        self.assertIn(b"Synthetic report",raw)
+
+    def test_emit_collision_preserves_existing_file_unattached(self):
+        self.model.gate=threading.Event()
+        p=self.propose([{"op":"compose","prompt":"Synthetic report","inputs":[]},{"op":"emit","input":0,"name":"audit.txt"}])
+        tid=self.approve(p)
+        try:
+            self.assertTrue(self.model.entered.wait(2))
+            target=self.server.gateway.run/str(tid)/"audit.txt"
+            target.write_bytes(b"existing owner file")
+        finally:self.model.gate.set()
+        failed=self.wait(tid)
+        self.assertEqual(failed["task"]["state"],"failed")
+        self.assertIsNone(failed["attachment"])
+        self.assertEqual(target.read_bytes(),b"existing owner file")
+
     def test_approval_expiry_fences_wall_clock_adjustments(self):
         # Two independently controlled clocks, no sleeping or real clock changes.
         mono=[100.0];wall=[1000.0]

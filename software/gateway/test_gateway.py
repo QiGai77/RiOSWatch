@@ -51,6 +51,29 @@ class GatewayTest(unittest.TestCase):
             response=http.client.HTTPResponse(sock);response.begin()
             return response.status,json.loads(response.read())
         finally:sock.close()
+    def test_task_workspace_failure_is_clean_http_retry(self):
+        g=self.s.gateway
+        blocked=g.run/str(g.next_id)
+        blocked.write_bytes(b"existing owner file")
+        body={"request_id":"workspace-blocked","kind":"generate","name":"audit.txt","steps":1}
+        first=None
+        try:
+            try:first=self.req("/v1/tasks",body)[:2]
+            except http.client.RemoteDisconnected:first=("connection_lost",None)
+            self.assertFalse(g.tasks);self.assertFalse(g.live_workers)
+            # After safe pre-dispatch failure, the same identity is retryable.
+            status,accepted,_=self.req("/v1/tasks",body)
+            self.assertEqual((first,status),((503,{"ok":False,"error":"task_workspace_unavailable"}),201),accepted)
+            tid=accepted["task_id"]
+            deadline=time.monotonic()+3
+            while tid in g.live_workers and time.monotonic()<deadline:time.sleep(.01)
+            self.assertEqual(g.task_record(tid)["state"],"completed")
+            self.assertIn(b"RiOS task",g.attachment(tid,tid)[1])
+            self.assertEqual(self.req("/v1/tasks",body)[1],accepted)
+            self.assertEqual(len(g.tasks),1)
+            self.assertEqual(blocked.read_bytes(),b"existing owner file")
+        finally:blocked.unlink(missing_ok=True)
+
     def test_snapshot_sequence_advances_when_approval_head_expires(self):
         class Fixture:
             endpoint="fixture-only"

@@ -255,10 +255,18 @@ class Engine:
             old=next((pid for pid,p in self.proposals.items() if self._public(p)["state"]!="pending"),None)
             if old is None:err("proposal_limit",429)
             # Persist the terminal decision so capacity cannot resurrect a proposal.
-            directory=self.g.run/"agent-v2-history";directory.mkdir(mode=0o700,exist_ok=True)
+            directory=self.g.run/"agent-v2-history"
+            target=directory/f"{old}.json";part=target.with_suffix(".tmp")
             try:
-                with (directory/f"{old}.json").open("x",encoding="utf-8") as f:json.dump(self.proposals[old],f,ensure_ascii=False)
-            except OSError:err("proposal_archive_failed",503)
+                directory.mkdir(mode=0o700,exist_ok=True)
+                with part.open("w",encoding="utf-8") as f:json.dump(self.proposals[old],f,ensure_ascii=False)
+                part.replace(target)
+            except OSError:
+                # A failed archival write must not leave a final record that
+                # permanently prevents this terminal slot from being reclaimed.
+                try:part.unlink(missing_ok=True)
+                except OSError:pass
+                err("proposal_archive_failed",503)
             self.proposals.pop(old)
         if any(s["op"]=="search" for s in plan["steps"][start_index:]) and not self.search.available:err("search_not_configured",503)
         if any(s["op"]=="compose" for s in plan["steps"][start_index:]) and not self.model.available:err("model_not_configured",503)
@@ -447,7 +455,18 @@ class Engine:
                         t=self.g.tasks[tid]
                         while t["state"]=="paused":self.g.cv.wait()
                         if t["state"]=="cancelled":return
-                        with (taskdir/filename).open("xb") as f:f.write(raw)
+                        output=taskdir/filename;created=False
+                        try:
+                            with output.open("xb") as f:
+                                created=True
+                                if f.write(raw)!=len(raw):raise OSError("incomplete artifact write")
+                        except Exception:
+                            # Only remove the file this worker created; an
+                            # existing owner file is never overwritten/deleted.
+                            if created:
+                                try:output.unlink(missing_ok=True)
+                                except OSError:pass
+                            raise
                         a={"id":tid,"task_id":tid,"is_image":False,"name":filename,"size":len(raw),"sha256":sha(raw)}
                         self.g.attachments[tid]=a
                         t.update(state="completed",progress=100,subtitle="Verified artifact ready",files=1)
