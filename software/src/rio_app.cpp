@@ -743,8 +743,13 @@ void rio_app_init_profile(bool demo,RioDeviceProfile profile){
 const RioModel* rio_app_model(void){return &m;}
 void rio_app_dispatch(RioAction a,uint32_t value,void*){unsigned next=(qwrite+1)%24;if(next==qread){/* safety: abort voice on a lost stop/release */if(a==RIO_ACT_STOP||a==RIO_ACT_TALK_END){qread=qwrite=0;}else return;next=1;}queue[qwrite]={a,value,m.service_epoch};qwrite=next;}
 void rio_app_tick(uint32_t elapsed_ms){
- static uint32_t local_refresh=0;
- if(((m.app==RIO_APP_LOCAL_MUSIC&&m.page==RIO_APP_DETAIL)||(m.page==RIO_HOME&&rio_local_view().state==RioPlayState::Playing))&&(local_refresh+=elapsed_ms)>=200){
+ static uint32_t local_refresh=0;static RioPlayState local_state=RioPlayState::Missing;static unsigned local_index=0;static bool local_busy=false;
+ const auto local=rio_local_view();const bool music_view=m.app==RIO_APP_LOCAL_MUSIC&&m.page==RIO_APP_DETAIL;
+ // Worker changes such as preemption/unblock/track end must refresh the
+ // home island even if a paused playback clock is not advancing.
+ if((music_view||m.page==RIO_HOME)&&(local_state!=local.state||local_index!=local.index||local_busy!=local.speaker_busy))dirty=true;
+ local_state=local.state;local_index=local.index;local_busy=local.speaker_busy;
+ if((music_view||(m.page==RIO_HOME&&local.state==RioPlayState::Playing))&&(local_refresh+=elapsed_ms)>=200){
   local_refresh=0;dirty=true;
  }
  if(notice_banner_ms){if(elapsed_ms>=notice_banner_ms){notice_banner_ms=0;dirty=true;}else notice_banner_ms-=elapsed_ms;}

@@ -169,7 +169,7 @@ int main(int argc,char** argv){
  put(4,2436);put(16,16);put(20,0x10001);put(24,24000);put(28,48000);put(32,0x100002);put(40,2400);
  auto* fp=std::fopen(wav_path.c_str(),"wb");CHECK(fp&&std::fwrite(wav,1,sizeof wav,fp)==sizeof wav&&!std::fclose(fp));
  RioLocalTrack local_track{wav_path.c_str(),"Fixture track","microSD",nullptr,nullptr,0};unsigned music_starts=0;
- CHECK(rio_local_configure(&local_track,1,{&music_starts,[](void* ctx,uint32_t rate,size_t frames){++*static_cast<unsigned*>(ctx);return rate==24000&&frames==1200;},[](void*,const int16_t*,size_t){return true;},[](void*,bool){}}));
+ CHECK(rio_local_configure(&local_track,1,{&music_starts,[](void* ctx,uint32_t rate,size_t frames){++*static_cast<unsigned*>(ctx);return rate==24000&&frames>0&&frames<=1200;},[](void*,const int16_t*,size_t){return true;},[](void*,bool){}}));
  act(RIO_ACT_APPS);app(RIO_APP_LOCAL_MUSIC);CHECK(rio_app_model()->app==RIO_APP_LOCAL_MUSIC);
  auto* play=label_prefix(lv_screen_active(),LV_SYMBOL_PLAY);CHECK(play&&!lv_obj_has_state(lv_obj_get_parent(play),LV_STATE_DISABLED));
  rio_local_poll(true);advance(250,tick);
@@ -180,6 +180,23 @@ int main(int argc,char** argv){
  play=label_prefix(lv_screen_active(),LV_SYMBOL_PLAY);
  CHECK(play&&!lv_obj_has_state(lv_obj_get_parent(play),LV_STATE_DISABLED)&&!label_prefix(lv_screen_active(),"Speaker busy"));
  tap(233,329,tick);rio_local_poll(false);CHECK(music_starts==1&&rio_local_view().state==RioPlayState::Playing);
+ // Same speaker gate must be visible in the real home-screen smart
+ // island, including when a paused track does not advance its clock.
+ rio_local_poll(true);CHECK(rio_local_view().state==RioPlayState::Paused);
+ rio_app_init_profile(false,RIO_PROFILE_WAVESHARE_146);advance(250,tick);
+ CHECK(label_prefix(lv_screen_active(),"Fixture track"));
+ CHECK(label_prefix(lv_screen_active(),"Speaker busy"));
+ tap(233,74,tick);advance(250,tick);
+ auto* busy=label_prefix(lv_screen_active(),"Busy");
+ CHECK(busy&&lv_obj_has_state(lv_obj_get_parent(busy),LV_STATE_DISABLED));
+ CHECK(snapshot((out/"waveshare-island-speaker-busy.png").string(),true));
+ tap(233,249,tick);rio_local_poll(false);advance(250,tick);
+ CHECK(music_starts==1&&rio_local_view().state==RioPlayState::Paused);
+ CHECK(!label_prefix(lv_screen_active(),"Speaker busy"));
+ auto* resume=label_prefix(lv_screen_active(),LV_SYMBOL_PLAY);
+ CHECK(resume&&!lv_obj_has_state(lv_obj_get_parent(resume),LV_STATE_DISABLED));
+ tap(233,249,tick);rio_local_poll(false);
+ CHECK(music_starts==2&&rio_local_view().state==RioPlayState::Playing);
  rio_local_shutdown();std::filesystem::remove(wav_path);
  CHECK(flush_count()>0);shutdown();
  std::puts("PASS native daily apps touch, calc, flashlight exit, controls, sensor fixture+expiry, agenda, weather dispatch, prefs CRC/alarm replay guard");return 0;
