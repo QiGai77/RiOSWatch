@@ -186,6 +186,7 @@ class Planner:
         self.max_parallel=4
         self.pi_runs=OrderedDict()
         self.async_plans=OrderedDict()
+        self.async_requests=RequestLedger(gateway.run,"async-replay",MAX_PLANS,APIError)
         self.busy=set()
         self.next_id=1
         self.companion=companion
@@ -642,10 +643,21 @@ class Planner:
             return existing,False
         if len(self.async_plans)>=MAX_PLANS:
             for old in list(self.async_plans):
-                if self.async_plans[old]["status"]!="accepted":
-                    del self.async_plans[old];break
+                entry=self.async_plans[old]
+                if entry["status"]=="accepted":continue
+                if entry["status"]=="completed":
+                    # A delivered plan may still own an open approval or a
+                    # durable Pi turn. Evict only terminal/unactionable replies.
+                    run=self.pi_runs.get(old)
+                    if run and run["state"] in ("awaiting_approval","running"):continue
+                    if any(source==old and self._current(pid)["state"] in ("pending","submitting")
+                           for pid,source in self.plan_ids.items()):continue
+                del self.async_plans[old];break
             if len(self.async_plans)>=MAX_PLANS:raise APIError(429,"async_plan_limit")
         entry={"signature":signature,"request_id":rid,"status":"accepted","result":None,"error":None}
+        # The fingerprint is final at acceptance; async_plans itself owns
+        # the bounded live result. A worker never rewrites this identity.
+        self.async_requests[rid]=(signature,True)
         self.async_plans[rid]=entry
         return entry,True
 
@@ -696,8 +708,16 @@ class Planner:
             if existing is not None:
                 if existing["signature"]!=signature:raise APIError(409,"request_conflict")
                 return self._async_reply(existing)
+            # A bounded response cache is not the session's identity ledger.
+            # Never rerun an evicted operation, even if the provider changed.
+            try:prior=self.async_requests.lookup(rid,signature)
+            except APIError as err:
+                if err.code=="replay_expired" and self.requests.cancelled(rid):
+                    return {"ok":True,"request_id":rid,"status":"cancelled","result":None,"error":"plan_cancelled"}
+                raise
             if self.requests.cancelled(rid):
                 return {"ok":True,"request_id":rid,"status":"cancelled","result":None,"error":"plan_cancelled"}
+            if prior is not None:raise APIError(409,"replay_expired")
             if not fast and self.requires_provider(message):
                 profile=self.profiles.get(cid,{}).copy()
                 if not profile.get("provider",self.provider).endpoint:raise APIError(503,"provider_offline")
@@ -738,7 +758,10 @@ class Planner:
         if not isinstance(rid,str) or not REQUEST.fullmatch(rid):raise APIError(400,"bad_request_id")
         with self.lock:
             entry=self.async_plans.get(rid)
-            if not entry:raise APIError(404,"async_plan_not_found")
+            if not entry:
+                if self.requests.cancelled(rid):
+                    return {"ok":True,"request_id":rid,"status":"cancelled","result":None,"error":"plan_cancelled"}
+                raise APIError(404,"async_plan_not_found")
             return self._async_reply(entry)
 
     def pi_run_status(self,rid,epoch):

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler, HTTPSHandler
 from urllib.error import HTTPError, URLError
+from http.client import HTTPException
 from companion.client import CompanionClientError
 
 JOB = re.compile(r"[a-f0-9]{12}\Z")
@@ -101,13 +102,15 @@ class ConnectClient:
                 limit=MAX_ART if binary else MAX_JSON
                 raw=r.read(limit+1)
                 if len(raw)>limit:fail("Connect response too large")
+                if isinstance(getattr(r,"length",None),int) and r.length>0:raise CompanionClientError("Truncated peer response")
                 if binary:return raw
                 obj=json.loads(raw.decode("utf-8"),object_pairs_hook=unique,parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
                 if not isinstance(obj,dict) or obj.get("ok") is not True:fail("Invalid Connect response")
                 return obj
         except HTTPError as e:
+            e.close()
             raise CompanionClientError(f"Connect HTTP {e.code}") from None
-        except (URLError,TimeoutError,OSError,UnicodeError,ValueError,TypeError) as e:
+        except (HTTPException,URLError,TimeoutError,OSError,UnicodeError,ValueError,TypeError) as e:
             raise CompanionClientError("Connect unavailable or invalid") from None
 
     @classmethod

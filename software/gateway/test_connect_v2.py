@@ -9,6 +9,48 @@ from gateway.rio_gateway import serve, APIError
 from companion.connect.bridge import Bridge,server
 from companion.connect.gateway_client import ConnectClient, ConnectRef, CompanionClientError, endpoint
 
+class TransportFailures(unittest.TestCase):
+    def test_http_errors_close_responses(self):
+        from urllib.error import HTTPError
+        from companion.client import CompanionClient
+        from unittest.mock import Mock
+        for transport,args in [
+            (CompanionClient._transport,(12345,)),
+            (ConnectClient._transport,("http://127.0.0.1:12345",))]:
+            response=io.BytesIO(b"untrusted peer response")
+            error=HTTPError("http://127.0.0.1:12345",503,"offline",{},response)
+            opener=Mock();opener.open.side_effect=error
+            call=(opener,*args,None,"/v1/status") if transport is CompanionClient._transport else (*args,opener,None,"/v1/status")
+            with self.subTest(transport=transport.__qualname__):
+                with self.assertRaises(CompanionClientError):transport(*call)
+                self.assertTrue(response.closed)
+
+    def test_real_truncated_http_framing(self):
+        from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+        from urllib.request import build_opener,ProxyHandler
+        from companion.client import CompanionClient
+        class Peer(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_GET(self):
+                self.send_response(200);self.send_header("Content-Type","application/json")
+                if self.path=="/chunk":
+                    self.send_header("Transfer-Encoding","chunked");self.end_headers()
+                    self.wfile.write(b"20\r\n{\"ok\":true}")
+                else:
+                    self.send_header("Content-Length","100");self.end_headers()
+                    self.wfile.write(b'{"ok":true}')
+                self.close_connection=True
+        server=ThreadingHTTPServer(("127.0.0.1",0),Peer)
+        th=threading.Thread(target=server.serve_forever,daemon=True);th.start()
+        opener=build_opener(ProxyHandler({}))
+        try:
+            for path in ("/chunk","/length"):
+                for call in [
+                    lambda: CompanionClient._transport(opener,server.server_port,None,path),
+                    lambda: ConnectClient._transport("http://127.0.0.1:"+str(server.server_port),opener,None,path)]:
+                    with self.subTest(path=path),self.assertRaises(CompanionClientError):call()
+        finally:server.shutdown();server.server_close();th.join(3)
+
 class ConnectTests(unittest.TestCase):
     def setUp(self):
         # Resolve the installed interpreter, not the Windows Store python3 alias.
@@ -78,6 +120,36 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(code,200)
         if not preview:self.assertEqual(hashlib.sha256(raw).hexdigest(),a["sha256"])
         return a,raw
+    def test_truncated_real_http_poll_fails_task_without_execution(self):
+        from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+        class Peer(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Transfer-Encoding","chunked")
+                self.end_headers()
+                self.wfile.write(b'20\r\n{"ok":true}')
+                self.close_connection=True
+        bad_peer=ThreadingHTTPServer(("127.0.0.1",0),Peer)
+        worker=threading.Thread(target=bad_peer.serve_forever,daemon=True);worker.start()
+        try:
+            proposal=self.plan("workspace.list",{"path":"."})
+            # Forward only the status poll to a real truncated HTTP peer. The
+            # actual proposal/approval grant remains with the paired bridge.
+            original=self.client._transport
+            def route(base,opener,secret,path,body=None,binary=None):
+                if body is None and path.startswith("/v1/jobs/"):
+                    base="http://127.0.0.1:"+str(bad_peer.server_port)
+                return original(base,opener,secret,path,body,binary)
+            with patch.object(self.client,"_transport",side_effect=route),patch.object(self.client,"execute",wraps=self.client.execute) as execute:
+                approved,_=self.approve(proposal)
+                task=self.wait_task(approved["task_id"],"failed",seconds=3)
+                self.assertIn("unconfirmed",task["subtitle"])
+                execute.assert_not_called()
+                self.assertFalse(self.req("/v1/snapshot")[1]["attachments"])
+        finally:bad_peer.shutdown();bad_peer.server_close();worker.join(3)
+
     def test_offline_plan_replay_keeps_authoritative_terminal_state(self):
         path="/v1/connect/proposals"
         body={"request_id":"weak-link","session_epoch":self.epoch,"kind":"workspace.list","params":{"path":"."}}

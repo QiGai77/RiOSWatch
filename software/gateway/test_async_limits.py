@@ -24,6 +24,80 @@ class AsyncLimits(unittest.TestCase):
             self.assertEqual(self.p.plan_async(self.msg(11))["status"],"completed")
             with self.assertRaises(APIError) as err:self.p.plan_async_status("test-0",self.g.epoch)
             self.assertEqual(err.exception.status,404)
+    def test_pending_approval_retained_under_async_cache_pressure(self):
+        class Fixture:
+            endpoint="local-fixture"
+            def choose(self,messages):
+                return {"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}}
+        self.p.provider=Fixture()
+        with patch.object(agent_planner,"MAX_PLANS",3):
+            self.p.plan_async(self.msg(0,"Generate audit.txt"))
+            r=self.wait_async("test-0")
+            self.assertEqual(r["result"]["proposal"]["state"],"pending")
+            for i in range(1,5):self.p.plan_async(self.msg(i))
+            self.assertEqual(self.p.plan_async_status("test-0",self.g.epoch)["result"]["proposal"]["state"],"pending")
+            self.assertLessEqual(len(self.p.async_plans),3)
+            self.assertFalse(self.g.tasks)
+
+    def test_full_pending_approval_cache_fails_closed_then_releases_slot(self):
+        class Fixture:
+            endpoint="local-fixture"
+            def choose(self,messages):
+                return {"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}}
+        self.p.provider=Fixture()
+        with patch.object(agent_planner,"MAX_PLANS",2):
+            self.p.plan_async(self.msg(0,"Generate audit.txt"))
+            first=self.wait_async("test-0")["result"]["proposal"]
+            self.p.plan_async(self.msg(1,"Generate audit.txt"))
+            self.wait_async("test-1")
+            with self.assertRaises(APIError) as err:self.p.plan_async(self.msg(2))
+            self.assertEqual((err.exception.status,err.exception.code),(429,"async_plan_limit"))
+            self.p.decide(first["id"],{"request_id":"reject-capacity","session_epoch":self.g.epoch,"digest":first["digest"],"decision":"reject"})
+            self.assertEqual(self.p.plan_async(self.msg(2))["status"],"completed")
+            retained=self.p.plan_async_status("test-1",self.g.epoch)
+            self.assertTrue(retained["result"]["approval_queued"])
+            pid=next(pid for pid,source in self.p.plan_ids.items() if source=="test-1")
+            self.assertEqual(self.p.get(pid,self.g.epoch)["proposal"]["state"],"pending")
+
+    def test_evicted_async_identity_cannot_rebind_or_replay(self):
+        if hasattr(self.p,"async_requests"):self.p.async_requests.capacity=2
+        with patch.object(agent_planner,"MAX_PLANS",2):
+            original=self.msg(0)
+            self.p.plan_async(original)
+            for i in range(1,4):self.p.plan_async(self.msg(i))
+            for body,code in [(self.msg(0,"现在几点？"),"request_conflict"),(original,"replay_expired")]:
+                with self.assertRaises(APIError) as err:self.p.plan_async(body)
+                self.assertEqual((err.exception.status,err.exception.code),(409,code))
+            self.assertNotIn("test-0",self.p.async_plans)
+
+    def test_cancel_tombstone_survives_cache_eviction_and_late_result(self):
+        started=threading.Event();release=threading.Event()
+        class Slow:
+            endpoint="local-fixture"
+            def choose(self,messages):
+                started.set();release.wait(5);return {"text":"late result"}
+        self.p.provider=Slow()
+        body=self.msg(0,"slow")
+        if hasattr(self.p,"async_requests"):self.p.async_requests.capacity=2
+        with patch.object(agent_planner,"MAX_PLANS",2):
+            self.p.plan_async(body)
+            try:
+                self.assertTrue(started.wait(3))
+                self.assertEqual(self.p.cancel({"request_id":"test-0","session_epoch":self.g.epoch})["status"],"cancelled")
+                for i in range(1,4):self.p.plan_async(self.msg(i))
+                self.assertNotIn("test-0",self.p.async_plans)
+                self.assertEqual(self.p.plan_async_status("test-0",self.g.epoch)["status"],"cancelled")
+                self.assertEqual(self.p.plan_async(body)["status"],"cancelled")
+                with self.assertRaises(APIError) as err:self.p.plan_async(self.msg(0,"other"))
+                self.assertEqual(err.exception.code,"request_conflict")
+            finally:
+                release.set()
+                until=time.monotonic()+4
+                while self.p.busy and time.monotonic()<until:time.sleep(.01)
+            self.assertEqual(self.p.plan_async_status("test-0",self.g.epoch)["status"],"cancelled")
+            self.assertFalse(any(n["id"]=="plan-test-0" for n in self.g.watch.notifications.snapshot()["items"]))
+            self.assertFalse(self.g.tasks)
+
     def test_full_accepted_queue_fails_closed(self):
         gate=threading.Event()
         class Fixture: endpoint="local-fixture"

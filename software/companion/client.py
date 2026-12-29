@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import hashlib,hmac,json,os,re
 from urllib.request import Request,build_opener,ProxyHandler,HTTPRedirectHandler
 from urllib.error import HTTPError,URLError
+from http.client import HTTPException
 
 class CompanionClientError(Exception):pass
 class NoRedirect(HTTPRedirectHandler):
@@ -63,14 +64,16 @@ class CompanionClient:
                 if content_type!=("image/png" if binary else "application/json"):raise CompanionClientError("Unexpected content type")
                 data=r.read(limit+1)
                 if len(data)>limit:raise CompanionClientError("Companion response too large")
+                if isinstance(getattr(r,"length",None),int) and r.length>0:raise CompanionClientError("Truncated peer response")
                 if binary:return data
                 v=json.loads(data.decode("utf-8"))
                 if type(v) is not dict:raise CompanionClientError("Invalid companion response")
                 return v
         except HTTPError as e:
+            e.close()
             # Do not echo unverified peer data or credentials; no automatic retry.
             raise CompanionClientError(f"Companion HTTP {e.code}") from e
-        except (URLError,TimeoutError,OSError,UnicodeError,ValueError) as e:raise CompanionClientError("Companion unavailable or response invalid") from e
+        except (HTTPException,URLError,TimeoutError,OSError,UnicodeError,ValueError) as e:raise CompanionClientError("Companion unavailable or response invalid") from e
     def _call(self,path,body=None,binary=False):return self._transport(self._opener,self._port,self._token,path,body,binary)
     def _verify(self,p,ref=None):
         try:
