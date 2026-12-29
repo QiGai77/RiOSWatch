@@ -128,34 +128,42 @@ def _configure_profile(planner,cid,rid,message,signature,APIError):
         result={"ok":True,"engine":"local","text":safe,"proposal":None}
         with planner.lock:
             ensure_live()
-            if kind!="model" and (cid in planner.busy or (cid not in planner.profiles and len(planner.profiles)>=16)):
+            if kind!="model" and (cid in planner.busy or (kind!="preferences" and cid not in planner.profiles and len(planner.profiles)>=16)):
                 raise ValueError("busy")
             if kind=="reset":
                 if any(r.get("conversation_id")==cid and r["state"] in ("awaiting_approval","running") for r in planner.pi_runs.values()):raise ValueError("busy")
                 if any(planner.plan_conversations.get(pid)==cid and planner._current(pid)["state"] in ("pending","submitting") for pid in planner.proposals):raise ValueError("busy")
                 prior=planner.profiles.get(cid,{}).get("provider")
                 if prior and getattr(prior,"turns",{}):raise ValueError("busy")
-            # A failed local save must not consume a profile slot.
-            if kind=="preferences":save_preferences(planner.gateway.profile_dir,cfg)
-            profile=planner.profiles.setdefault(cid,{})
             if kind=="preferences":
+                # These are owner-global settings: a new watch session must
+                # not consume a provider/style slot merely to save them.
+                # plan() already projects the current global fallback.
+                save_preferences(planner.gateway.profile_dir,cfg)
                 planner.watch_preferences=cfg
-                profile["style"]=preference_style(cfg)
                 planner.gateway.watch_voice=cfg["voice"]
-            elif kind=="style":
-                profile["style"]=f"Role: {role}. Tone: {tone}. Use the user’s language."
-                planner.gateway.watch_voice=voice
+                # An explicit global Save supersedes this scope's older style
+                # override, without dropping its provider or reset generation.
+                profile=planner.profiles.get(cid)
+                if profile is not None:
+                    profile.pop("style",None)
+                    if not profile:planner.profiles.pop(cid,None)
             else:
-                planner.histories.pop(cid,None)
-                profile["generation"]=secrets.token_hex(16)
-                old=profile.get("provider")
-                if kind=="model":
-                    profile["provider"]=candidate
-                    planner.watch_model_cid=cid
-                    installed=True
+                profile=planner.profiles.setdefault(cid,{})
+                if kind=="style":
+                    profile["style"]=f"Role: {role}. Tone: {tone}. Use the user’s language."
+                    planner.gateway.watch_voice=voice
                 else:
-                    profile.pop("provider",None)
-                    if planner.watch_model_cid==cid:planner.watch_model_cid=None
+                    planner.histories.pop(cid,None)
+                    profile["generation"]=secrets.token_hex(16)
+                    old=profile.get("provider")
+                    if kind=="model":
+                        profile["provider"]=candidate
+                        planner.watch_model_cid=cid
+                        installed=True
+                    else:
+                        profile.pop("provider",None)
+                        if planner.watch_model_cid==cid:planner.watch_model_cid=None
             # Linearize the mutation and receipt against /v1/plan/cancel.
             planner.requests[rid]=(signature,result.copy())
             if claimed:

@@ -229,6 +229,56 @@ class ShutdownTests(unittest.TestCase):
         self.assertEqual((leaked,code),(0,200))
         self.assertEqual(self.g.planner.watch_preferences["name"],"Fixture")
 
+    def test_global_preferences_do_not_exhaust_reconnect_scope_slots(self):
+        from gateway.watch_profile import load_preferences
+        statuses=[]
+        for i in range(20):
+            body=self.profile_request(f"reconnect-prefs-{i}",name=f"Owner{i}",cid=f"watch-reconnect-{i}")
+            statuses.append(self.archive_http("/v1/watch/profile",body)[0])
+        self.assertEqual((statuses,len(self.g.planner.profiles),load_preferences(self.g.profile_dir).get("name")),
+                         ([200]*20,0,"Owner19"))
+
+    def test_global_preferences_latest_style_applies_to_old_watch_scope(self):
+        captured=[]
+        class Recorder(Fixture):
+            def choose(self,messages):captured.append(messages[-1]["content"]);return {"text":"fixture"}
+        self.g.planner.provider=Recorder()
+        first=self.profile_request("scope-old-prefs","Old",cid="watch-old-scope")
+        latest=self.profile_request("scope-new-prefs","Latest",cid="watch-new-scope")
+        self.assertEqual(self.archive_http("/v1/watch/profile",first)[0],200)
+        self.assertEqual(self.archive_http("/v1/watch/profile",latest)[0],200)
+        self.assertEqual(self.archive_http("/v1/plan",{"request_id":"old-scope-chat","session_epoch":self.g.epoch,
+                       "conversation_id":"watch-old-scope","message":"Explain fixture topic"})[0],200)
+        self.assertEqual(len(captured),1)
+        self.assertIn('display name "Latest"',captured[0])
+        self.assertNotIn('display name "Old"',captured[0])
+
+    def test_global_preferences_save_with_full_explicit_scope_slots(self):
+        captured=[]
+        class Recorder(Fixture):
+            def choose(self,messages):captured.append(messages[-1]["content"]);return {"text":"fixture"}
+        self.g.planner.provider=Recorder()
+        for i in range(16):
+            body=self.profile_request(f"style-{i}",cid=f"watch-style-{i}")
+            body["message"]="style\nCode reviewer\nDetailed\ntide"
+            self.assertEqual(self.archive_http("/v1/watch/profile",body)[0],200)
+        before={cid:dict(profile) for cid,profile in self.g.planner.profiles.items()}
+        latest=self.profile_request("full-capacity-global","Global",cid="watch-new-global")
+        self.assertEqual((self.archive_http("/v1/watch/profile",latest)[0],self.g.planner.profiles),(200,before))
+        # A still-explicit old scope's style remains intact.
+        self.assertEqual(self.archive_http("/v1/plan",{"request_id":"style-chat","session_epoch":self.g.epoch,
+                       "conversation_id":"watch-style-0","message":"Explain fixture topic"})[0],200)
+        self.assertIn("Code reviewer",captured[-1]);self.assertNotIn("display name",captured[-1])
+        # The owner explicitly saves global prefs on that scope: discard only
+        # its style override, release the style-only slot, use global fallback.
+        body=self.profile_request("style-to-global","Current",cid="watch-style-0")
+        self.assertEqual(self.archive_http("/v1/watch/profile",body)[0],200)
+        self.assertNotIn("watch-style-0",self.g.planner.profiles)
+        self.assertEqual(len(self.g.planner.profiles),15)
+        self.assertEqual(self.archive_http("/v1/plan",{"request_id":"global-chat","session_epoch":self.g.epoch,
+                       "conversation_id":"watch-style-0","message":"Explain fixture next topic"})[0],200)
+        self.assertIn('display name "Current"',captured[-1])
+
     def _assert_preference_save_fault(self,mode):
         from gateway.watch_profile import load_preferences
         old=self.profile_request("prefs-old","Old",voice="stella")

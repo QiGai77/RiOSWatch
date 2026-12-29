@@ -193,6 +193,12 @@ class ActualParallelAndModels(unittest.TestCase):
         summary=self.g.planner.watch_ui_summary()
         self.assertEqual(summary["model"],"fixture-custom")
         self.assertTrue(summary["provider_ready"])
+        selected=self.g.planner.profiles[cid]["provider"]
+        generation=self.g.planner.profiles[cid]["generation"]
+        prefs={**profile,"request_id":"custom-prefs","message":"preferences\nOwner\nzh\nPersonal assistant\nConcise\nstella"}
+        self.assertEqual(self.call("/v1/watch/profile",prefs)[0],200)
+        self.assertIs(self.g.planner.profiles[cid]["provider"],selected)
+        self.assertEqual(self.g.planner.profiles[cid]["generation"],generation)
         code,reply=self.plan("custom-chat","hello",cid)
         self.assertEqual(code,200,reply)
         self.assertEqual((reply["engine"],reply["model_provider"]),("pi","compatible"))
@@ -209,6 +215,10 @@ class ActualParallelAndModels(unittest.TestCase):
         self.assertTrue(any(d.get("tools") and d["stream"] for _,d,_ in captured))
         self.assertEqual(self.call("/v1/watch/profile",{**profile,"request_id":"profile-reset","message":"reset"})[0],200)
         self.assertIsNotNone(provider.rpc.process.poll())
+        reset_generation=self.g.planner.profiles[cid]["generation"]
+        self.assertNotEqual(reset_generation,generation)
+        self.assertEqual(self.call("/v1/watch/profile",{**prefs,"request_id":"reset-prefs"})[0],200)
+        self.assertEqual(self.g.planner.profiles[cid]["generation"],reset_generation)
         self.assertEqual(self.plan("back-default","hello",cid)[1]["model_provider"],"fixture")
         self.assertEqual(self.g.planner.histories[cid][0]["content"],"hello")
         attempts=len(captured)
