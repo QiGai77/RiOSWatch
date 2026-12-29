@@ -123,9 +123,30 @@ bool rio_documents_summary_result(const RioDocRequest*,const RioDocSummary*){ui(
 bool rio_documents_frame_result(const RioDocRequest*,const RioDocFrame*,const uint8_t*){ui();return false;}
 bool rio_documents_error(const RioDocRequest*,const char*){ui();return false;}
 }
-int main(){
+int main(int argc,char** argv){
  owner=std::this_thread::get_id();
  RioEspGatewayConfig cfg{"fixture","pass","https://rio.fixture","-----BEGIN CERTIFICATE-----","012345678901234567890123456789012345"};
+ // Temporary pressure during initial worker allocation must not permanently
+ // disable the Watch services while the authenticated task link stays online.
+ if(argc==2&&!strcmp(argv[1],"services_memory_recovery")){
+  fixture_heap_fail_size=rio_wire::MAX_BODY;
+  fixture_heap_fail_calloc_size=sizeof(rio_wire::IdMap);
+  assert(rio_esp_gateway_start(cfg));
+  until([]{return model.online&&ui_seq;});const auto original_epoch=ui_epoch;
+  until([]{return fixture_heap_malloc_failures>0&&fixture_heap_calloc_failures>0;});
+  const unsigned mb=fixture_heap_malloc_failures,mc=fixture_heap_calloc_failures;
+  // Even explicit refresh events must not turn low-memory recovery into a spin.
+  for(unsigned i=0;i<6;++i){rio_esp_gateway_refresh();vTaskDelay(50);rio_esp_gateway_poll();}
+  assert(watch_polls==0&&fixture_heap_malloc_failures==mb&&fixture_heap_calloc_failures==mc);
+  fixture_heap_fail_size=0;
+  until([&]{return fixture_heap_calloc_failures>mc;},4500);
+  assert(watch_polls==0&&fixture_heap_malloc_failures==mb);
+  fixture_heap_fail_calloc_size=0;
+  until([]{return watch_polls>0;},4500);
+  assert(model.online&&ui_epoch==original_epoch);
+  rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
+  puts("PASS watch services recover after transient buffer/map allocation failure without restarting the session");return 0;
+ }
  fixture_heap_fail_size=rio_wire::TASK_BODY;
  // If the mandatory snapshot buffer cannot be allocated, do not report a
  // running gateway that immediately dies; a later retry must remain possible.

@@ -178,8 +178,8 @@ void worker(void* context){
  // Free it explicitly before vTaskDelete: MCU task deletion does not unwind
  // the C++ stack, so a local unique_ptr alone would leak on every stop.
  char* body=static_cast<char*>(context);
- char* service_body=(char*)heap_caps_malloc(rio_wire::MAX_BODY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
- auto* map=(rio_wire::IdMap*)heap_caps_calloc(1,sizeof(rio_wire::IdMap),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+ char* service_body=nullptr;
+ rio_wire::IdMap* map=nullptr;
  uint32_t service_generation=0,watch_seq=0,last_service=0;
  // Parser uses bounded token storage on heap, not the task's small stack.
  uint32_t last_wifi=0,epoch=0,seq=0,last_active=0,transport_epoch=0;bool online=false,had_activity=false;
@@ -303,11 +303,16 @@ void worker(void* context){
       // review being published, even when the prior task is already terminal.
       if(active){had_activity=true;last_active=millis();}
       active|=had_activity&&uint32_t(millis()-last_active)<2000;
-      if(online&&service_body&&map&&live.load()&&(!watch_seq||service_generation!=generation.load()||uint32_t(millis()-last_service)>=1200)
+      if(online&&live.load()&&(service_generation!=generation.load()||uint32_t(millis()-last_service)>=1200)
           &&uxQueueMessagesWaiting(events)==0&&uxQueueMessagesWaiting(cancelq)==0){
          last_service=millis();uint32_t current=generation.load();
-         if(service_generation!=current){memset(map,0,sizeof(*map));service_generation=current;watch_seq=0;}
-         auto* r=(Services*)heap_caps_calloc(1,sizeof(Services),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+         if(service_generation!=current){if(map)memset(map,0,sizeof(*map));service_generation=current;watch_seq=0;}
+         // Optional Watch services must recover if PSRAM is temporarily busy
+         // at startup. Retry at the normal, bounded service polling cadence,
+         // without restarting the authenticated task link or spinning.
+         if(!service_body)service_body=(char*)heap_caps_malloc(rio_wire::MAX_BODY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+         if(!map)map=(rio_wire::IdMap*)heap_caps_calloc(1,sizeof(rio_wire::IdMap),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+         auto* r=service_body&&map?(Services*)heap_caps_calloc(1,sizeof(Services),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):nullptr;
          if(r&&watch_seq<UINT32_MAX){
             r->generation=current;r->epoch=epoch;r->seq=++watch_seq;
             r->value.model.music_position_ms=-1;r->value.model.music_volume=255;

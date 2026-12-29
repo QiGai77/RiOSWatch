@@ -24,6 +24,7 @@ g++ -std=c++17 -O2 -Itests/shim -Ifirmware firmware/rio_sensor_hub.cpp tests/sen
 "$out/sensors"
 g++ -std=c++17 -O2 -pthread -I../../include -Itests/gateway_shim -Itests/shim -Ifirmware firmware/rio_esp_gateway.cpp tests/gateway_host.cpp -lcrypto -o "$out/gateway"
 "$out/gateway"
+"$out/gateway" services_memory_recovery
 g++ -std=c++17 -O2 -pthread -Ifirmware ../../tests/r30_power_smoke.cpp -o "$out/r30_power"
 "$out/r30_power"
 g++ -std=c++17 -O2 -pthread -I../../tests/fixtures/r30-wire -Ifirmware firmware/rio_r30_wire.cpp ../../tests/r30_wire_smoke.cpp -o "$out/r30_wire"
