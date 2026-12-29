@@ -448,7 +448,11 @@ struct RioGatewayHost::Impl {
                 if(e.action==RIO_ACT_APPROVE||e.action==RIO_ACT_REJECT){
                   json body={{"request_id",e.request_id},{"session_epoch",e.remote_epoch},{"digest",e.proposal_digest},{"decision",e.action==RIO_ACT_APPROVE?"approve":"reject"}};
                   auto r=request("/v1/proposals/"+std::to_string(e.id)+"/decision",&body,e.remote_epoch);
-                  bool accepted=false;try{auto j=json::parse(r.body);accepted=r.status==200&&j.at("ok").get<bool>()&&u32(j.at("proposal").at("id"))==e.id;}catch(const std::exception&){}
+                  bool accepted=false;try{auto j=parse_snapshot_json(r.body);const auto& proposal=j.at("proposal");
+                    const auto state=proposal.at("state").get<std::string>();
+                    accepted=r.status==200&&j.at("ok").get<bool>()&&u32(proposal.at("id"))==e.id&&u32(proposal.at("session_epoch"))==e.remote_epoch&&proposal.at("digest").get<std::string>()==e.proposal_digest&&
+                      (e.action==RIO_ACT_APPROVE?(state=="submitted"||state=="awaiting_operator"):state=="rejected");
+                  }catch(const std::exception&){}
                   {std::lock_guard lk(mutex);acks.push_back({e.local_epoch,e.id,0,accepted,true});}
                   continue;
                 }

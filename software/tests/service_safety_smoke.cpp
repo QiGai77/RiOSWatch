@@ -361,5 +361,14 @@ int main(int argc,char**argv){
  count=profile_requests.size();rio_app_set_clock(nullptr,nullptr);advance(60,tick);tap(300,372,tick);CHECK(profile_requests.size()==count&&!rio_app_model()->profile_busy&&find_label(lv_screen_active(),"Clock unavailable"));
  CHECK(rio_app_set_utc_time(1798280640,480));advance(60,tick);tap(300,372,tick);CHECK(profile_requests.size()==count+1&&profile_requests.back().find("\n480\nDaily reminder\n")!=std::string::npos);
  CHECK(rio_app_chat_started_scoped(1,&zone_turn));CHECK(rio_app_chat_reply_scoped(1,zone_turn,true,"action\ndaily_reminder","RIO"));advance(60,tick);
+ // A lost decision receipt cannot retire an authenticated pending proposal
+ // or silently authorize a repeat. Risky approval needs its second review again.
+ action(RIO_ACT_TASKS);auto retry_proposal=proposal(1,0);std::strcpy(retry_proposal.action,"windows.client_click");std::strcpy(retry_proposal.scope,"Visible window x=200,y=150");
+ CHECK(rio_app_set_approval_scoped(1,&retry_proposal));advance(30,tick);auto old_calls=calls.size();
+ action(RIO_ACT_APPROVE,1);action(RIO_ACT_APPROVE_CONFIRM,1);CHECK(calls.size()==old_calls+1&&rio_app_model()->approval_decision_pending);
+ auto expiry=rio_app_model()->approval.expires_in_ms;CHECK(rio_app_approval_result(1,1,false));advance(30,tick);
+ CHECK(rio_app_model()->approval_valid&&!rio_app_model()->approval_decision_pending&&rio_app_model()->approval.expires_in_ms<=expiry&&calls.size()==old_calls+1);
+ action(RIO_ACT_APPROVE_CONFIRM,1);CHECK(calls.size()==old_calls+1);action(RIO_ACT_APPROVE,1);action(RIO_ACT_APPROVE_CONFIRM,1);CHECK(calls.size()==old_calls+2&&rio_app_model()->approval_decision_pending);
+ CHECK(rio_app_revoke_approval_scoped(1,1)&&!rio_app_model()->approval_valid);CHECK(!rio_app_approval_result(1,1,true));
  std::cout<<"PASS scoped service isolation, captured IDs, pending receipts, exact approval/reject/expiry/replay, attachment pagination, real RGB565 payload, disconnect and reappearance\n";shutdown();return 0;
 }

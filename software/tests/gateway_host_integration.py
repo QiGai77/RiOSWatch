@@ -54,6 +54,20 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
     server.gateway.connector_registry=ConnectorRegistry({GITHUB:TOKEN},transport=connector_fixture)
     server.gateway.personal.automations.put({"id":"fixture-schedule","kind":"schedule","title":"Future reminder","interval_s":3600,"first_due":int(time.time())+3600,"action":{"kind":"reminder"},"confirm":True})
     server.gateway.personal.automations.put({"id":"fixture-hook","kind":"hook","title":"Fixture hook","event":"completed","match":"never_matched_fixture","confirm":True})
+    # A decision can fail before it reaches the planner, leaving the exact
+    # authenticated proposal pending. A malformed acknowledgement is also not
+    # proof of acceptance. Only explicit re-review may send another decision.
+    decision_attempts=[];handler=server.RequestHandlerClass
+    class DecisionFault(handler):
+        def route(self,method):
+            if method=="POST" and self.path=="/v1/proposals/2/decision":
+                decision_attempts.append(self.path)
+                if len(decision_attempts)==1:
+                    self.data();return self.send_json(503,{"ok":False,"error":"fixture_lost_decision"})
+                if len(decision_attempts)==2:
+                    self.data();return self.send_json(200,{"ok":True,"proposal":{"id":2,"session_epoch":server.gateway.epoch,"digest":"0"*64,"state":"rejected"}})
+            return super().route(method)
+    server.RequestHandlerClass=DecisionFault
     worker=threading.Thread(target=server.serve_forever,daemon=True)
     worker.start()
     endpoint=f"http://127.0.0.1:{server.server_address[1]}"
@@ -138,7 +152,8 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
         run(["assert-online 1",'gateway-chat "Generate approved.txt"',"gateway-chat-sync","gateway-sync","assert-approval 1","dispatch TASKS","dispatch APPROVAL_VIEW 1","assert-page APPROVAL_DETAIL","snapshot native-approval.png","dispatch APPROVE 1","gateway-sync","gateway-sync","assert-approval 0"],"approve")
         approved=next(t for t in req("/v1/snapshot")["tasks"] if t["title"]=="Generate approved.txt")
         wait(approved["id"],"completed")
-        run(["assert-online 1",'gateway-chat "Generate rejected.txt"',"gateway-chat-sync","gateway-sync","assert-approval 2","dispatch TASKS","dispatch APPROVAL_VIEW 2","dispatch REJECT 2","gateway-sync","gateway-sync","assert-approval 0"],"reject")
+        run(["assert-online 1",'gateway-chat "Generate rejected.txt"',"gateway-chat-sync","gateway-sync","assert-approval 2","dispatch TASKS","dispatch APPROVAL_VIEW 2","dispatch REJECT 2","gateway-sync","gateway-sync","assert-approval 2","snapshot decision-unconfirmed.png","dispatch APPROVAL_VIEW 2","dispatch REJECT 2","gateway-sync","gateway-sync","assert-approval 2","dispatch APPROVAL_VIEW 2","dispatch REJECT 2","gateway-sync","gateway-sync","assert-approval 0"],"reject")
+        assert len(decision_attempts)==3,decision_attempts
         assert not any("rejected.txt" in t["title"] for t in req("/v1/snapshot")["tasks"])
         # DOT-inspired type page: real Seed tap, user bubble, real /v1/plan text reply, keyboard, provider failure.
         run(["assert-online 1","tap 233 180","assert-page TYPE","chat-type \"hello chat\"","chat-send","assert-chat 1 1","assert-chat-last 0 \"hello chat\"","snapshot type-thinking.png","gateway-chat-sync",

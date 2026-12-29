@@ -46,7 +46,7 @@ ScheduleRetry schedule_retries[4]{};uint32_t next_schedule_id=0;
 ScheduleRetry* schedule_retry(uint32_t id){for(auto& row:schedule_retries)if(id&&row.id==id)return &row;return nullptr;}
 bool schedule_wire(const char* wire){return !std::strncmp(wire,"action\ndaily_reminder\n",22)||!std::strncmp(wire,"action\nweekly_reminder\n",23);}
 
-rio_review::Gate approval_review;uint32_t approval_initial_ms=0;uint32_t conversation_id=0,next_conversation_id=0,next_chat_turn=0;
+rio_review::Gate approval_review;uint32_t approval_initial_ms=0;bool approval_decision_unconfirmed=false;uint32_t conversation_id=0,next_conversation_id=0,next_chat_turn=0;
 struct Pending {uint32_t task_id=0,request_id=0,remaining=0;uint8_t op=0;bool ack=false;};
 Pending pending[RIO_MAX_TASKS]{};
 
@@ -70,7 +70,7 @@ void reset_approval_review(){approval_review.reset();}
 bool scoped(uint32_t epoch){return m.online&&!m.demo&&hook&&epoch&&epoch==m.service_epoch;}
 Pending* find_pending(uint32_t id){for(auto& p:pending)if(p.task_id==id&&p.op)return &p;return nullptr;}
 void clear_pending(uint32_t id){for(auto& p:pending)if(p.task_id==id){p={};if(auto*t=task(id))t->pending=0;}}
-void clear_approval(){reset_approval_review();m.approval={};m.approval_valid=m.approval_decision_pending=false;if(m.page==RIO_APPROVAL_DETAIL)go(RIO_TASKS);if(m.state==RIO_APPROVAL)m.state=m.online?RIO_IDLE:RIO_OFFLINE;}
+void clear_approval(){reset_approval_review();approval_decision_unconfirmed=false;m.approval={};m.approval_valid=m.approval_decision_pending=false;if(m.page==RIO_APPROVAL_DETAIL)go(RIO_TASKS);if(m.state==RIO_APPROVAL)m.state=m.online?RIO_IDLE:RIO_OFFLINE;}
 void clear_cues(){offline_cues.clear();m.offline_cue_count=0;m.offline_ringing=false;dirty=true;}
 void clear_service_data(){
  notice_banner_ms=0;m.island_transfer={};m.island_navigation={};
@@ -545,7 +545,8 @@ lv_obj_t* approval_view(lv_obj_t* parent){
  // action/scope below, not this optional title, determines approval eligibility.
  if(lv_obj_get_height(heading)>68){lv_obj_set_height(heading,62);lv_label_set_long_mode(heading,LV_LABEL_LONG_DOT);}
  const int meta_y=82+std::min<int>(lv_obj_get_height(heading),62)+8;
- if(m.approval.agent_step)std::snprintf(meta,sizeof meta,"Step %u  •  %us remaining",unsigned(m.approval.agent_step),unsigned((m.approval.expires_in_ms+999)/1000));
+ if(approval_decision_unconfirmed)std::snprintf(meta,sizeof meta,"Not confirmed  •  %us remaining",unsigned((m.approval.expires_in_ms+999)/1000));
+ else if(m.approval.agent_step)std::snprintf(meta,sizeof meta,"Step %u  •  %us remaining",unsigned(m.approval.agent_step),unsigned((m.approval.expires_in_ms+999)/1000));
  else std::snprintf(meta,sizeof meta,"Proposal #%u  •  %us remaining",unsigned(m.approval.id),unsigned((m.approval.expires_in_ms+999)/1000));
  auto* step=label(v,meta,meta_y,310,&lv_font_montserrat_16,rio_theme::color(0xBDC3D3));
  lv_obj_update_layout(v);
@@ -945,19 +946,26 @@ bool rio_app_set_attachments_scoped(uint32_t epoch,uint32_t seq,const RioAttachm
 bool rio_app_set_approval_scoped(uint32_t epoch,const RioApproval*p){
  if(!scoped(epoch)||!p||!p->id||p->id<=last_approval_id||m.approval_valid||!p->expires_in_ms||p->expires_in_ms>300000||p->agent_step>2||
    (p->task_id&&!task(p->task_id))||!visible_text(p->action,sizeof p->action)||!visible_text(p->scope,sizeof p->scope))return false;
- reset_approval_review();approval_initial_ms=p->expires_in_ms;m.approval=*p;m.approval_valid=true;m.approval_decision_pending=false;last_approval_id=p->id;m.state=RIO_APPROVAL;
+ reset_approval_review();approval_decision_unconfirmed=false;approval_initial_ms=p->expires_in_ms;m.approval=*p;m.approval_valid=true;m.approval_decision_pending=false;last_approval_id=p->id;m.state=RIO_APPROVAL;
  local_status("Review exact action");if(m.page==RIO_TASKS)go(RIO_APPROVAL_DETAIL);return true;
 }
 bool rio_app_approval_result(uint32_t epoch,uint32_t id,bool accepted){
  if(!scoped(epoch)||!m.approval_valid||!m.approval_decision_pending||id!=m.approval.id)return false;
- clear_approval();local_status(accepted?"Decision received":"Decision not accepted");return true;
+ if(accepted){clear_approval();local_status("Decision received");}
+ else{
+  // A failed or lost receipt is not proof that this exact proposal closed.
+  // Keep the original expiry and require a fresh explicit review. Never
+  // auto-resend; the gateway still verifies pending ID, digest and scope.
+  m.approval_decision_pending=false;approval_decision_unconfirmed=true;reset_approval_review();local_status("Decision unconfirmed; review again");
+ }
+ return true;
 }
 bool rio_app_revoke_approval_scoped(uint32_t epoch,uint32_t id){
  if(!scoped(epoch)||!m.approval_valid||id!=m.approval.id)return false;
  // Current authenticated state is authoritative even if our decision request
  // was in flight. Retire the old card, but do not infer that our decision
  // succeeded: another client may have resolved it, or it may have expired.
- const bool unconfirmed=m.approval_decision_pending;
+ const bool unconfirmed=m.approval_decision_pending||approval_decision_unconfirmed;
  clear_approval();local_status(unconfirmed?"Proposal closed; decision unconfirmed":"Proposal no longer pending");return true;
 }
 uint32_t rio_app_pending_request_id(uint32_t id){auto*p=find_pending(id);return p?p->request_id:0;}
