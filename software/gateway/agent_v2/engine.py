@@ -9,7 +9,7 @@ import copy, hashlib, hmac, html, io, json, os, re, secrets, sqlite3, threading,
 import urllib.error, zipfile, http.client
 from pathlib import Path
 from xml.sax.saxutils import escape
-from ..rio_gateway import APIError, MAX_TASKS, MAX_ACTIVE, STATES, checked_name, checked_id, safe_open, NoRedirect, publish_verified_artifact, publish_json_archive
+from ..rio_gateway import APIError, MAX_TASKS, MAX_ACTIVE, STATES, checked_name, checked_id, safe_open, NoRedirect, publish_verified_artifact, publish_json_archive, provider_response_length
 from ..lifecycle import RequestLedger
 from ..personal_memory import Memory, MEMORY_ID
 
@@ -126,8 +126,7 @@ class BraveSearch:
             start=time.monotonic()
             with self.opener.open(req,timeout=15) as r:
                 if r.status!=200 or r.headers.get("Content-Type","").split(";")[0].lower()!="application/json":raise ValueError("provider content")
-                declared=r.headers.get("Content-Length")
-                if declared is not None and not 0<int(declared)<=524288:raise ValueError("search response size")
+                declared=provider_response_length(r.headers,524288)
                 parts=[];total=0
                 while True:
                     if time.monotonic()-start>30:raise ValueError("search timeout")
@@ -136,9 +135,11 @@ class BraveSearch:
                     total+=len(chunk)
                     if total>524288:raise ValueError("search response limit")
                     parts.append(chunk)
-                if not total or (declared is not None and total!=int(declared)):raise ValueError("incomplete search response")
+                if not total or (declared is not None and total!=declared):raise ValueError("incomplete search response")
                 raw=b"".join(parts)
-            rows=json.loads(raw).get("web",{}).get("results",[])
+            def invalid_constant(_value):raise ValueError("invalid search response number")
+            rows=json.loads(raw.decode("utf-8"),object_pairs_hook=strict_object,
+                            parse_constant=invalid_constant).get("web",{}).get("results",[])
             if not isinstance(rows,list):raise ValueError("search response")
             out=[]
             for row in rows[:count]:
@@ -153,6 +154,10 @@ class BraveSearch:
                 clean=lambda s,n:fitted(html.unescape(re.sub(r"<[^>]{0,100}>","",s)),n)
                 out.append({"title":clean(title,240),"url":u,"snippet":clean(description,900)})
             return {"provider":"Brave Search","query":query,"results":out}
+        except urllib.error.HTTPError as exc:
+            try:exc.close()
+            except OSError:pass
+            err("search_provider_error",502)
         except (ValueError,OSError,TypeError,AttributeError,TimeoutError,http.client.HTTPException):
             err("search_provider_error",502)
 

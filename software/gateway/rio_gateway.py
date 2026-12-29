@@ -257,6 +257,27 @@ def wav_from_pcm(raw):
         f.writeframes(raw)
     return output.getvalue()
 
+def provider_response_length(headers,limit):
+    """Validate response framing shared by bounded HTTP provider readers."""
+    def values(name):
+        if hasattr(headers,"get_all"):return headers.get_all(name,[])
+        value=headers.get(name)
+        return [] if value is None else [value]
+    lengths=values("Content-Length");encodings=values("Transfer-Encoding")
+    # Do not accept an apparently valid audio/JSON prefix from an
+    # ambiguously framed upstream response.
+    if len(lengths)>1 or len(encodings)>1 or (lengths and encodings):
+        raise ValueError("ambiguous provider response framing")
+    if encodings and encodings[0].strip().lower()!="chunked":
+        raise ValueError("unsupported transfer encoding")
+    declared=None
+    if lengths:
+        raw_length=lengths[0].strip()
+        if not re.fullmatch(r"[0-9]+",raw_length):raise ValueError("invalid length")
+        declared=int(raw_length)
+        if not 0<declared<=limit:raise ValueError("invalid length")
+    return declared
+
 class DeepSeekProvider:
     def __init__(self,token="",model="deepseek-flash",opener=None,max_calls=64):
         if model not in ("deepseek-flash","deepseek-v4-pro"):
@@ -285,23 +306,7 @@ class DeepSeekProvider:
             with self.opener.open(req,timeout=20) as response:
                 if response.status!=200 or response.headers.get("Content-Type","").split(";")[0].lower()!=expected:
                     raise ValueError("bad provider response")
-                def values(name):
-                    if hasattr(response.headers,"get_all"):return response.headers.get_all(name,[])
-                    value=response.headers.get(name)
-                    return [] if value is None else [value]
-                lengths=values("Content-Length");encodings=values("Transfer-Encoding")
-                # Do not accept an apparently valid PCM/JSON prefix from an
-                # ambiguously framed upstream response.
-                if len(lengths)>1 or len(encodings)>1 or (lengths and encodings):
-                    raise ValueError("ambiguous provider response framing")
-                if encodings and encodings[0].strip().lower()!="chunked":
-                    raise ValueError("unsupported transfer encoding")
-                declared=None
-                if lengths:
-                    raw_length=lengths[0].strip()
-                    if not re.fullmatch(r"[0-9]+",raw_length):raise ValueError("invalid length")
-                    declared=int(raw_length)
-                    if not 0<declared<=limit:raise ValueError("invalid length")
+                declared=provider_response_length(response.headers,limit)
                 chunks=[]; total=0
                 while True:
                     if time.monotonic()-started>45: raise ValueError("response timeout")

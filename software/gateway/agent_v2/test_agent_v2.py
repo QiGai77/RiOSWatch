@@ -1,5 +1,7 @@
 import hashlib, io, json, sqlite3, tempfile, threading, time, unittest, urllib.request, urllib.error, zipfile
 from pathlib import Path
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
 from ..rio_gateway import serve, APIError
 from .engine import Engine, BraveSearch, Model
@@ -555,6 +557,92 @@ class TestRealHTTP(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             self.assertIn("RiOS 实际文档",z.read("word/document.xml").decode())
         with self.assertRaisesRegex(ValueError,"proposal_not_pending"):self.approve(p)
+    @contextmanager
+    def local_search_peer(self,mode):
+        """Actual GET transport to an isolated, synthetic local search peer."""
+        state={"mode":mode,"calls":[],"errors":[]}
+        payload=json.dumps({"web":{"results":[{"title":"Verified fixture source","url":"https://example.invalid/reference","description":"Synthetic data"}]}}).encode()
+        class Peer(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_GET(self):
+                mode=state["mode"];state["calls"].append((self.path,self.headers.get("X-Subscription-Token")))
+                if mode=="error":
+                    data=b"synthetic upstream error"
+                    self.send_response(429);self.send_header("Content-Type","text/plain")
+                    self.send_header("Content-Length",str(len(data)));self.end_headers();self.wfile.write(data);return
+                data=payload
+                if mode=="duplicate-json":data=b'{"web":{"results":[]},"web":{"results":[{"title":"Wrong duplicate source","url":"https://example.invalid/wrong","description":"ambiguous"}]}}'
+                elif mode=="invalid-constant":data=payload[:-1]+b',"meta":NaN}'
+                self.send_response(200);self.send_header("Content-Type","application/json")
+                if mode=="duplicate-length":
+                    self.send_header("Content-Length",str(len(data)))
+                    self.send_header("Content-Length",str(len(data)+5))
+                elif mode=="length-chunked":
+                    self.send_header("Content-Length",str(len(data)));self.send_header("Transfer-Encoding","chunked")
+                elif mode in ("chunk-truncated","chunk-valid"):self.send_header("Transfer-Encoding","chunked")
+                else:self.send_header("Content-Length",str(len(data)+(5 if mode=="truncated" else 0)))
+                self.end_headers()
+                if mode in ("length-chunked","chunk-valid"):
+                    self.wfile.write(f"{len(data):x}\r\n".encode()+data+b"\r\n0\r\n\r\n")
+                elif mode=="chunk-truncated":self.wfile.write(f"{len(data)+5:x}\r\n".encode()+data)
+                else:self.wfile.write(data)
+                self.close_connection=True
+        peer=ThreadingHTTPServer(("127.0.0.1",0),Peer)
+        thread=threading.Thread(target=peer.serve_forever,daemon=True);thread.start()
+        prior=self.engine.search;search=BraveSearch("synthetic-search-key")
+        search.ENDPOINT=f"http://127.0.0.1:{peer.server_port}/res/v1/web/search"
+        opener=search.opener
+        class Capture:
+            def open(self,*args,**kwargs):
+                try:return opener.open(*args,**kwargs)
+                except urllib.error.HTTPError as e:state["errors"].append(e);raise
+        search.opener=Capture();self.engine.search=search
+        try:yield state
+        finally:
+            self.engine.search=prior
+            for error in state["errors"]:error.close()
+            peer.shutdown();peer.server_close();thread.join(2)
+
+    def _assert_search_peer_fault(self,mode):
+        with self.local_search_peer(mode) as state:
+            p=self.propose([{"op":"search","query":"synthetic selected public query","count":1},{"op":"emit","input":0,"name":"sources.json"}])
+            self.assertFalse(state["calls"])
+            body={"request_id":"search-grant","session_epoch":self.c.epoch,"proposal_id":p["proposal_id"],"digest":p["digest"],"decision":"approve"}
+            approved=self.c.request("/v2/agent/approve",body);tid=approved["job_id"]
+            job=self.wait(tid)
+            references=[]
+            if job["attachment"] is not None:
+                raw,_=self.c.request(f"/v1/tasks/{tid}/attachments/{tid}",raw=True)
+                references=[item["url"] for item in json.loads(raw)["results"]]
+            self.assertEqual((job["task"]["state"],job["error"],job["failed_step"],job["completed_step_count"],job["attachment"] is None,len(state["calls"]),references),
+                             ("failed","search_provider_error",0,0,True,1,[]))
+            self.assertEqual(self.c.request("/v2/agent/approve",body),approved)
+            self.assertEqual(len(state["calls"]),1)
+            if mode=="error":
+                self.assertEqual(len(state["errors"]),1)
+                self.assertTrue(state["errors"][0].fp.closed)
+            self.assertEqual(self.c.job(tid)["task"]["state"],"failed")
+            retry=self.c.post("/v2/agent/retry",job_id=tid)["proposal"]
+            self.assertEqual(retry["start_index"],0)
+            self.assertEqual(len(state["calls"]),1)
+            state["mode"]="chunk-valid"
+            new=self.approve(retry);self.assertEqual(self.wait(new)["task"]["state"],"completed")
+            self.assertEqual(len(state["calls"]),2)
+            output,headers=self.c.request(f"/v1/tasks/{new}/attachments/{new}",raw=True)
+            self.assertEqual(headers["X-SHA256"],hashlib.sha256(output).hexdigest())
+            self.assertEqual(json.loads(output)["results"][0]["url"],"https://example.invalid/reference")
+            self.assertNotIn(b"synthetic-search-key",output)
+            self.assertFalse(self.model.calls)
+            self.assertTrue(all(key=="synthetic-search-key" and "q=synthetic+selected+public+query" in path for path,key in state["calls"]))
+
+    def test_real_search_duplicate_http_length_is_rejected(self):self._assert_search_peer_fault("duplicate-length")
+    def test_real_search_mixed_chunked_and_length_rejected(self):self._assert_search_peer_fault("length-chunked")
+    def test_real_search_duplicate_json_fields_are_rejected(self):self._assert_search_peer_fault("duplicate-json")
+    def test_real_search_invalid_json_constant_is_rejected(self):self._assert_search_peer_fault("invalid-constant")
+    def test_real_search_http_error_response_closed(self):self._assert_search_peer_fault("error")
+    def test_real_search_truncated_response_does_not_publish(self):self._assert_search_peer_fault("truncated")
+    def test_real_search_truncated_chunk_does_not_publish(self):self._assert_search_peer_fault("chunk-truncated")
+
     def test_search_model_requires_exact_approval_and_returns_source(self):
         p=self.propose([{"op":"search","query":"public docs","count":2},{"op":"compose","prompt":"Summarize cited docs","inputs":[0]},{"op":"emit","input":1,"name":"sources.md"}])
         self.assertEqual(len(self.opener.calls),0);self.assertEqual(self.model.calls,[])
