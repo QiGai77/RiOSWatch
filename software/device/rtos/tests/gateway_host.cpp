@@ -40,7 +40,7 @@ std::atomic<bool> release_document{false};
 bool slow_document_mode=false,priority_mode=false,schedule_mode=false,plan_unknown_mode=false;
 std::atomic<bool> watch_blocked{false},release_watch{false};
 std::atomic<unsigned> stop_http_calls{0},approval_http_calls{0},approval_receipts{0},weather_calls{0},weather_before_controls{0};
-std::atomic<bool> gateway_up{true},manual_request{false};
+std::atomic<bool> gateway_up{true},manual_request{false},malformed_snapshot_mime{false};
 std::mutex failed_lock;std::vector<uint32_t> failed_snapshots;
 std::mutex request_lock;std::condition_variable request_cv;
 struct Request {std::string id,conversation;uint32_t remote;};
@@ -72,7 +72,9 @@ FixtureReply fixture_request(const std::string& url,const std::string& method,co
    }
    std::string proposal="null";
    if(priority_mode&&!approval_http_calls.load())proposal=R"({"id":91,"session_epoch":77,"state":"pending","expires_in_ms":15000,"action":"Read report","scope":"Fixture report","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})";
-   return json("{\"session_epoch\":"+std::to_string(remote_epoch.load())+",\"seq\":"+std::to_string(n)+",\"service\":\"online\",\"tasks\":[],\"attachments\":[],\"proposal\":"+proposal+"}");
+   auto snap=json("{\"session_epoch\":"+std::to_string(remote_epoch.load())+",\"seq\":"+std::to_string(n)+",\"service\":\"online\",\"tasks\":[],\"attachments\":[],\"proposal\":"+proposal+"}");
+   if(malformed_snapshot_mime)return {200,snap.body,{{"Content-Type","application/json-malformed"}}};
+   return snap;
  }
  if(path=="/v1/watch/snapshot"){
    ++watch_polls;
@@ -201,6 +203,12 @@ int main(int argc,char** argv){
   vTaskDelay(150);rio_esp_gateway_poll();assert(document_results==1);
   rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
   puts("PASS blocked document does not delay task stop or snapshot identity changes; stale reply discarded");return 0;
+ }
+ if(argc==2&&!strcmp(argv[1],"snapshot_mime")){
+  assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq;});const auto original_epoch=ui_epoch;
+  malformed_snapshot_mime=true;until([]{return !model.online;},1800);
+  malformed_snapshot_mime=false;manual_request=true;until([&]{return model.online&&ui_epoch>original_epoch;},2200);
+  rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());puts("PASS MCU MIME mismatch revokes service and exact valid media recovers");return 0;
  }
  if(argc==2&&!strcmp(argv[1],"plan_uncertain")){
   plan_unknown_mode=true;assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq;});

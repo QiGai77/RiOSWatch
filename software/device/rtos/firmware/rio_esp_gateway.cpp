@@ -13,6 +13,7 @@
 #include <new>
 #include <time.h>
 #include <ctype.h>
+#include <cctype>
 #include <esp_heap_caps.h>
 #include <mbedtls/sha256.h>
 namespace {
@@ -91,6 +92,11 @@ public:
  size_t write(const uint8_t* data,size_t n)override{if(!chat_current(chat)||n>maxlen-used){overflow=true;return 0;}memcpy(buffer+used,data,n);used+=n;return n;}
  int available()override{return 0;}int read()override{return -1;}int peek()override{return -1;}void flush()override{}
 };
+bool media_type_is(const char* value,const char* type){
+ if(!value||!type)return false;
+ while(*type){if(!*value||std::tolower((unsigned char)*value++)!=std::tolower((unsigned char)*type++))return false;}
+ while(*value==' '||*value=='\t')++value;return !*value||*value==';';
+}
 bool http(const char* path,const char* body,char* response,size_t& bytes,int& status,uint32_t epoch=0,size_t limit=rio_wire::TASK_BODY,bool binary=false,rio_doc_wire::Result* document=nullptr,uint32_t timeout_ms=0,bool allow_error_json=false,const ChatJob* chat=nullptr,bool* attempted=nullptr){
  if(!chat_current(chat)||WiFi.status()!=WL_CONNECTED||time(nullptr)<1704067200)return false;
  WiFiClientSecure client;client.setCACert(cfg.ca);client.setHandshakeTimeout(timeout_ms&&timeout_ms<7000?3:7);
@@ -101,7 +107,7 @@ bool http(const char* path,const char* body,char* response,size_t& bytes,int& st
  if(!chat_current(chat)){h.end();return false;}
  if(body){h.addHeader("Content-Type","application/json");if(attempted)*attempted=true;status=h.POST((uint8_t*)body,strlen(body));}
  else status=h.GET();
- if(!chat_current(chat)||(status!=200&&!(allow_error_json&&status>=400&&status<600))||!h.header("Content-Type").startsWith(binary?"application/octet-stream":"application/json")){h.end();return false;}
+ if(!chat_current(chat)||(status!=200&&!(allow_error_json&&status>=400&&status<600))||!media_type_is(h.header("Content-Type").c_str(),binary?"application/octet-stream":"application/json")){h.end();return false;}
  String sha=h.header("X-SHA256");
  if(binary&&!document&&!rio_wire::preview_meta(h.header("X-Width").c_str(),h.header("X-Height").c_str(),sha.c_str(),limit)){h.end();return false;}
  String dw=h.header("X-Width"),dh=h.header("X-Height"),de=h.header("X-RIO-Session"),dt=h.header("X-Task-ID"),da=h.header("X-Attachment-ID"),dp=h.header("X-Page"),dps=h.header("X-Pages"),dz=h.header("X-Zoom"),dx=h.header("X-Tile-X"),dy=h.header("X-Tile-Y");

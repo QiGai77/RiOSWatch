@@ -8,7 +8,7 @@ import json, os, secrets, subprocess, sys, tempfile, threading, time
 host = Path(sys.argv[1]).resolve()
 token = secrets.token_urlsafe(32)
 lock = threading.Lock()
-phase = [10, 1, 'a' * 64, 77, 0, False, False, False]
+phase = [10, 1, 'a' * 64, 77, 0, False, False, False, ""]
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -16,9 +16,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.headers['Authorization'] == 'Bearer ' + token
         duplicate = False
+        header_mode = ""
         if self.path == '/v1/snapshot':
             with lock:
-                seq, pid, digest, embedded, scope, has_task, duplicate, unknown = phase
+                seq, pid, digest, embedded, scope, has_task, duplicate, unknown, header_mode = phase
             tasks = [{'id': 7, 'state': 'running', 'kind': 'files', 'progress': 20,
                       'title': 'Scoped task', 'subtitle': 'Fixture', 'shots': 0, 'files': 0,
                       'can_resume': False, 'can_stop': True}] if has_task else []
@@ -42,8 +43,10 @@ class Handler(BaseHTTPRequestHandler):
         if duplicate:
             data = data.replace(b'"task_id": 0', b'"task_id": 0, "task\\u005fid": 7')
         self.send_response(200)
-        self.send_header('Content-Type', 'application/json')
-        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Content-Type', 'application/json-malformed' if header_mode == 'wrong-mime' else 'application/json')
+        if header_mode == 'duplicate-type':self.send_header('Content-Type', 'text/plain')
+        self.send_header('Content-Length', str(len(data)+1 if header_mode == 'bad-length' else len(data)))
+        if header_mode == 'duplicate-length':self.send_header('Content-Length', str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
@@ -67,9 +70,9 @@ with tempfile.TemporaryDirectory(prefix='rios-native-snapshot-') as tmp:
             if p.poll() is not None:
                 raise AssertionError(p.stdout.read() + p.stderr.read())
             raise AssertionError('Native snapshot marker missing: ' + name)
-    def change(seq, pid, digest, embedded=77, scope=0, has_task=False, duplicate=False, unknown=False):
+    def change(seq, pid, digest, embedded=77, scope=0, has_task=False, duplicate=False, unknown=False, header_mode=""):
         with lock:
-            phase[:] = [seq, pid, digest, embedded, scope, has_task, duplicate, unknown]
+            phase[:] = [seq, pid, digest, embedded, scope, has_task, duplicate, unknown, header_mode]
     try:
         step('initial', ['gateway-sync', 'assert-online 1', 'assert-approval 1'])
         # Same sequence, different proposal is not a new authoritative snapshot.
@@ -105,6 +108,22 @@ with tempfile.TemporaryDirectory(prefix='rios-native-snapshot-') as tmp:
         step('unknown-not-retry', ['gateway-sync', 'gateway-sync', 'assert-online 1',
               'assert-task-state 7 FAILED', 'assert-task-unconfirmed 7 1', 'dispatch TASKS', 'dispatch SELECT_TASK 7',
               'dispatch TASK_RETRY_DRAFT 7', 'assert-page TASKS', 'assert-chat-draft ""'])
+        # Valid JSON alone is not an authenticated protocol response when
+        # critical framing or media-type headers are ambiguous or false.
+        change(21, 10, 'a' * 64, header_mode='duplicate-type')
+        step('duplicate-type', ['gateway-check', 'assert-online 0', 'assert-approval 0'])
+        change(22, 11, 'b' * 64)
+        step('type-recovered', ['gateway-sync', 'gateway-sync', 'assert-online 1', 'assert-approval 11'])
+        change(23, 12, 'c' * 64, header_mode='wrong-mime')
+        step('wrong-mime', ['gateway-check', 'assert-online 0', 'assert-approval 0'])
+        change(24, 13, 'd' * 64)
+        step('mime-recovered', ['gateway-sync', 'gateway-sync', 'assert-online 1', 'assert-approval 13'])
+        change(25, 14, 'e' * 64, header_mode='duplicate-length')
+        step('duplicate-length', ['gateway-check', 'assert-online 0', 'assert-approval 0'])
+        change(26, 15, 'f' * 64)
+        step('length-recovered', ['gateway-sync', 'gateway-sync', 'assert-online 1', 'assert-approval 15'])
+        change(27, 16, 'a' * 64, header_mode='bad-length')
+        step('bad-length', ['gateway-check', 'assert-online 0', 'assert-approval 0'])
         out, err = p.communicate('quit\n', timeout=8)
         assert p.returncode == 0, out + err
         print('PASS native snapshot freshness, approval digest fence and recovery through actual localhost HTTP')

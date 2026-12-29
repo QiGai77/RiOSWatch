@@ -34,16 +34,40 @@ using json=nlohmann::json;
 using namespace std::chrono_literals;
 namespace {
 constexpr size_t MAX_RESPONSE=512*1024; // one 466×466 RGB565 document frame, bounded
-struct Reply { long status=0; bool transport_unavailable=false; std::string body,width,height,sha,content_type,epoch,task,attachment,page,pages,zoom,x,y; };
+struct Reply { long status=0; bool transport_unavailable=false; std::string body,width,height,sha,content_type,epoch,task,attachment,page,pages,zoom,x,y;
+ std::optional<size_t> declared_length;bool chunked=false;std::set<std::string> critical_headers;
+};
+bool media_is(const Reply& r,const char* type){
+ const size_t n=std::strlen(type);if(r.content_type.size()<n)return false;
+ for(size_t i=0;i<n;++i)if(std::tolower((unsigned char)r.content_type[i])!=std::tolower((unsigned char)type[i]))return false;
+ size_t i=n;while(i<r.content_type.size()&&(r.content_type[i]==' '||r.content_type[i]=='\t'))++i;
+ return i==r.content_type.size()||r.content_type[i]==';';
+}
+bool complete_body(const Reply& r){return !r.declared_length||*r.declared_length==r.body.size();}
 size_t header_receive(char* p,size_t a,size_t b,void* ctx){
     auto n=a*b;auto& r=*static_cast<Reply*>(ctx);
     if(n>2048)return 0;
-    std::string l(p,n);auto at=l.find(':');if(at==std::string::npos)return n;
+    std::string l(p,n);
+    if(l.rfind("HTTP/",0)==0){r=Reply{};return n;} // interim HTTP headers never leak into the final response
+    auto at=l.find(':');if(at==std::string::npos)return n;
     auto key=l.substr(0,at),v=l.substr(at+1);
     for(auto& c:key)c=char(std::tolower(static_cast<unsigned char>(c)));
     auto first=v.find_first_not_of(" \t\r\n"),last=v.find_last_not_of(" \t\r\n");
     v=first==std::string::npos?"":v.substr(first,last-first+1);
-    if(key=="x-width")r.width=v;else if(key=="x-height")r.height=v;else if(key=="x-sha256")r.sha=v;else if(key=="content-type")r.content_type=v;else if(key=="x-rio-session")r.epoch=v;else if(key=="x-task-id")r.task=v;else if(key=="x-attachment-id")r.attachment=v;else if(key=="x-page")r.page=v;else if(key=="x-pages")r.pages=v;else if(key=="x-zoom")r.zoom=v;else if(key=="x-tile-x")r.x=v;else if(key=="x-tile-y")r.y=v;
+    std::string* dest=nullptr;
+    if(key=="x-width")dest=&r.width;else if(key=="x-height")dest=&r.height;else if(key=="x-sha256")dest=&r.sha;else if(key=="content-type")dest=&r.content_type;else if(key=="x-rio-session")dest=&r.epoch;else if(key=="x-task-id")dest=&r.task;else if(key=="x-attachment-id")dest=&r.attachment;else if(key=="x-page")dest=&r.page;else if(key=="x-pages")dest=&r.pages;else if(key=="x-zoom")dest=&r.zoom;else if(key=="x-tile-x")dest=&r.x;else if(key=="x-tile-y")dest=&r.y;
+    if(dest||key=="content-length"||key=="transfer-encoding"){
+      // The local Gateway emits each protocol/framing field exactly once.
+      // Reject ambiguous duplicate headers rather than silently picking one.
+      if(v.empty()||!r.critical_headers.insert(key).second)return 0;
+      if(dest)*dest=v;
+      else if(key=="content-length"){
+        if(r.chunked||v.find_first_not_of("0123456789")!=std::string::npos)return 0;
+        size_t length=0;for(char c:v){if(length>(MAX_RESPONSE-size_t(c-'0'))/10)return 0;length=10*length+size_t(c-'0');}r.declared_length=length;
+      }else{
+        for(auto& c:v)c=char(std::tolower((unsigned char)c));if(r.declared_length||v!="chunked")return 0;r.chunked=true;
+      }
+    }
     return n;
 }
 std::string sha256_hex(const std::string& s){
@@ -220,7 +244,7 @@ struct RioGatewayHost::Impl {
           if(WinHttpQueryHeaders(request.h,WINHTTP_QUERY_RAW_HEADERS_CRLF,WINHTTP_HEADER_NAME_BY_INDEX,raw.data(),&raw_size,WINHTTP_NO_HEADER_INDEX)){
             std::string plain(raw.begin(),raw.end());size_t pos=0;
             while(pos<plain.size()){auto end=plain.find("\r\n",pos);if(end==std::string::npos)break;auto line=plain.substr(pos,end-pos+2);if(header_receive(line.data(),1,line.size(),&r)==0)return Reply{};pos=end+2;}
-          }
+          }else return Reply{};
         } else return r;
         char buffer[16384];DWORD read=0;
         do{
@@ -228,6 +252,7 @@ struct RioGatewayHost::Impl {
           if(!WinHttpReadData(request.h,buffer,sizeof buffer,&read)){r.transport_unavailable=true;return r;}
           if(read&&receive(buffer,1,read,&r.body)!=read)return Reply{};
         }while(read);
+        if(!complete_body(r))return Reply{};
         r.status=status;return r;
 #else
         Reply r; CURL* c=curl_easy_init();if(!c)return r;
@@ -249,7 +274,7 @@ struct RioGatewayHost::Impl {
         std::string body;
         if(data){body=data->dump();curl_easy_setopt(c,CURLOPT_POSTFIELDS,body.c_str());curl_easy_setopt(c,CURLOPT_POSTFIELDSIZE,long(body.size()));}
         auto rc=curl_easy_perform(c);
-        if(rc==CURLE_OK)curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&r.status);
+        if(rc==CURLE_OK&&complete_body(r))curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&r.status);
         else r.transport_unavailable=rc==CURLE_COULDNT_CONNECT||rc==CURLE_OPERATION_TIMEDOUT||rc==CURLE_RECV_ERROR||rc==CURLE_SEND_ERROR;
         curl_slist_free_all(headers);curl_easy_cleanup(c);return r;
 #endif
@@ -417,7 +442,7 @@ struct RioGatewayHost::Impl {
             // A free-form plan may commit a local fast path before losing
             // its reply. Preserve uncertainty, never suggest blindly retrying.
             ChatReply result{c.local_epoch,c.turn,false,!c.profile&&attempted?"Plan outcome unconfirmed; check Tasks or schedules":"Model unavailable"};
-            try{auto j=parse_snapshot_json(r.body);
+            try{if(!media_is(r,"application/json"))throw std::runtime_error("invalid response type");auto j=parse_snapshot_json(r.body);
                 if(r.status==200&&j.at("ok").get<bool>()&&j.at("text").is_string()){
                     result.ok=true;result.text=j.at("text").get<std::string>();
                     auto engine=j.value("engine",std::string()),provider=j.value("model_provider",std::string());result.label=rio_model_label(engine.c_str(),provider.c_str());
@@ -441,9 +466,9 @@ struct RioGatewayHost::Impl {
                     if(r.status==200){
                       if(e.document.op==RIO_DOC_PAGE){
                         rio_doc_wire::FrameHeaders h{r.epoch.c_str(),r.task.c_str(),r.attachment.c_str(),r.page.c_str(),r.pages.c_str(),r.zoom.c_str(),r.x.c_str(),r.y.c_str(),r.width.c_str(),r.height.c_str(),r.sha.c_str()};
-                        d.result.ok=rio_doc_wire::frame(d.result,h,e.remote_epoch,r.body.size(),r.content_type.rfind("application/octet-stream",0)==0&&sha256_hex(r.body)==r.sha);
+                        d.result.ok=rio_doc_wire::frame(d.result,h,e.remote_epoch,r.body.size(),media_is(r,"application/octet-stream")&&sha256_hex(r.body)==r.sha);
                         if(d.result.ok)d.pixels=std::move(r.body);
-                      }else if(r.content_type.rfind("application/json",0)==0)d.result.ok=rio_doc_wire::decode(d.result,r.body.data(),r.body.size(),e.remote_epoch);
+                      }else if(media_is(r,"application/json"))d.result.ok=rio_doc_wire::decode(d.result,r.body.data(),r.body.size(),e.remote_epoch);
                     }
                   }
                   {std::lock_guard lk(mutex);doc_response=std::move(d);}
@@ -452,7 +477,7 @@ struct RioGatewayHost::Impl {
                 if(e.action==RIO_ACT_APPROVE||e.action==RIO_ACT_REJECT){
                   json body={{"request_id",e.request_id},{"session_epoch",e.remote_epoch},{"digest",e.proposal_digest},{"decision",e.action==RIO_ACT_APPROVE?"approve":"reject"}};
                   auto r=request("/v1/proposals/"+std::to_string(e.id)+"/decision",&body,e.remote_epoch);
-                  bool accepted=false;try{auto j=parse_snapshot_json(r.body);const auto& proposal=j.at("proposal");
+                  bool accepted=false;try{if(!media_is(r,"application/json"))throw std::runtime_error("invalid response type");auto j=parse_snapshot_json(r.body);const auto& proposal=j.at("proposal");
                     const auto state=proposal.at("state").get<std::string>();
                     accepted=r.status==200&&j.at("ok").get<bool>()&&u32(proposal.at("id"))==e.id&&u32(proposal.at("session_epoch"))==e.remote_epoch&&proposal.at("digest").get<std::string>()==e.proposal_digest&&
                       (e.action==RIO_ACT_APPROVE?(state=="submitted"||state=="awaiting_operator"):state=="rejected");
@@ -483,7 +508,7 @@ struct RioGatewayHost::Impl {
                     auto r=request("/v1/tasks/"+std::to_string(e.task_id)+"/attachments/"+std::to_string(e.id)+"/preview",nullptr,e.remote_epoch);
                     try{
                         auto w=std::stoul(r.width),h=std::stoul(r.height);
-                        if(r.status==200&&w&&h&&w<=160&&h<=160&&r.body.size()==w*h*2&&r.sha==sha256_hex(r.body)){
+                        if(r.status==200&&media_is(r,"application/octet-stream")&&w&&h&&w<=160&&h<=160&&r.body.size()==w*h*2&&r.sha==sha256_hex(r.body)){
                             std::lock_guard lk(mutex);preview=Preview{e.local_epoch,e.task_id,e.id,uint16_t(w),uint16_t(h),std::move(r.body)};
                         }
                     }catch(const std::exception&){}
@@ -493,13 +518,13 @@ struct RioGatewayHost::Impl {
                 if(!cmd||!e.id)continue;
                 json body={{"request_id",e.request_id},{"action",cmd},{"task_id",e.id},{"session_epoch",e.remote_epoch}};
                 auto r=request("/v1/actions",&body);
-                bool accepted=false;try{auto ack=json::parse(r.body);accepted=(r.status==200&&ack.at("ok").get<bool>()&&u32(ack.at("task_id"))==e.id);}catch(const std::exception&){}
+                bool accepted=false;try{if(!media_is(r,"application/json"))throw std::runtime_error("invalid response type");auto ack=parse_snapshot_json(r.body);accepted=(r.status==200&&ack.at("ok").get<bool>()&&u32(ack.at("task_id"))==e.id);}catch(const std::exception&){}
                 {std::lock_guard lk(mutex);acks.push_back({e.local_epoch,e.id,e.nonce,accepted});}
             }
             auto r=request("/v1/snapshot");
-            std::optional<Snap> next; if(r.status==200)try{next=decode(parse_snapshot_json(r.body));}catch(const std::exception&){}
+            std::optional<Snap> next; if(r.status==200&&media_is(r,"application/json"))try{next=decode(parse_snapshot_json(r.body));}catch(const std::exception&){}
             if(next){auto start=std::chrono::steady_clock::now();auto w=request("/v1/watch/snapshot",nullptr,next->epoch);
-                if(w.status==200)try{next->watch=json::parse(w.body);next->watch["_local_gateway_latency_ms"]=std::min<int64_t>(600000,std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count());}catch(const std::exception&){}}
+                if(w.status==200&&media_is(w,"application/json"))try{next->watch=parse_snapshot_json(w.body);next->watch["_local_gateway_latency_ms"]=std::min<int64_t>(600000,std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count());}catch(const std::exception&){}}
 
             {std::lock_guard lk(mutex);pending=std::move(next);result=pending?Result::Online:r.transport_unavailable?Result::TransportLost:Result::Offline;received++;}
             cv.notify_all();
