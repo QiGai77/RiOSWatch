@@ -531,6 +531,14 @@ void RioGatewayHost::pump(){
     auto& i=*impl_;
     std::optional<Snap> s;Impl::Result result;std::deque<Impl::Ack> acks;std::optional<Impl::Preview> preview;std::optional<Impl::ChatReply> chat;std::optional<Impl::DocResponse> document;
     {std::lock_guard lk(i.mutex);if(i.received==i.consumed&&!i.chat_reply&&!i.doc_response)return;i.consumed=i.received;result=i.result;s=i.pending;acks.swap(i.acks);preview.swap(i.preview);chat.swap(i.chat_reply);document.swap(i.doc_response);}
+    // Match the MCU worker: a regressing task/proposal sequence or a change
+    // of digest for the same proposal is a protocol fault, not transport loss.
+    // Do not apply any receipts, previews or proposal state from that snapshot.
+    if(s&&i.online&&s->epoch==i.applied_epoch&&
+       (s->seq<i.applied_seq||(s->seq>i.applied_seq&&s->proposal&&
+        s->proposal->model.id==i.proposal_id&&s->proposal->digest!=i.proposal_digest))){
+        result=Impl::Result::Offline;s.reset();
+    }
     if(result!=Impl::Result::Online||!s){
         i.stop_chat();
         const bool transport=result==Impl::Result::TransportLost;
@@ -580,16 +588,19 @@ void RioGatewayHost::pump(){
       }
       i.last_watch=s->watch;
     }
-    if(!s->proposal){if(i.proposal_id)rio_app_revoke_approval_scoped(i.local_epoch,i.proposal_id);i.proposal_id=0;i.proposal_digest.clear();}
-    else if(s->proposal->model.id!=i.proposal_id){
-      if(i.proposal_id)rio_app_revoke_approval_scoped(i.local_epoch,i.proposal_id);
-      if(rio_app_set_approval_scoped(i.local_epoch,&s->proposal->model)){i.proposal_id=s->proposal->model.id;i.proposal_digest=s->proposal->digest;}
-    }
     if(document&&i.online&&s->epoch==i.applied_epoch&&document->remote==i.applied_epoch&&document->result.request.epoch==i.local_epoch)
       rio_doc_wire::apply(document->result,reinterpret_cast<const uint8_t*>(document->pixels.data()));
     if(s->epoch==i.applied_epoch&&s->seq<=i.applied_seq)return;
     if(!rio_app_replace_tasks_scoped(i.local_epoch,s->seq,s->tasks.data(),uint8_t(s->tasks.size()))||!rio_app_set_attachments_scoped(i.local_epoch,s->seq,s->attachments.data(),uint8_t(s->attachments.size()))){
         rio_app_set_service_session(nullptr,nullptr,false,i.local_epoch);i.online=false;return;
+    }
+    // Watch services have their own cadence, but approvals and tasks are
+    // one monotonically sequenced stream. Equal-sequence repeats cannot
+    // replace the approval currently under review.
+    if(!s->proposal){if(i.proposal_id)rio_app_revoke_approval_scoped(i.local_epoch,i.proposal_id);i.proposal_id=0;i.proposal_digest.clear();}
+    else if(s->proposal->model.id!=i.proposal_id){
+      if(i.proposal_id)rio_app_revoke_approval_scoped(i.local_epoch,i.proposal_id);
+      if(rio_app_set_approval_scoped(i.local_epoch,&s->proposal->model)){i.proposal_id=s->proposal->model.id;i.proposal_digest=s->proposal->digest;}
     }
     i.applied_epoch=s->epoch;i.applied_seq=s->seq;
 }
