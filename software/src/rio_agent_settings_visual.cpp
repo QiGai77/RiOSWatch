@@ -28,6 +28,7 @@ struct View {
  lv_obj_t* root=nullptr; lv_obj_t* clock=nullptr; RioCallbacks cb{}; RioModel data{};
  Screen page=Dashboard; Screen stack[8]{}; unsigned depth=0; Binding bindings[72]{}; unsigned used=0; unsigned selected=0,offset=0; bool crown_focus=false;rio_svg_native::View* svg_scene=nullptr;int schedule_min=480,schedule_title=0;uint8_t schedule_days=127;int quiet_start=1320,quiet_end=420;bool quiet_enabled=false,quiet_dirty=false,schedule_dirty=false;
  bool quiet_submitted=false,quiet_acked=false,quiet_sent_enabled=false;int quiet_sent_start=0,quiet_sent_end=0;uint32_t quiet_sent_epoch=0;
+ bool schedule_submitted=false;int schedule_sent_min=0,schedule_sent_title=0;uint8_t schedule_sent_days=0;uint32_t schedule_sent_epoch=0;
 };
 void draw(View*);
 void edit(View*,unsigned);
@@ -49,7 +50,7 @@ lv_obj_t* label(lv_obj_t* p,const char* s,int x,int y,int w,int n=16,uint32_t c=
 }
 void bind(View* v,lv_obj_t* o,int page,RioAction act=RIO_ACT_HOME,uint32_t value=0){
  if(v->used>=72)return;auto& b=v->bindings[v->used++];b={v,page,act,value,o};lv_obj_add_flag(o,LV_OBJ_FLAG_CLICKABLE);
- lv_obj_add_event_cb(o,[](lv_event_t* e){const Binding b=*static_cast<Binding*>(lv_event_get_user_data(e));auto* v=b.v;if(b.screen>=0){if(v->depth<8)v->stack[v->depth++]=v->page;v->page=(Screen)b.screen;v->offset=0;if(v->page==Alerts){v->quiet_dirty=false;v->quiet_submitted=false;v->quiet_acked=false;}if(v->page==NewSchedule){v->schedule_dirty=false;v->schedule_days=127;}draw(v);}else if(b.screen==-3)edit(v,b.value);else if(v->cb.dispatch)v->cb.dispatch(b.action,b.value,v->cb.ctx);},LV_EVENT_CLICKED,&b);
+ lv_obj_add_event_cb(o,[](lv_event_t* e){const Binding b=*static_cast<Binding*>(lv_event_get_user_data(e));auto* v=b.v;if(b.screen>=0){if(v->depth<8)v->stack[v->depth++]=v->page;v->page=(Screen)b.screen;v->offset=0;if(v->page==Alerts){v->quiet_dirty=false;v->quiet_submitted=false;v->quiet_acked=false;}if(v->page==NewSchedule){v->schedule_dirty=false;v->schedule_days=127;v->schedule_submitted=false;}draw(v);}else if(b.screen==-3)edit(v,b.value);else if(v->cb.dispatch)v->cb.dispatch(b.action,b.value,v->cb.ctx);},LV_EVENT_CLICKED,&b);
 }
 lv_obj_t* button(View* v,lv_obj_t* p,const char* s,int x,int y,int w,int h,uint32_t c,int page=-2,RioAction act=RIO_ACT_HOME,uint32_t val=0){
  auto* o=box(p,x,y,w,h,c,h/2);label(o,s,4,(h-20)/2,w-8,16,c==CARD?TXT:BLACK);
@@ -212,7 +213,8 @@ void new_schedule(View*v){h(v,"New reminder");if(!v->schedule_dirty){v->schedule
  for(unsigned i=0;i<7;i++)button(v,v->root,days[i],71+47*i,274,41,41,(v->schedule_days&(1<<i))?BLUE:CARD,-3,RIO_ACT_HOME,20+i);
  label(v->root,v->schedule_days==127?"Every day":v->schedule_days?"Selected weekdays":"Choose at least one day",80,319,306,14,MUTE);
  button(v,v->root,"Cancel",93,350,135,45,CARD,-3,RIO_ACT_HOME,27);
- button(v,v->root,v->schedule_days==127?"Save daily":"Save",238,350,135,45,v->schedule_days?BLUE:CARD,v->schedule_days?-3:-2,RIO_ACT_HOME,13);
+ const bool saving=v->schedule_submitted||v->data.profile_busy;
+ button(v,v->root,saving?"Saving…":v->schedule_days==127?"Save daily":"Save",238,350,135,45,v->schedule_days&&!saving?BLUE:CARD,v->schedule_days&&!saving?-3:-2,RIO_ACT_HOME,13);
  label(v->root,v->data.profile_busy?"Saving…":v->data.chat_status[0]?v->data.chat_status:"Reminder on the island",90,407,286,14,DIM);
 }
 
@@ -235,10 +237,14 @@ void edit(View*v,unsigned op){char wire[180];switch(op){
  case 11:v->schedule_min=(v->schedule_min+5)%1440;v->schedule_dirty=true;break;
  case 12:v->schedule_min=(v->schedule_min+60)%1440;v->schedule_dirty=true;break;
  case 14:v->schedule_title=(v->schedule_title+1)%3;v->schedule_dirty=true;break;
- case 13:{const char*titles[]={"Daily reminder","Morning reminder","Study reminder"};if(!v->schedule_days)return;if(v->schedule_days==127)snprintf(wire,sizeof wire,"action\ndaily_reminder\n%d\n%d\n%s\nconfirm",v->schedule_min,int(v->data.utc_offset_minutes),titles[v->schedule_title]);else snprintf(wire,sizeof wire,"action\nweekly_reminder\n%d\n%d\n%s\n%u\nconfirm",v->schedule_min,int(v->data.utc_offset_minutes),titles[v->schedule_title],v->schedule_days);(void)rio_app_profile(wire);break;}
+ case 13:{const char*titles[]={"Daily reminder","Morning reminder","Study reminder"};if(!v->schedule_days||v->schedule_submitted)return;if(v->schedule_days==127)snprintf(wire,sizeof wire,"action\ndaily_reminder\n%d\n%d\n%s\nconfirm",v->schedule_min,int(v->data.utc_offset_minutes),titles[v->schedule_title]);else snprintf(wire,sizeof wire,"action\nweekly_reminder\n%d\n%d\n%s\n%u\nconfirm",v->schedule_min,int(v->data.utc_offset_minutes),titles[v->schedule_title],v->schedule_days);
+  if(rio_app_profile(wire)){
+   v->schedule_dirty=true;v->schedule_submitted=rio_app_model()->profile_busy;
+   v->schedule_sent_min=v->schedule_min;v->schedule_sent_title=v->schedule_title;v->schedule_sent_days=v->schedule_days;v->schedule_sent_epoch=v->data.service_epoch;
+  }break;}
  case 20:case 21:case 22:case 23:case 24:case 25:case 26:v->schedule_days^=uint8_t(1u<<(op-20));v->schedule_dirty=true;break;
  case 28:if(v->offset>=5)v->offset-=5;break;case 29:if(v->offset+5<v->data.watch_services.skills.count)v->offset+=5;break;
- case 27:if(v->depth)v->page=v->stack[--v->depth];v->schedule_dirty=false;break;
+ case 27:if(v->depth)v->page=v->stack[--v->depth];v->schedule_dirty=false;v->schedule_submitted=false;break;
  default:return;}draw(v);}
 void draw(View* v){
  lv_obj_clean(v->root);v->svg_scene=nullptr;v->used=0;v->selected=0;v->crown_focus=false;
@@ -259,6 +265,20 @@ void reconcile_quiet(View* v,const RioModel& m){
   v->quiet_submitted=v->quiet_acked=false;
  }
 }
+bool reconcile_schedule(View* v,const RioModel& m){
+ if(!v->schedule_submitted)return false;
+ if(!m.online||m.service_epoch!=v->schedule_sent_epoch){v->schedule_submitted=false;return true;}
+ if(m.profile_busy)return false;
+ v->schedule_submitted=false;
+ // A confirmed create has a side effect, unlike editing an existing setting.
+ // Leave the unchanged form after success so an accidental second tap cannot
+ // send a fresh request ID. Preserve edits made while the first save was busy.
+ if(v->page==NewSchedule&&!strcmp(m.chat_status,"Saved on gateway")&&
+    v->schedule_min==v->schedule_sent_min&&v->schedule_title==v->schedule_sent_title&&v->schedule_days==v->schedule_sent_days){
+  v->page=v->depth?v->stack[--v->depth]:Scheduled;v->offset=0;v->schedule_dirty=false;
+ }
+ return true;
+}
 bool changes(const RioModel& a,const RioModel& b){
  return a.online!=b.online||a.dnd!=b.dnd||a.demo!=b.demo||a.approval_valid!=b.approval_valid||a.approval.id!=b.approval.id||
  a.chat_count!=b.chat_count||a.chat_turn!=b.chat_turn||a.profile_busy!=b.profile_busy||strcmp(a.chat_status,b.chat_status)||a.task_count!=b.task_count||strcmp(a.chat_model,b.chat_model)||strcmp(a.chat_style,b.chat_style)||strcmp(a.chat_base,b.chat_base)||a.watch_services_seq!=b.watch_services_seq;
@@ -267,8 +287,8 @@ bool changes(const RioModel& a,const RioModel& b){
 extern "C" lv_obj_t* rio_agent_settings_create(lv_obj_t* parent,const RioModel* m,RioCallbacks cb){
  auto* root=lv_obj_create(parent);plain(root,BLACK);lv_obj_set_size(root,RIO_W,RIO_H);lv_obj_set_pos(root,0,0);auto* v=new(std::nothrow) View;if(!v)return root;v->root=root;v->data=*m;v->cb=cb;if(rio_agent_settings_shortcut(*m))v->page=m->app==RIO_APP_CONNECTORS?Connectors:m->app==RIO_APP_SKILLS?Skills:Scheduled;lv_obj_set_user_data(root,v);lv_obj_add_event_cb(root,[](lv_event_t* e){delete static_cast<View*>(lv_event_get_user_data(e));},LV_EVENT_DELETE,v);draw(v);return root;
 }
-extern "C" void rio_agent_settings_refresh(lv_obj_t* root,const RioModel* m){if(!root||!m)return;auto* v=static_cast<View*>(lv_obj_get_user_data(root));if(!v)return;bool redraw=changes(v->data,*m);reconcile_quiet(v,*m);v->data=*m;if(v->page==Dashboard&&v->svg_scene){dashboard_data(v,v->svg_scene,rio_svg_native::find_screen("2-agent-settings/01-ai-hub"));if(v->clock)lv_label_set_text(v->clock,m->time[0]?m->time:"--:--");}else if(redraw)draw(v);else if(v->clock)lv_label_set_text(v->clock,m->time[0]?m->time:"--:--");}
-extern "C" bool rio_agent_settings_back(lv_obj_t* root){if(!root)return false;auto* v=static_cast<View*>(lv_obj_get_user_data(root));if(!v||!v->depth)return false;v->page=v->stack[--v->depth];v->offset=0;draw(v);return true;}
+extern "C" void rio_agent_settings_refresh(lv_obj_t* root,const RioModel* m){if(!root||!m)return;auto* v=static_cast<View*>(lv_obj_get_user_data(root));if(!v)return;bool redraw=changes(v->data,*m);reconcile_quiet(v,*m);redraw=reconcile_schedule(v,*m)||redraw;v->data=*m;if(v->page==Dashboard&&v->svg_scene){dashboard_data(v,v->svg_scene,rio_svg_native::find_screen("2-agent-settings/01-ai-hub"));if(v->clock)lv_label_set_text(v->clock,m->time[0]?m->time:"--:--");}else if(redraw)draw(v);else if(v->clock)lv_label_set_text(v->clock,m->time[0]?m->time:"--:--");}
+extern "C" bool rio_agent_settings_back(lv_obj_t* root){if(!root)return false;auto* v=static_cast<View*>(lv_obj_get_user_data(root));if(!v||!v->depth)return false;if(v->page==NewSchedule)v->schedule_submitted=false;v->page=v->stack[--v->depth];v->offset=0;draw(v);return true;}
 
 extern "C" bool rio_agent_settings_turn(lv_obj_t* root,int delta){
  if(!root||!delta)return false;auto* v=static_cast<View*>(lv_obj_get_user_data(root));if(!v||!v->used)return false;

@@ -315,5 +315,22 @@ int main(int argc,char**argv){
  CHECK(find_label(lv_screen_active(),"22:30 – 07:00"));
  quiet.agent.quiet_enabled=false;CHECK(rio_app_set_watch_services_scoped(7,4,&quiet));advance(60,tick);
  CHECK(find_label(lv_screen_active(),"Quiet hours · Off")); // now confirmed, follow gateway
+ // Saving a reminder is a create, not an idempotent UI toggle. A confirmed
+ // unchanged form must return to its list instead of inviting a second Save
+ // with a different request ID and creating a duplicate reminder.
+ quiet.automations={true,1,0,0,120};CHECK(rio_app_set_watch_services_scoped(7,5,&quiet));advance(30,tick);
+ action(RIO_ACT_BACK);tap(150,353,tick);tap(233,360,tick);CHECK(find_label(lv_screen_active(),"New reminder"));
+ tap(300,372,tick);CHECK(rio_app_model()->profile_busy);
+ uint32_t schedule_turn=0;CHECK(rio_app_chat_started_scoped(7,&schedule_turn));
+ CHECK(rio_app_chat_reply_scoped(7,schedule_turn,true,"action\ndaily_reminder","RIO"));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"Scheduled")&&!find_label(lv_screen_active(),"Save daily"));
+ // A newer edit in flight should remain on the form, not be discarded.
+ tap(233,360,tick);CHECK(find_label(lv_screen_active(),"New reminder"));
+ tap(300,372,tick);CHECK(rio_app_chat_started_scoped(7,&schedule_turn));
+ tap(360,188,tick);CHECK(rio_app_chat_reply_scoped(7,schedule_turn,true,"action\ndaily_reminder","RIO"));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"New reminder")&&find_label(lv_screen_active(),"Save daily"));
+ tap(300,372,tick);CHECK(rio_app_chat_started_scoped(7,&schedule_turn));
+ CHECK(rio_app_chat_reply_scoped(7,schedule_turn,false,"","Failed"));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"New reminder")&&find_label(lv_screen_active(),"Save daily"));
  std::cout<<"PASS scoped service isolation, captured IDs, pending receipts, exact approval/reject/expiry/replay, attachment pagination, real RGB565 payload, disconnect and reappearance\n";shutdown();return 0;
 }
