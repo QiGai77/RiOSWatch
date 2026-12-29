@@ -1,9 +1,25 @@
 #include "../../boards/waveshare_146/bsp/rio_waveshare_peripherals.h"
 #include "../../boards/waveshare_146/bsp/rio_waveshare_diagnostics.h"
+#include "../../boards/waveshare_146/bsp/rio_waveshare_touch.h"
 #include <cassert>
 #include <iostream>
 using namespace rio_ws146;
 int main(){
+ // Hardware protocol fixture: truncated point payload cannot become a
+ // trusted finger-up event. Explicit zero weight is the valid release.
+ uint8_t points[65]{};points[4]=1;points[5]=0x44;points[6]=0x66;points[7]=0x11;points[8]=1;
+ auto contact=decode_touch_report(1,points,10);
+ assert(contact.report==TouchReport::Contact&&contact.x==324&&contact.y==358);
+ for(size_t n=0;n<=65;n++)if(n<10||n>64||(n-4)%6)assert(decode_touch_report(1,points,n).report==TouchReport::Fault);
+ points[8]=0;assert(decode_touch_report(1,points,10).report==TouchReport::Release);
+ points[4]=11;assert(decode_touch_report(1,points,10).report==TouchReport::Fault);
+ points[4]=1;points[10]=1;assert(decode_touch_report(1,points,16).report==TouchReport::Fault);
+ points[10]=2;points[14]=1;assert(decode_touch_report(1,points,16).report==TouchReport::Contact);
+ points[4]=0xf6;assert(decode_touch_report(2,points,6).report==TouchReport::Fault);
+ assert(decode_touch_report(2,points,7).report==TouchReport::Gesture);
+ assert(decode_touch_report(1,points,7).report==TouchReport::Fault);
+ assert(decode_touch_report(0,points,7).report==TouchReport::Fault);
+ std::cout<<"PASS SPD2010 point/report lengths, invalid IDs, explicit lift and non-click gesture\n";
  DiagnosticCommand cmd{};auto feed=[&](const char* input){bool got=false;while(*input)got|=cmd.feed(*input++);return got;};
  assert(!feed("rios-selftest"));assert(feed("\r\n"));assert(!feed("erase\n"));assert(!feed("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"));assert(feed("rios-selftest\n"));assert(!feed("rios-\rselftest\n"));assert(!feed("rios-selftest\r\r\n"));assert(feed("rios-selftest\r\n"));
  Diagnostics d{};char report[768]{};

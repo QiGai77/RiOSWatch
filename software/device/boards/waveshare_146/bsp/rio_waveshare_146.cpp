@@ -1,5 +1,6 @@
 #include "rio_waveshare_146.h"
 #include "rio_waveshare_scale.h"
+#include "rio_waveshare_touch.h"
 #include "rio_waveshare_peripherals.h"
 #include "rio_waveshare_diagnostics.h"
 #include "rio_rtos_runtime.h"
@@ -224,12 +225,7 @@ bool pointer(int32_t* x,int32_t* y,bool* pressed,void*){
  if(!(st[0]&3)){if((st[0]&8)&&!command(2,1))return false;*pressed=pen_down;return !wake_touch_blocked;}
  if(len<4||len>64)return false;
  uint8_t data[64]{};if(!touch_read(0x0003,data,len))return false;
- bool contact=false;int px=0,py=0;
- if((st[0]&1)&&len>=10&&(len-4)%6==0){
-  for(unsigned i=4;i+5<len;i+=6)if(data[i]<=10&&data[i+4]){
-   px=data[i+1]|((data[i+3]&0xf0)<<4);py=data[i+2]|((data[i+3]&15)<<8);contact=true;break;
-  }
- }
+ const auto sample=decode_touch_report(st[0],data,len);
  // A bounded drain of follow-up reports; errors cancel touch, never approve a click.
  bool done=false;
  for(unsigned k=0;k<5;++k){
@@ -238,7 +234,12 @@ bool pointer(int32_t* x,int32_t* y,bool* pressed,void*){
   unsigned n=unsigned(h[2])|(unsigned(h[3])<<8);
   if(h[5]!=0||!n||n>sizeof data||!touch_read(0x0003,data,n))return false;
  }
- if(!done)return false;
+ if(!done||sample.report==TouchReport::Fault)return false;
+ // The wire gesture packet contains no trustworthy release coordinate.
+ // Cancel an active UI gesture instead of synthesizing a click; next
+ // idle poll or explicit point lift can restore normal input.
+ if(sample.report==TouchReport::Gesture){pen_down=false;wake_touch_blocked=false;return false;}
+ const bool contact=sample.report==TouchReport::Contact;const int px=sample.x,py=sample.y;
  if(contact&&!inside_panel(px,py))return false;
  pen_down=contact;*pressed=contact;
  if(contact){
