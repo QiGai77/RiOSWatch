@@ -1,6 +1,7 @@
 """Real scheduler, SQLite notification outbox, local hash and hook HTTP fixtures."""
 import hashlib,json,secrets,tempfile,threading,time,unittest,subprocess,sys,os,datetime as dt
 from pathlib import Path
+from unittest.mock import patch
 from http.client import HTTPConnection
 from gateway.rio_gateway import serve
 from gateway.personal_context import Reminders
@@ -63,6 +64,30 @@ class AutomationHTTP(unittest.TestCase):
         self.wait(lambda:self.occurrence("done","completed"))
         rows=self.wait(lambda:[x for x in self.req("/v1/watch/snapshot")[1]["notifications"]["items"] if x["source"]=="personal_automation"] if len([x for x in self.g.personal.reminders.notices() if x["source"]=="personal_automation"])>=2 else None)
         self.assertEqual({x["title"] for x in rows},{"Hash completed","Rule hash"})
+    def test_archive_preserves_pending_hook_even_after_notice_persisted(self):
+        self.put({"id":"done","kind":"hook","title":"File finished","event":"completed","match":"first.txt","confirm":True})
+        manager=self.g.personal.automations
+        record=manager.record_terminal
+        manager.record_terminal=lambda *_:False
+        body={"request_id":"retry-after-hook","kind":"generate","name":"second.txt","steps":1}
+        with patch("gateway.rio_gateway.MAX_TASKS",1):
+            try:
+                code,res=self.req("/v1/tasks",{"request_id":"first","kind":"generate","name":"first.txt","steps":1})
+                self.assertEqual(code,201)
+                tid=res["task_id"]
+                self.wait(lambda:self.g.task_record(tid)["state"]=="completed" and tid not in self.g.live_workers)
+                self.assertEqual(len(self.g.personal.reminders.notices()),1)
+                self.assertEqual(self.req("/v1/tasks",body),(429,{"ok":False,"error":"task_alert_backlog"}))
+                self.assertFalse(self.occurrence("done","completed"))
+            finally:manager.record_terminal=record
+            self.assertEqual(self.req("/v1/tasks",body)[0],201)
+            self.wait(lambda:self.occurrence("done","completed"))
+            self.assertNotIn(tid,self.g.tasks)
+            self.assertEqual(self.g.task_record(tid)["state"],"completed")
+            self.wait(lambda:len(self.g.personal.reminders.notices())==3)
+            notices=self.g.personal.reminders.notices()
+            self.assertEqual(sum(n["title"]=="Completed: Generate first.txt" for n in notices),1)
+            self.assertEqual(sum(n["title"]=="File finished" for n in notices),1)
     def test_real_owner_cli_schedule_and_delete(self):
         env=dict(os.environ,RIO_GATEWAY_TOKEN=self.owner)
         when=dt.datetime.fromtimestamp(time.time()+3600,dt.timezone.utc).isoformat()
@@ -82,6 +107,27 @@ class AutomationHTTP(unittest.TestCase):
         self.assertEqual(self.rules()["rules"],[]);self.assertFalse(self.g.tasks)
 
 class CrashTest(unittest.TestCase):
+    def test_missing_submitted_task_is_unconfirmed_and_scheduler_continues(self):
+        class Fake:
+            def __init__(self):self.calls=0;self.run=Path("fixture-run")
+            def task_record(self,tid):return None
+            def submit(self,_):self.calls+=1;raise AssertionError("missing task must not replay")
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);now=[1760000000];clock=lambda:now[0];rem=Reminders(root,clock=clock);g=Fake()
+            a=Automations(root,g,rem,clock=clock,start_worker=False)
+            a.put({"id":"already-dispatched","kind":"schedule","title":"Local check","interval_s":60,"first_due":now[0],"action":{"kind":"hash","name":"notes.txt"},"confirm":True})
+            a._schedule();old=a._claim();self.assertIsNotNone(old)
+            # Represents a committed occurrence link with missing task metadata,
+            # e.g. a private run archive no longer present. No real action ran.
+            a._result(old["id"],"submitted",g.run.name,17,False)
+            a.put({"id":"other","kind":"schedule","title":"Other reminder","interval_s":60,"first_due":now[0],"action":{"kind":"reminder"},"confirm":True})
+            a.tick();a.tick()
+            states={r["rule_id"]:r["state"] for r in a.list()["recent"]}
+            self.assertEqual(states,{"already-dispatched":"unconfirmed","other":"completed"})
+            self.assertEqual(g.calls,0)
+            notices=rem.notices();self.assertEqual(len(notices),2)
+            self.assertIn("unconfirmed",next(n for n in notices if n["title"]=="Local check")["body"])
+            a.close()
     def test_claim_crash_not_replayed_and_notice_atomic(self):
         class Fake:
             def __init__(self):self.calls=0;self.run=Path("fixture-run")

@@ -3,6 +3,7 @@ import datetime
 import hashlib
 import json,os,secrets,shutil,tempfile,threading,time,unittest,urllib.request,urllib.error,sqlite3
 from pathlib import Path
+from unittest.mock import patch
 from gateway.rio_gateway import serve
 from gateway.pi_bridge import PiPlanProvider,SidecarRPC
 from gateway.personal_memory import Memory
@@ -204,6 +205,36 @@ class PersonalHTTP(unittest.TestCase):
         self.assertEqual(code,200,res)
         self.assertEqual(self.terminal(tid)["state"],"cancelled")
         self.assertEqual(len(self.alerts()),1)
+    def test_task_archive_waits_for_terminal_receipts(self):
+        record=self.g.personal.reminders.record_task
+        def unavailable(*args):raise sqlite3.OperationalError("fixture unavailable")
+        self.g.personal.reminders.record_task=unavailable
+        body={"request_id":"after-backlog","kind":"generate","name":"third.txt","steps":1}
+        with patch("gateway.rio_gateway.MAX_TASKS",2):
+            try:
+                for name in ("first.txt","second.txt"):
+                    tid=self.task(name,"generate")
+                    self.assertEqual(self.terminal(tid)["state"],"completed")
+                    end=time.monotonic()+2
+                    while tid in self.g.live_workers and time.monotonic()<end:time.sleep(.005)
+                    self.assertNotIn(tid,self.g.live_workers)
+                # Bound resident tasks, but do not discard a terminal event
+                # whose durable notification/hook records have not been accepted.
+                self.assertEqual(self.request("/v1/tasks",body),
+                    (429,{"ok":False,"error":"task_alert_backlog"}))
+                self.assertEqual(len(self.g.tasks),2)
+                self.assertFalse(self.g.task_alerted)
+            finally:self.g.personal.reminders.record_task=record
+            # The original request was never dispatched; it is safe to retry.
+            code,res=self.request("/v1/tasks",body)
+            self.assertEqual(code,201,res)
+            self.assertEqual(self.terminal(res["task_id"])["state"],"completed")
+            self.assertNotIn(1,self.g.tasks)
+            self.assertEqual(self.g.task_record(1)["state"],"completed")
+            titles={n["title"] for n in self.alerts()}
+            self.assertEqual(titles,{"Completed: Generate first.txt",
+                "Completed: Generate second.txt","Completed: Generate third.txt"})
+            self.assertEqual(len(self.alerts()),3)
     def test_task_and_manual_reminders_share_quota(self):
         rem=self.g.personal.reminders
         for i in range(10):rem.record_task("test",{"id":i,"state":"completed","title":"Task "+str(i)})

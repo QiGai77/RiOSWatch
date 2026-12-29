@@ -337,10 +337,17 @@ class Gateway:
         Immutable artifact metadata and files remain accessible by scoped IDs."""
         if require_active_slot and sum(t["state"] in STATES or tid in self.live_workers for tid,t in self.tasks.items())>=MAX_ACTIVE:
             raise APIError(429,"task_limit")
+        if len(self.tasks)>=MAX_TASKS:
+            # Retry pending durable terminal receipts before eviction, even
+            # without a watch notification poll. Archiving an unrecorded
+            # terminal event used to drop its notification and hook forever.
+            self._record_terminal_alerts()
         while len(self.tasks)>=MAX_TASKS:
-            candidate=next((tid for tid,t in self.tasks.items() if t["state"] not in STATES and
-                     tid not in self.live_workers and tid not in self.archive_protected),None)
-            if candidate is None:raise APIError(429,"task_limit")
+            eligible=[tid for tid,t in self.tasks.items() if t["state"] not in STATES and
+                      tid not in self.live_workers and tid not in self.archive_protected]
+            candidate=next((tid for tid in eligible if tid in self.task_alerted),None)
+            if candidate is None:
+                raise APIError(429,"task_alert_backlog" if eligible else "task_limit")
             task=self.tasks[candidate]
             path=self.run/str(candidate)/".task-archive.json"
             data={"task":task,"attachment":self.attachments.get(candidate)}

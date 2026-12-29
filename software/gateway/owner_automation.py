@@ -219,8 +219,12 @@ class Automations:
             except Exception as exc:
                 if getattr(exc,"status",None)!=404:continue
                 t={"state":"unconfirmed"}
-            if t["state"] in ("completed","failed","cancelled","unconfirmed"):
-                with self.conn() as c:c.execute("UPDATE occurrences SET state=?,notice_pending=1,updated=? WHERE id=? AND state='submitted'",(t["state"],int(self.clock()),e["id"]))
+            # task_record returns None for an absent resident/archive record.
+            # Missing metadata cannot establish that work failed or succeeded.
+            # Settle the existing occurrence as unconfirmed; never redispatch.
+            state="unconfirmed" if t is None else t["state"]
+            if state in ("completed","failed","cancelled","unconfirmed"):
+                with self.conn() as c:c.execute("UPDATE occurrences SET state=?,notice_pending=1,updated=? WHERE id=? AND state='submitted'",(state,int(self.clock()),e["id"]))
     def _notices(self):
         # Same SQLite database as the notification feed: inserting a notice
         # and clearing its outbox bit are atomic, including across a crash.
