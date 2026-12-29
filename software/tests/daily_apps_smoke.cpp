@@ -75,7 +75,7 @@ int main(int argc,char** argv){
  std::strcpy(n.title,"Completed: Generate combined-watch.txt");
  std::strcpy(n.body,"Completed in current session; result is available in the requested task.");
  std::strcpy(n.app,"RiOS Agent");std::strcpy(n.received_at,"2026-12-29 08:47");
- CHECK(rio_app_set_watch_services_scoped(1,1,&notices));app(RIO_APP_NOTIFICATIONS);
+ CHECK(rio_app_set_watch_services_scoped(1,1,&notices));CHECK(!rio_app_take_notice_wake());app(RIO_APP_NOTIFICATIONS);
  auto* title=label_prefix(lv_screen_active(),"Completed: Generate");
  auto* body=label_prefix(lv_screen_active(),"Completed in current");
  auto* info=label_prefix(lv_screen_active(),"RiOS Agent");
@@ -94,6 +94,15 @@ int main(int argc,char** argv){
  info=label_prefix(lv_screen_active(),"RiOS Agent");CHECK(info&&std::strstr(lv_label_get_text(info),"12-26 10:24 UTC"));
  std::strcpy(n.received_at,"999999999999999999999999999999");CHECK(rio_app_set_watch_services_scoped(1,3,&notices));advance(30,tick);
  info=label_prefix(lv_screen_active(),"RiOS Agent");CHECK(info&&std::strstr(lv_label_get_text(info),"Arrival time unavailable"));
+ // Backlog on initial connect must not wake; only genuinely new unread
+ // notices emit a one-shot wake. Repeated snapshots and DND suppress it.
+ act(RIO_ACT_HOME);notices.notifications[1]=n;notices.notifications[1].id=12;std::strcpy(notices.notifications[1].title,"Completed: fresh fixture");notices.notification_count=2;notices.unread=2;
+ CHECK(rio_app_set_watch_services_scoped(1,4,&notices));advance(30,tick);CHECK(rio_app_take_notice_wake()&&!rio_app_take_notice_wake());
+ CHECK(rio_app_set_watch_services_scoped(1,5,&notices));CHECK(!rio_app_take_notice_wake());
+ act(RIO_ACT_AGENT_SETTINGS);act(RIO_ACT_TOGGLE_DND);CHECK(rio_app_model()->dnd);
+ notices.notifications[1].id=13;CHECK(rio_app_set_watch_services_scoped(1,6,&notices));CHECK(!rio_app_take_notice_wake());
+ act(RIO_ACT_TOGGLE_DND);CHECK(!rio_app_model()->dnd);act(RIO_ACT_HOME);
+ notices.notifications[1].id=14;CHECK(rio_app_set_watch_services_scoped(1,7,&notices));rio_app_tick(5000);CHECK(!rio_app_take_notice_wake());
  // Long live ASR/voice captions must be UTF-8 safe, and a verified terminal
  // reply remains readable in the existing chat even when speaker output fails.
  CHECK(rio_app_set_conversation_active(1,true));auto voice_turn=rio_app_conversation_id();CHECK(voice_turn);

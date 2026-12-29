@@ -13,6 +13,8 @@ void rio_app_dispatch(RioAction action,uint32_t value,void* ctx);
 void rio_app_tick(uint32_t elapsed_ms);
 /* UI-thread edge-triggered request for an existing configured transport. */
 bool rio_app_take_reconnect_request(void);
+/* One-shot wake for a genuinely new authenticated, non-DND notice. UI task only. */
+bool rio_app_take_notice_wake(void);
 /* Optional owner-authorized adapter activity feeds; expiry and scope are enforced. */
 bool rio_app_set_island_transfer_scoped(uint32_t epoch,const RioIslandTransfer*);
 bool rio_app_set_island_navigation_scoped(uint32_t epoch,const RioIslandNavigation*);

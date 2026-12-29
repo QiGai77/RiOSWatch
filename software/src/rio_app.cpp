@@ -27,7 +27,7 @@ LV_FONT_DECLARE(rio_google_sans_bold_16)
 LV_FONT_DECLARE(rio_google_sans_bold_26)
 namespace {
 RioModel m{};bool reconnect_requested=false;uint32_t last_reconnect_request=0,alarm_snooze_ms=0;rio_fitness::Fitness fitness;rio_offline::Cache offline_cues;
-lv_obj_t *host=nullptr,*view=nullptr,*alert_view=nullptr,*notice_banner=nullptr; int alert_kind=-1; uint32_t notice_banner_ms=0;
+lv_obj_t *host=nullptr,*view=nullptr,*alert_view=nullptr,*notice_banner=nullptr; int alert_kind=-1; uint32_t notice_banner_ms=0;bool notice_wake_pending=false;
 RioPage rendered=(RioPage)255,agent_return_page=RIO_HOME;
 RioApp rendered_app=(RioApp)255;
 RioServiceHook hook=nullptr;void* hook_ctx=nullptr;
@@ -73,7 +73,7 @@ void clear_pending(uint32_t id){for(auto& p:pending)if(p.task_id==id){p={};if(au
 void clear_approval(){reset_approval_review();approval_decision_unconfirmed=false;m.approval={};m.approval_valid=m.approval_decision_pending=false;if(m.page==RIO_APPROVAL_DETAIL)go(RIO_TASKS);if(m.state==RIO_APPROVAL)m.state=m.online?RIO_IDLE:RIO_OFFLINE;}
 void clear_cues(){offline_cues.clear();m.offline_cue_count=0;m.offline_ringing=false;dirty=true;}
 void clear_service_data(){
- notice_banner_ms=0;m.island_transfer={};m.island_navigation={};
+ notice_banner_ms=0;notice_wake_pending=false;m.island_transfer={};m.island_navigation={};
  qread=qwrite=0; m.watch_services={};m.watch_services.music_volume=255;m.watch_services.music_position_ms=-1;m.watch_services_seq=0;strcopy(m.track,"");strcopy(m.artist,"");m.playing=false; std::memset(m.tasks,0,sizeof m.tasks);m.task_count=0;m.selected_task=0;m.task_detail_open=false;
  std::memset(files,0,sizeof files);file_count=attachment_page=0;clear_preview();
  for(auto&p:pending)p={};clear_approval();strcopy(m.transcript,"");m.speech_active=false;m.conversation_active=false;conversation_id=next_conversation_id=0;
@@ -281,7 +281,7 @@ void app_action(uint32_t value){
  case RIO_APP_FLASHLIGHT:if(op==1)m.flashlight=!m.flashlight;break;
  case RIO_APP_CONTROLS:
   if(op==1)m.muted=!m.muted;
-  else if(op==2){m.dnd=!m.dnd;if(m.dnd){notice_banner_ms=0;m.offline_ringing=false;}}
+  else if(op==2){m.dnd=!m.dnd;if(m.dnd){notice_banner_ms=0;notice_wake_pending=false;m.offline_ringing=false;}}
   else if(m.display_control_available&&op==3)m.brightness=uint8_t(std::min<int>(100,m.brightness+10));
   else if(m.display_control_available&&op==4)m.brightness=uint8_t(std::max<int>(25,m.brightness-10));
   break;
@@ -373,7 +373,7 @@ void process(Event e){
  case RIO_ACT_OPEN_ONBOARDING:go(RIO_ONBOARDING);break;
  case RIO_ACT_ONBOARDING_DONE:if(m.page==RIO_ONBOARDING){m.onboarding_done=true;go(RIO_HOME);}break;
  case RIO_ACT_ONBOARDING_PREF:if(m.page==RIO_ONBOARDING){unsigned v=e.value,l=v&3,n=(v>>2)&3,p=(v>>4)&3,t=(v>>6)&3,voice=(v>>8)&1;if(!(v>>9)&&l<3&&n<3&&p<3&&t<3){m.ui_language=l;m.ui_name=n;m.ui_persona=p;m.ui_tone=t;m.ui_voice=voice;m.profile_configured=true;m.profile_pending_sync=true;profile_sync_epoch=0;}}break;
- case RIO_ACT_TOGGLE_DND:if(m.page==RIO_AGENT_SETTINGS){m.dnd=!m.dnd;if(m.dnd){notice_banner_ms=0;m.offline_ringing=false;}}break;
+ case RIO_ACT_TOGGLE_DND:if(m.page==RIO_AGENT_SETTINGS){m.dnd=!m.dnd;if(m.dnd){notice_banner_ms=0;notice_wake_pending=false;m.offline_ringing=false;}}break;
  case RIO_ACT_MODEL_RESET:if(m.page==RIO_AGENT_SETTINGS)rio_app_profile("reset");break;
  case RIO_ACT_PROFILE_SYNC:if(m.profile_configured){m.profile_pending_sync=true;profile_sync_epoch=0;}break;
  case RIO_ACT_ONBOARDING_ACCENT:if(m.page==RIO_ONBOARDING&&e.value<6){rio_theme::choice=uint8_t(2*e.value+rio_theme::light());dirty=true;}break;
@@ -706,6 +706,7 @@ bool rio_app_set_island_navigation_scoped(uint32_t epoch,const RioIslandNavigati
  m.island_navigation=*p;dirty=true;return true;
 }
 bool rio_app_take_reconnect_request(void){bool r=reconnect_requested;reconnect_requested=false;return r;}
+bool rio_app_take_notice_wake(void){const bool wake=notice_wake_pending&&notice_banner_ms&&m.online&&!m.dnd;notice_wake_pending=false;return wake;}
 void rio_app_init(bool demo){rio_app_init_profile(demo,RIO_PROFILE_REFERENCE);}
 void rio_app_init_profile(bool demo,RioDeviceProfile profile){
  reconnect_requested=false;last_reconnect_request=0;alarm_snooze_ms=0;
@@ -860,7 +861,7 @@ bool rio_app_set_watch_services_scoped(uint32_t epoch,uint32_t seq,const RioWatc
  if(!m.dnd&&m.watch_services_seq&&m.watch_services.notifications_status==RIO_DATA_AVAILABLE&&s.notifications_status==RIO_DATA_AVAILABLE){
    for(unsigned i=0;i<s.notification_count;++i)if(!s.notifications[i].read){
      bool seen=false;for(unsigned j=0;j<m.watch_services.notification_count;++j)if(s.notifications[i].id==m.watch_services.notifications[j].id){seen=true;break;}
-     if(!seen&&!offline_cues.fired(s.notifications[i].offline_key)){notice_banner_ms=4000;break;}
+     if(!seen&&!offline_cues.fired(s.notifications[i].offline_key)){notice_banner_ms=4000;notice_wake_pending=true;break;}
    }
  }
  m.watch_services=s;m.watch_services_seq=seq;

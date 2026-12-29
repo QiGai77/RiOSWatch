@@ -276,6 +276,7 @@ int run_line(const std::string& line,bool demo){
   else if(op=="gateway-chat"){if(!gateway||!gateway->chat(strarg(in)))throw std::runtime_error("chat unavailable");advance_app(50);}
   else if(op=="gateway-chat-sync"){if(!gateway||!gateway->chat_sync())throw std::runtime_error("chat timeout");advance_app(50);}
   else if(op=="assert-online"){int v=arg<int>(in);assert_true(rio_app_model()->online==(v!=0),"gateway online");}
+  else if(op=="assert-notice-wake"){auto n=arg<int>(in);assert_true(rio_app_take_notice_wake()==(n!=0),"one-shot online notice wake");}
   else if(op=="assert-offline-cues"){auto n=arg<unsigned>(in);assert_true(rio_app_model()->offline_cue_count==n,"cached generic offline cues");}
   else if(op=="assert-offline-alert"){auto n=arg<int>(in);assert_true(rio_app_model()->offline_ringing==(n!=0),"offline reminder alert");}
   else if(op=="assert-approval"){uint32_t id=arg<uint32_t>(in);const auto*m=rio_app_model();assert_true(id?(m->approval_valid&&m->approval.id==id):!m->approval_valid,"approval id");}
@@ -331,6 +332,7 @@ int run_line(const std::string& line,bool demo){
   else if(op=="assert-alarm-ringing"){int n=arg<int>(in);assert_true(rio_app_model()->alarm_ringing==(n!=0),"alarm ringing");}
   else if(op=="assert-timer-ringing"){int n=arg<int>(in);assert_true(rio_app_model()->timer_ringing==(n!=0),"timer ringing");}
   else if(op=="assert-stopwatch"){int n=arg<int>(in);assert_true(rio_app_model()->stopwatch_seconds==unsigned(n),"stopwatch");}
+  else if(op=="assert-dnd"){int n=arg<int>(in);assert_true(rio_app_model()->dnd==(n!=0),"do not disturb");}
   else if(op=="assert-muted"){int n=arg<int>(in);assert_true(rio_app_model()->muted==(n!=0),"mute");}
   else if(op=="assert-alarm-enabled"){int n=arg<int>(in);assert_true(rio_app_model()->alarm_enabled==(n!=0),"alarm enabled");}
   else if(op=="assert-alarm-minutes"){int n=arg<int>(in);assert_true(rio_app_model()->alarm_minutes==unsigned(n),"alarm minutes");}

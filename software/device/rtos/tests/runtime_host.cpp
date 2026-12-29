@@ -27,7 +27,7 @@ std::atomic<unsigned> fitness_attempts{0},saved_health_count{0};
 std::atomic<unsigned> prefs_attempts{0},saved_volume{0};
 std::atomic<unsigned> gateway_starts{0};std::atomic<bool> requested_reconnect{false},fixture_gateway_running{false};
 std::atomic<unsigned> panel_dim{0},panel_off{0},panel_off_zero{0},panel_active{0},touch_forwarded{0};
-std::atomic<bool> offline_cue_fixture{false},offline_cue_dnd_fixture{false};
+std::atomic<bool> offline_cue_fixture{false},offline_cue_dnd_fixture{false},online_notice_fixture{false};
 std::atomic<bool> touch_pressed{false};RioDeviceTouch actual_touch=nullptr;void* actual_touch_ctx=nullptr;
 std::atomic<unsigned> tone_chunks{0};
 std::set<std::string> tts_ids;
@@ -37,6 +37,7 @@ extern "C" {
 bool rio_device_init(const RioDeviceConfig* cfg){owner=std::this_thread::get_id();if(power_idle_mode){actual_touch=cfg->touch;actual_touch_ctx=cfg->driver_ctx;}model={};model.brightness=80;model.volume=50;fitness.init();return true;}
 const RioModel* rio_app_model(){assert_ui();return &model;}
 bool rio_app_take_reconnect_request(){assert_ui();return requested_reconnect.exchange(false);}
+bool rio_app_take_notice_wake(){assert_ui();return online_notice_fixture.exchange(false)&&!offline_cue_dnd_fixture.load();}
 RioDailySettings rio_app_get_daily_settings(){assert_ui();return settings;}
 bool rio_app_set_daily_settings(RioDailySettings s){assert_ui();settings=s;model.brightness=s.brightness;model.volume=s.volume;model.muted=s.muted;model.onboarding_done=s.onboarding_done!=0;return true;}
 void rio_app_set_daily_capabilities(bool,bool,bool,bool err){assert_ui();model.prefs_storage_error=err;}
@@ -208,6 +209,14 @@ int main(int argc,char** argv){
   offline_cue_dnd_fixture=true;offline_cue_fixture=true;vTaskDelay(180);
   assert(panel_active.load()==wake_count&&alert_on==0);
   offline_cue_fixture=false;offline_cue_dnd_fixture=false;vTaskDelay(100);
+  // A fresh online notice uses the same one-shot display wake policy;
+  // no sound, no repeated wake when the notice is still unread.
+  active=panel_active.load();auto off_before=panel_off_zero.load();online_notice_fixture=true;
+  until_impl([&]{return panel_active.load()>active;},"online notice wake",1500);
+  auto online_wake_count=panel_active.load();until_impl([&]{return panel_off_zero.load()>off_before;},"online notice subsequent idle off",3200);
+  vTaskDelay(180);assert(panel_active.load()==online_wake_count&&alert_on==0);
+  offline_cue_dnd_fixture=true;online_notice_fixture=true;vTaskDelay(180);assert(panel_active.load()==online_wake_count&&alert_on==0);
+  offline_cue_dnd_fixture=false;vTaskDelay(100);
   active=panel_active.load();
   touch_pressed=true;
   until([&]{return panel_active.load()>active;});

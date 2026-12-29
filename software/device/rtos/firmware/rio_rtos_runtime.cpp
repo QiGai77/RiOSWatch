@@ -168,7 +168,10 @@ void update_outputs(uint32_t now){
  // the idle LCD is dark. Wake once on its rising edge, silently; do not pin
  // the display on, since the cached cue still needs gateway verification.
  const bool offline_cue=m->offline_ringing&&!m->dnd;
- if(active||(offline_cue&&!last_offline_cue))user_activity=now;
+ // A fresh online completion/reminder banner also wakes the dark LCD once.
+ // Do not hold the display on while an unread item remains in the inbox.
+ const bool online_notice=rio_app_take_notice_wake();
+ if(active||(offline_cue&&!last_offline_cue)||online_notice)user_activity=now;
  last_offline_cue=offline_cue;
  bool awake=active||!c.idle_timeout_ms||now-user_activity<c.idle_timeout_ms;
  uint8_t brightness=m->flashlight?100:m->brightness;
