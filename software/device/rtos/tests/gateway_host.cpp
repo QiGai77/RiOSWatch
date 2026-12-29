@@ -38,7 +38,7 @@ std::atomic<uint32_t> remote_epoch{77},snapshots{0},watch_polls{0};
 std::atomic<unsigned> cancel_calls{0};
 std::atomic<unsigned> document_calls{0},document_results{0},document_returned{0},image_calls{0},image_results{0},image_returned{0},image_errors{0};
 std::atomic<bool> release_document{false},malformed_image{false};
-bool slow_document_mode=false,slow_image_mode=false,priority_mode=false,schedule_mode=false,plan_unknown_mode=false,phone_priority_mode=false,task_receipt_mode=false;
+bool slow_document_mode=false,slow_image_mode=false,priority_mode=false,schedule_mode=false,plan_unknown_mode=false,phone_priority_mode=false,task_receipt_mode=false,slow_weather_mode=false;
 std::atomic<bool> watch_blocked{false},release_watch{false};
 std::atomic<unsigned> stop_http_calls{0},approval_http_calls{0},approval_receipts{0},weather_calls{0},weather_before_controls{0},phone_http_calls{0},weather_before_phone{0};
 std::atomic<bool> gateway_up{true},manual_request{false},malformed_snapshot_mime{false},snapshot_read_timeout{false};
@@ -105,7 +105,8 @@ FixtureReply fixture_request(const std::string& url,const std::string& method,co
    return json(R"({"session_epoch":77,"root_id":"0123456789abcdef0123456789abcdef"})");
  }
  if(path=="/v1/watch/weather/refresh"){
-   assert((priority_mode||phone_priority_mode)&&method=="POST");++weather_calls;
+   assert((priority_mode||phone_priority_mode||slow_weather_mode)&&method=="POST");++weather_calls;
+   if(slow_weather_mode){std::unique_lock<std::mutex> lock(request_lock);request_cv.wait_for(lock,std::chrono::seconds(2),[]{return release_watch.load();});}
    if(phone_priority_mode){if(!phone_http_calls.load())++weather_before_phone;}
    else if(!stop_http_calls.load()||!approval_http_calls.load())++weather_before_controls;
    return json(R"({"ok":true})");
@@ -255,6 +256,13 @@ int main(int argc,char** argv){
   until([]{return image_results==1;});assert(image_errors==1&&image_calls==2);
   rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
   puts("PASS MCU malformed legacy preview sends failure receipt; explicit retry succeeds");return 0;
+ }
+ if(argc==2&&!strcmp(argv[1],"slow_weather_control")){
+  slow_weather_mode=true;assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq;});
+  ui_hook(RIO_ACT_APP_ACTION,(uint32_t(RIO_APP_WEATHER)<<16)|1,ui_context);until([]{return weather_calls==1;});
+  ui_hook(RIO_ACT_STOP,7,ui_context);until([]{return ui_actions==1;},700);assert(!release_watch);
+  release_watch=true;request_cv.notify_all();rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
+  puts("PASS MCU blocked weather refresh does not delay task Stop");return 0;
  }
  if(argc==2&&!strcmp(argv[1],"task_receipts")){
   task_receipt_mode=true;assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq;});

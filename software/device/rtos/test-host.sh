@@ -36,6 +36,7 @@ g++ -std=c++17 -O2 -pthread -I../../include -Itests/gateway_shim -Itests/shim -I
 "$out/gateway" image_error
 "$out/gateway" image_oom
 "$out/gateway" task_receipts
+"$out/gateway" slow_weather_control
 "$out/gateway" control_priority
 "$out/gateway" schedule_identity
 "$out/gateway" schedule_timeout

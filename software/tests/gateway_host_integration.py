@@ -140,9 +140,11 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
             process.stdin.write("\n".join(["dispatch APP_ACTION 65537"]*16+["dispatch TASKS",f"dispatch SELECT_TASK {tid}",f"dispatch STOP {tid}",f"snapshot {marker.name}"])+"\n");process.stdin.flush()
             deadline=time.monotonic()+2
             while not marker.exists() and process.poll() is None and time.monotonic()<deadline:time.sleep(.01)
-            assert marker.exists(),"queued control marker missing";weather_release.set();deadline=time.monotonic()+2
+            assert marker.exists(),"queued control marker missing";deadline=time.monotonic()+.9
             while state(tid)!="cancelled" and time.monotonic()<deadline:time.sleep(.025)
-            assert state(tid)=="cancelled" and not weather_before_stop,(state(tid),weather_before_stop)
+            assert state(tid)=="cancelled" and not weather_release.is_set(),"in-flight weather request starved actual task Stop"
+            weather_release.set()
+            assert not weather_before_stop,weather_before_stop
             stdout,stderr=process.communicate(f"gateway-sync\nassert-task-state {tid} CANCELLED\nquit\n",timeout=10);assert process.returncode==0,stdout+stderr
             print("PASS actual native Stop wins over saturated auxiliary weather queue")
         finally:

@@ -21,7 +21,7 @@ struct Config {char ssid[33],password[65],origin[160],ca[4096],token[257];};
 struct Event {uint32_t remote,local,task,nonce,generation;bool resume,approval;char digest[65];RioAction action;uint32_t parent;char key[65];uint8_t volume;bool playing,paused;RioDocRequest document;};
 struct Result {enum Type:uint8_t{Lost,Snap,Ack} type;uint32_t generation;rio_wire::Snap snap;Event event;bool accepted,unconfirmed;};
 Config cfg{};
-QueueHandle_t events=nullptr,results=nullptr,previews=nullptr,watches=nullptr,documents=nullptr,chatq=nullptr,chat_replies=nullptr,cancelq=nullptr,wakeq=nullptr,doc_events=nullptr,control_events=nullptr;
+QueueHandle_t events=nullptr,results=nullptr,previews=nullptr,watches=nullptr,documents=nullptr,chatq=nullptr,chat_replies=nullptr,cancelq=nullptr,wakeq=nullptr,doc_events=nullptr,control_events=nullptr,weather_events=nullptr;
 struct ChatJob {uint32_t local,generation,remote,turn;char text[513];bool profile=false;uint32_t action_id=0,action_origin=0;};
 struct ChatReply {uint32_t local,generation,remote,turn;bool ok;char text[RIO_CHAT_TEXT],status[64];};
 struct CancelJob {uint32_t remote;uint8_t tries;char rid[80];};
@@ -62,7 +62,7 @@ BaseType_t enqueue_event(const Event& e,bool priority=false){
  auto q=priority?control_events:events;if(!q)return pdFAIL;
  auto rc=xQueueSend(q,&e,0);if(rc==pdPASS)wake_gateway();return rc;
 }
-void reset_events(){if(events)xQueueReset(events);if(control_events)xQueueReset(control_events);}
+void reset_events(){if(events)xQueueReset(events);if(control_events)xQueueReset(control_events);if(weather_events)xQueueReset(weather_events);}
 
 void wait_gateway(uint32_t ms){uint8_t flag=0;auto ticks=pdMS_TO_TICKS(ms);if(!ticks)ticks=1;if(wakeq)(void)xQueueReceive(wakeq,&flag,ticks);else vTaskDelay(ticks);}
 bool chat_current(const ChatJob* job){return live.load()&&(!job||(job->generation==generation.load()&&job->turn==chat_active_turn.load()));}
@@ -220,7 +220,13 @@ void chat_worker(void*){
  // TLS worker to the ESP32-S3. Chat remains preferred when both are queued.
  while(live.load()){
    ChatJob j{};if(xQueueReceive(chatq,&j,pdMS_TO_TICKS(100))==pdPASS){run_chat_job(j);continue;}
-   Event e{};if(xQueueReceive(doc_events,&e,0)==pdPASS){if(e.action==RIO_ACT_OPEN_ATTACHMENT)run_image_job(e);else run_doc_job(e);}
+   Event e{};if(xQueueReceive(doc_events,&e,0)==pdPASS){if(e.action==RIO_ACT_OPEN_ATTACHMENT)run_image_job(e);else run_doc_job(e);continue;}
+   if(xQueueReceive(weather_events,&e,0)==pdPASS&&live.load()&&e.generation==generation.load()){
+      // Weather metadata refresh does not share the task-control snapshot buffer.
+      auto* buf=(char*)heap_caps_malloc(rio_wire::TASK_BODY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+      if(!buf)buf=(char*)heap_caps_malloc(rio_wire::TASK_BODY,MALLOC_CAP_8BIT);
+      if(buf){size_t got=0;int code=0;(void)http("/v1/watch/weather/refresh","{}",buf,got,code,e.remote);heap_caps_free(buf);}
+   }
  }
  chat_worker_running.store(false);vTaskDelete(nullptr);
 }
@@ -264,7 +270,9 @@ void worker(void* context){
          if(online)cancel_plans(epoch,body);
          if(e.action==RIO_ACT_APP_ACTION&&e.task==((uint32_t(RIO_APP_WEATHER)<<16)|1)){
            if(online&&e.remote==epoch&&e.generation==generation.load()){
-             size_t got=0;int code=0;(void)http("/v1/watch/weather/refresh","{}",body,got,code,e.remote);
+             // Preserve control priority, then forward bounded ordinary
+             // refresh work to the existing chat/document worker.
+             (void)xQueueSend(weather_events,&e,0);
            }
            continue;
          }
@@ -475,8 +483,8 @@ bool rio_esp_gateway_start(const RioEspGatewayConfig& input){
  if(!events)events=xQueueCreate(4,sizeof(Event));if(!control_events)control_events=xQueueCreate(4,sizeof(Event));if(!results)results=xQueueCreate(4,sizeof(Result));
  if(!wakeq)wakeq=xQueueCreate(1,sizeof(uint8_t));if(!wakeq)return false;
  if(!chatq)chatq=xQueueCreate(1,sizeof(ChatJob));if(!chat_replies)chat_replies=xQueueCreate(1,sizeof(ChatReply));if(!cancelq)cancelq=xQueueCreate(8,sizeof(CancelJob));if(!chatq||!chat_replies||!cancelq)return false;if(!previews)previews=xQueueCreate(1,sizeof(Preview));if(!watches)watches=xQueueCreate(1,sizeof(Services*));if(!documents)documents=xQueueCreate(1,sizeof(DocReply*));
- if(!doc_events)doc_events=xQueueCreate(1,sizeof(Event));
- if(!events||!control_events||!results||!previews||!watches||!documents||!doc_events)return false;
+ if(!doc_events)doc_events=xQueueCreate(1,sizeof(Event));if(!weather_events)weather_events=xQueueCreate(4,sizeof(Event));
+ if(!events||!control_events||!results||!previews||!watches||!documents||!doc_events||!weather_events)return false;
  // Prefer external RAM to keep internal RAM available for TLS/task stacks.
  // A missing mandatory response buffer is a synchronous startup failure,
  // rather than an apparently started worker that silently exits offline.

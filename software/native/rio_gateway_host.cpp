@@ -185,7 +185,7 @@ struct RioGatewayHost::Impl {
     struct Ack {uint32_t epoch,id,nonce;bool accepted;bool approval=false,unconfirmed=false;};
     struct Preview {uint32_t epoch,task_id,attachment_id,nonce;uint16_t w,h;std::string pixels;};
     std::string base,token;std::mutex mutex;std::condition_variable cv;
-    std::deque<Event> events,control_events;std::deque<Ack> acks;struct DocResponse {rio_doc_wire::Result result;std::string pixels;uint32_t remote;};std::optional<DocResponse> doc_response;std::optional<Preview> preview;std::optional<Snap> pending;Result result=Result::Waiting;
+    std::deque<Event> events,control_events,weather_work;std::deque<Ack> acks;struct DocResponse {rio_doc_wire::Result result;std::string pixels;uint32_t remote;};std::optional<DocResponse> doc_response;std::optional<Preview> preview;std::optional<Snap> pending;Result result=Result::Waiting;
     uint64_t received=0,consumed=0;uint32_t applied_epoch=0,applied_seq=0,local_epoch=0,retained_epoch=0;
     uint64_t requests=0;std::string nonce;uint32_t watch_seq=0,next_watch_id=0;
     std::map<std::string,uint32_t> notice_ids,track_ids;
@@ -208,7 +208,7 @@ struct RioGatewayHost::Impl {
         cancel_worker=std::thread([this]{run_chat_cancel();});
     }
     ~Impl(){
-        {std::lock_guard lk(mutex);terminate=true;cancel_chat.store(true);events.clear();control_events.clear();doc_work.reset();}
+        {std::lock_guard lk(mutex);terminate=true;cancel_chat.store(true);events.clear();control_events.clear();weather_work.clear();doc_work.reset();}
         cv.notify_all();if(worker.joinable())worker.join();if(chat_worker.joinable())chat_worker.join();if(cancel_worker.joinable())cancel_worker.join();
 #ifndef _WIN32
         curl_global_cleanup();
@@ -467,10 +467,15 @@ struct RioGatewayHost::Impl {
             Chat c;std::optional<Event> document;
             // Match target MCU: long previews share the bounded chat worker,
             // never the task/approval control and snapshot polling worker.
-            {std::unique_lock lk(mutex);cv.wait(lk,[&]{return terminate||chat_work.has_value()||doc_work.has_value();});if(terminate)return;
+            {std::unique_lock lk(mutex);cv.wait(lk,[&]{return terminate||chat_work.has_value()||doc_work.has_value()||!weather_work.empty();});if(terminate)return;
              if(chat_work){c=std::move(*chat_work);chat_work.reset();}
-             else{document=std::move(doc_work);doc_work.reset();}}
-            if(document){if(document->action==RIO_ACT_OPEN_ATTACHMENT)run_image_preview(*document);else run_document(*document);continue;}
+             else if(doc_work){document=std::move(doc_work);doc_work.reset();}
+             else{document=std::move(weather_work.front());weather_work.pop_front();}}
+            if(document){
+              if(document->action==RIO_ACT_OPEN_ATTACHMENT)run_image_preview(*document);
+              else if(document->action==RIO_ACT_APP_ACTION){json data=json::object();(void)request("/v1/watch/weather/refresh",&data,document->remote_epoch,15000);}
+              else run_document(*document);continue;
+            }
             json body={{"request_id",c.rid},{"conversation_id","watch-"+nonce+"-"+std::to_string(c.origin_epoch?c.origin_epoch:c.local_epoch)},{"message",c.text},{"session_epoch",c.remote_epoch}};
             const bool attempted=!cancel_chat.load();
             auto r=attempted?request(c.profile?(c.text.rfind("action\n",0)==0?"/v1/watch/action":"/v1/watch/profile"):"/v1/plan",&body,c.remote_epoch,24000,true):Reply{};
@@ -512,7 +517,8 @@ struct RioGatewayHost::Impl {
                   continue;
                 }
                 if(e.action==RIO_ACT_APP_ACTION&&e.id==((uint32_t(RIO_APP_WEATHER)<<16)|1)){
-                  json data=json::object();(void)request("/v1/watch/weather/refresh",&data,e.remote_epoch,15000);continue;
+                  // Auxiliary refresh must never monopolize task/approval I/O.
+                  {std::lock_guard lk(mutex);if(weather_work.size()<12)weather_work.push_back(std::move(e));}cv.notify_all();continue;
                 }
                 if((e.action==RIO_ACT_PHONE_ANSWER||e.action==RIO_ACT_PHONE_HANGUP)&&!e.watch_id.empty()){
                   json data={{"request_id",e.request_id},{"action",e.action==RIO_ACT_PHONE_ANSWER?"call.answer":"call.hangup"},{"target_id",e.watch_id},{"value",nullptr}};
@@ -636,7 +642,7 @@ void RioGatewayHost::pump(){
           else{rio_app_set_service_session(nullptr,nullptr,false,i.local_epoch);i.retained_epoch=0;}
         }
         if(!transport){i.retained_epoch=0;rio_app_clear_offline_cues();}
-        {std::lock_guard lk(i.mutex);i.events.clear();i.control_events.clear();i.doc_work.reset();}
+        {std::lock_guard lk(i.mutex);i.events.clear();i.control_events.clear();i.weather_work.clear();i.doc_work.reset();}
         i.notice_ids.clear();i.track_ids.clear();i.online=false;i.applied_epoch=i.applied_seq=0;return;
     }
     if(chat&&i.online&&s->epoch==i.applied_epoch&&chat->local_epoch==i.local_epoch){
@@ -654,7 +660,7 @@ void RioGatewayHost::pump(){
     }
     if(!i.online||s->epoch!=i.applied_epoch){
         i.stop_chat();
-        {std::lock_guard lk(i.mutex);i.events.clear();i.control_events.clear();i.doc_work.reset();}
+        {std::lock_guard lk(i.mutex);i.events.clear();i.control_events.clear();i.weather_work.clear();i.doc_work.reset();}
         if(i.online)rio_app_set_service_session(nullptr,nullptr,false,i.local_epoch);
         if(i.local_epoch==UINT32_MAX)throw std::runtime_error("gateway session epoch exhausted");
         const bool retain=!i.online&&i.retained_epoch&&i.retained_epoch==s->epoch;
