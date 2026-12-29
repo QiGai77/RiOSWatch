@@ -265,6 +265,7 @@ class TestRealHTTP(unittest.TestCase):
         original_open=Path.open
         class BrokenWriter:
             def __init__(self,fp):self.fp=fp
+            def fileno(self):return self.fp.fileno()
             def __enter__(self):return self
             def __exit__(self,*exc):self.fp.close()
             def write(self,raw):
@@ -272,7 +273,7 @@ class TestRealHTTP(unittest.TestCase):
                 raise OSError("fixture disk full after partial output")
         def fault(path,*args,**kwargs):
             fp=original_open(path,*args,**kwargs)
-            if path.parent==taskdir and path.name=="audit.txt" and args and args[0]=="xb":return BrokenWriter(fp)
+            if path.parent==taskdir and path.name.startswith(".artifact-") and args and args[0]=="xb":return BrokenWriter(fp)
             return fp
         with patch.object(Path,"open",fault):
             tid=self.approve(p)
@@ -294,6 +295,65 @@ class TestRealHTTP(unittest.TestCase):
         raw,headers=self.c.request(f"/v1/tasks/{new}/attachments/{new}",raw=True)
         self.assertEqual(hashlib.sha256(raw).hexdigest(),headers["X-SHA256"])
         self.assertIn(b"Synthetic report",raw)
+
+    def _assert_emit_publication_fault(self,mode,name="audit.txt"):
+        p=self.propose([{"op":"compose","prompt":"Synthetic report","inputs":[]},{"op":"emit","input":0,"name":name}])
+        g=self.server.gateway;taskdir=g.run/str(g.next_id);original=Path.open;seen=[]
+        sentinel=b"unrelated private file"
+        manager=g.personal.automations
+        for state in ("completed","failed"):
+            manager.put({"id":"emit-"+state,"title":"Only verified artifact","kind":"hook","event":state,"match":"Workflow","confirm":True})
+        def fault(path,*args,**kwargs):
+            f=original(path,*args,**kwargs)
+            if path.parent!=taskdir or not args or args[0]!="xb" or (path.name!=name and not path.name.startswith(".artifact-")):return f
+            seen.append(path)
+            class BrokenWriter:
+                def __enter__(self):return self
+                def __exit__(self,*exc):f.close()
+                def fileno(self):return f.fileno()
+                def write(self,raw):
+                    if mode=="corrupt":return f.write(b"X"*len(raw))
+                    if mode=="short":return f.write(raw[:4])
+                    # Simulate a different local file replacing the staged
+                    # path after a partial output failure, not a real user file.
+                    f.write(raw[:4]);f.close()
+                    other=path.parent/"replacement-fixture"
+                    with original(other,"xb") as out:out.write(sentinel)
+                    other.replace(path)
+                    raise OSError("synthetic local output replaced")
+            return BrokenWriter()
+        with patch.object(Path,"open",fault):
+            tid=self.approve(p);result=self.wait(tid)
+            deadline=time.monotonic()+3
+            while tid in g.live_workers and time.monotonic()<deadline:time.sleep(.01)
+            self.assertNotIn(tid,g.live_workers)
+        self.assertEqual(len(seen),1);self.assertEqual(len(self.model.calls),1)
+        try:self.c.request(f"/v1/tasks/{tid}/attachments/{tid}",raw=True);download="ok"
+        except ValueError as e:download=str(e)
+        remaining=[(f.name,f.stat().st_size,hashlib.sha256(f.read_bytes()).hexdigest()) for f in taskdir.iterdir()]
+        expected=[(seen[0].name,len(sentinel),hashlib.sha256(sentinel).hexdigest())] if mode=="replacement" else []
+        actual=(result["task"]["state"],result["failed_step"],result["completed_step_count"],result["attachment"] is None,
+                download,remaining,[r["rule_id"] for r in manager.list()["recent"]])
+        self.assertEqual(actual,("failed",1,1,True,"HTTP 404: attachment_not_found",expected,["emit-failed"]))
+        self.assertIsNone(g.attachment_record(tid))
+        retry=self.c.post("/v2/agent/retry",job_id=tid)["proposal"]
+        self.assertEqual(retry["start_index"],1)
+        self.assertEqual(len(self.model.calls),1)
+        new=self.approve(retry);done=self.wait(new)
+        self.assertEqual(done["task"]["state"],"completed")
+        self.assertEqual(len(self.model.calls),1)
+        raw,headers=self.c.request(f"/v1/tasks/{new}/attachments/{new}",raw=True)
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),headers["X-SHA256"])
+        if name.endswith(".docx"):
+            with zipfile.ZipFile(io.BytesIO(raw)) as z:self.assertIn(b"Synthetic report",z.read("word/document.xml"))
+        else:self.assertIn(b"Synthetic report",raw)
+        self.assertTrue((taskdir/".agent-v2-retry-approved").is_file())
+        self.assertEqual([(f.name,f.stat().st_size,hashlib.sha256(f.read_bytes()).hexdigest()) for f in taskdir.iterdir() if f.name!=".agent-v2-retry-approved"],expected)
+
+    def test_emit_equal_length_corrupt_text_requires_retry(self):self._assert_emit_publication_fault("corrupt")
+    def test_emit_equal_length_corrupt_docx_requires_retry(self):self._assert_emit_publication_fault("corrupt","audit.docx")
+    def test_emit_short_write_requires_retry(self):self._assert_emit_publication_fault("short")
+    def test_emit_failed_cleanup_preserves_replaced_file(self):self._assert_emit_publication_fault("replacement")
 
     def test_emit_collision_preserves_existing_file_unattached(self):
         self.model.gate=threading.Event()

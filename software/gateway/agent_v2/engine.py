@@ -9,7 +9,7 @@ import copy, hashlib, hmac, html, io, json, os, re, secrets, sqlite3, threading,
 import urllib.error, zipfile, http.client
 from pathlib import Path
 from xml.sax.saxutils import escape
-from ..rio_gateway import APIError, MAX_TASKS, MAX_ACTIVE, STATES, checked_name, checked_id, safe_open, NoRedirect
+from ..rio_gateway import APIError, MAX_TASKS, MAX_ACTIVE, STATES, checked_name, checked_id, safe_open, NoRedirect, publish_verified_artifact
 from ..lifecycle import RequestLedger
 from ..personal_memory import Memory, MEMORY_ID
 
@@ -459,18 +459,7 @@ class Engine:
                         t=self.g.tasks[tid]
                         while t["state"]=="paused":self.g.cv.wait()
                         if t["state"] not in STATES:return
-                        output=taskdir/filename;created=False
-                        try:
-                            with output.open("xb") as f:
-                                created=True
-                                if f.write(raw)!=len(raw):raise OSError("incomplete artifact write")
-                        except Exception:
-                            # Only remove the file this worker created; an
-                            # existing owner file is never overwritten/deleted.
-                            if created:
-                                try:output.unlink(missing_ok=True)
-                                except OSError:pass
-                            raise
+                        publish_verified_artifact(taskdir/filename,raw)
                         a={"id":tid,"task_id":tid,"is_image":False,"name":filename,"size":len(raw),"sha256":sha(raw)}
                         self.g.attachments[tid]=a
                         t.update(state="completed",progress=100,subtitle="Verified artifact ready",files=1)
