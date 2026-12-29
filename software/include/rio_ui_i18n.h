@@ -126,6 +126,7 @@ static constexpr E table[]={
  {"Speaker busy · voice or alert","扬声器正在用于语音或提醒"},
  {"Speaker busy","扬声器占用中"},
  {"Busy","占用中"},
+ {"Limit reached · Reset","已达上限，请重置"},
  {"Snooze","稍后提醒"},
  {"Stop alarm","关闭闹钟"},
  {"Timers","计时器"},

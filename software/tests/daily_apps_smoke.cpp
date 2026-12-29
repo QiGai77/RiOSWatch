@@ -52,6 +52,16 @@ int main(int argc,char** argv){
  rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_STOPWATCH,3),nullptr);rio_app_tick(1230);CHECK(rio_app_model()->stopwatch_lap_count==1&&rio_app_model()->stopwatch_laps[0]==123);
  rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_STOPWATCH,1),nullptr);rio_app_tick(2000);CHECK(!rio_app_model()->stopwatch_running&&rio_app_model()->stopwatch_seconds==3&&rio_app_model()->stopwatch_centi==23);CHECK(snapshot((out/"waveshare-stopwatch-timing.png").string(),true));
  rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_STOPWATCH,2),nullptr);rio_app_tick(0);
+ // Long-running stopwatch must saturate at its supported display limit
+ // (99:59:59.99), stop honestly, and require reset before starting again.
+ rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_STOPWATCH,1),nullptr);rio_app_tick(0);
+ rio_app_tick(360000150);CHECK(!rio_app_model()->stopwatch_running&&rio_app_model()->stopwatch_seconds==359999&&rio_app_model()->stopwatch_centi==99);
+ CHECK(label_prefix(lv_screen_active(),"Limit reached"));auto* limit_start=label_prefix(lv_screen_active(),"Start");CHECK(limit_start&&lv_obj_has_state(lv_obj_get_parent(limit_start),LV_STATE_DISABLED));
+ CHECK(snapshot((out/"waveshare-stopwatch-limit.png").string(),true));
+ rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_STOPWATCH,1),nullptr);rio_app_tick(0);
+ CHECK(!rio_app_model()->stopwatch_running&&rio_app_model()->stopwatch_centi==99);
+ rio_app_dispatch(RIO_ACT_APP_ACTION,enc(RIO_APP_STOPWATCH,2),nullptr);rio_app_tick(0);
+ CHECK(!rio_app_model()->stopwatch_running&&rio_app_model()->stopwatch_seconds==0&&rio_app_model()->stopwatch_centi==0);
  // Snooze starts at the owner's action, not at the start of the preceding tick.
  auto original_prefs=rio_app_get_daily_settings();auto alarm_prefs=original_prefs;alarm_prefs.alarm_enabled=1;alarm_prefs.alarm_minutes=420;alarm_prefs.last_alarm_day=-1;
  CHECK(rio_app_set_daily_settings(alarm_prefs));CHECK(rio_app_set_utc_time(20800LL*86400+7*3600-1,0));rio_app_tick(1000);CHECK(rio_app_model()->alarm_ringing);

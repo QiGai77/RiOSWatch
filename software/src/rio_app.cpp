@@ -274,7 +274,7 @@ void app_action(uint32_t value){
   else if(op==5)m.timer_ringing=false;
   break;
  case RIO_APP_STOPWATCH:
-  if(op==1)m.stopwatch_running=!m.stopwatch_running;
+  if(op==1){if(m.stopwatch_seconds<359999||m.stopwatch_centi<99)m.stopwatch_running=!m.stopwatch_running;else local_status("Reset stopwatch to start again");}
   else if(op==2){m.stopwatch_running=false;m.stopwatch_seconds=0;stopwatch_ms=0;m.stopwatch_centi=0;m.stopwatch_lap_count=0;m.stopwatch_lap_base=0;std::memset(m.stopwatch_laps,0,sizeof m.stopwatch_laps);}
   else if(op==3&&m.stopwatch_running){uint32_t now=m.stopwatch_seconds*100u+m.stopwatch_centi;if(now>m.stopwatch_lap_base){if(m.stopwatch_lap_count==5){std::memmove(m.stopwatch_laps,m.stopwatch_laps+1,4*sizeof(uint32_t));--m.stopwatch_lap_count;}m.stopwatch_laps[m.stopwatch_lap_count++]=now-m.stopwatch_lap_base;m.stopwatch_lap_base=now;}}
   break;
@@ -797,9 +797,15 @@ void rio_app_tick(uint32_t elapsed_ms){
   if(steps){if(steps>=m.timer_seconds){m.timer_seconds=0;timer_ms=0;m.timer_running=false;m.timer_active=false;m.timer_total_seconds=0;m.timer_ringing=true;}
    else m.timer_seconds-=uint16_t(steps);dirty=true;}
  }
- if(m.stopwatch_running&&m.stopwatch_seconds<359999){
-  uint64_t sum=uint64_t(stopwatch_ms)+elapsed_ms,steps=sum/1000;stopwatch_ms=uint32_t(sum%1000);uint8_t cs=uint8_t(stopwatch_ms/10);if(cs!=m.stopwatch_centi){m.stopwatch_centi=cs;if(m.page==RIO_APP_DETAIL&&m.app==RIO_APP_STOPWATCH)dirty=true;}
-  if(steps){m.stopwatch_seconds=uint32_t(std::min<uint64_t>(359999,uint64_t(m.stopwatch_seconds)+steps));dirty=true;}
+ if(m.stopwatch_running){
+  constexpr uint64_t max_stopwatch_ms=359999990ULL; // 99:59:59.99
+  const uint64_t total=uint64_t(m.stopwatch_seconds)*1000+stopwatch_ms+elapsed_ms;
+  const uint64_t clamped=std::min(total,max_stopwatch_ms);
+  const auto seconds=uint32_t(clamped/1000);stopwatch_ms=uint32_t(clamped%1000);
+  const auto centi=uint8_t(stopwatch_ms/10);
+  if(seconds!=m.stopwatch_seconds||(centi!=m.stopwatch_centi&&m.page==RIO_APP_DETAIL&&m.app==RIO_APP_STOPWATCH))dirty=true;
+  m.stopwatch_seconds=seconds;m.stopwatch_centi=centi;
+  if(total>=max_stopwatch_ms){m.stopwatch_running=false;dirty=true;}
  }
  // The queued input is sampled at this tick. Charge the elapsed interval
  // to the state that existed *before* it, including stopwatch laps/pause,

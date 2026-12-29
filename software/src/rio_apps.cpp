@@ -619,7 +619,7 @@ void update(AppView* a,const RioModel* m){
         for(int i=0;i<4;i++)if(a->art[i])lv_arc_set_value(a->art[i],std::clamp(int(m->stopwatch_seconds)-i*60,0,60)*100/60);
         if(m->stopwatch_seconds>=3600)std::snprintf(buf,sizeof buf,"%u:%02u:%02u",unsigned(m->stopwatch_seconds/3600),unsigned(m->stopwatch_seconds/60%60),unsigned(m->stopwatch_seconds%60));
         else std::snprintf(buf,sizeof buf,"%02u:%02u",unsigned(m->stopwatch_seconds/60),unsigned(m->stopwatch_seconds%60));
-        numeral(a->primary,buf);text(a->secondary,m->stopwatch_running?"Running":"Elapsed time");text(a->action_text,m->stopwatch_running?"Pause":"Start");break;
+        numeral(a->primary,buf);{const bool limited=m->stopwatch_seconds==359999&&m->stopwatch_centi==99;text(a->secondary,limited?"Limit reached · Reset":m->stopwatch_running?"Running":"Elapsed time");text(a->action_text,m->stopwatch_running?"Pause":"Start");control_enabled(lv_obj_get_parent(a->action_text),!limited);}break;
     case RIO_APP_ALARM:
         std::snprintf(buf,sizeof buf,"%02u:%02u",unsigned(m->alarm_minutes%1440/60),unsigned(m->alarm_minutes%60));numeral(a->primary,buf);
         text(a->secondary,m->alarm_ringing?"Alarm ringing":m->alarm_enabled?"Every day • On":"Every day • Off");
