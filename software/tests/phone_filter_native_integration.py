@@ -52,6 +52,34 @@ with tempfile.TemporaryDirectory() as tmp:
             out.mkdir(parents=True,exist_ok=True)
             Image.open(root/"phone-filter.png").convert("RGB").save(out/"phone-filter.png",optimize=True)
         print("PASS native paired HTTP selected keyword -> only important notification -> read acknowledgment")
+        # A previously seen but unread phone notice may temporarily vanish
+        # from the owner's filter, then reappear with the same remote ID.
+        # This must not vibrate/wake twice just because its transient UI ID changed.
+        proc=subprocess.Popen([str(host),"--panel-pixels","--gateway",f"http://127.0.0.1:{srv.server_address[1]}","--interactive"],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        def notice_stage(name,commands):
+            marker=root/name;proc.stdin.write("\n".join(commands+["snapshot "+str(marker)])+"\n");proc.stdin.flush();deadline=time.monotonic()+5
+            while not marker.exists() and proc.poll() is None and time.monotonic()<deadline:time.sleep(.025)
+            assert marker.exists(),name
+        def send_notice(symbol,title):
+            meta={"kind":"notice","package":"org.owner.chat","id":symbol*24,"mode":"metadata"}
+            event(meta);event({**meta,"mode":"selected","title":title,"body":"Review","selected":True})
+        def policy(mode):
+            return request("/v1/personal/phone-alerts",{"settings":{"mode":mode,"packages":[],"keywords":["deadline"],"allow_calls":True},"confirm":True},owner)
+        try:
+            notice_stage("phone-wake-ready.png",["assert-online 1","assert-notifications 1","assert-notice-wake 0"])
+            send_notice("c","New deadline")
+            original=request("/v1/watch/notifications",None,owner)["items"]
+            notice_stage("phone-fresh.png",["gateway-sync","gateway-sync","assert-notifications 2","assert-unread 1","assert-notice-wake 1","assert-notice-wake 0"])
+            policy("off");assert not request("/v1/watch/notifications",None,owner)["items"]
+            notice_stage("phone-filter-off.png",["gateway-sync","gateway-sync","assert-notifications 0"])
+            policy("important");assert request("/v1/watch/notifications",None,owner)["items"]==original
+            notice_stage("phone-restored.png",["gateway-sync","gateway-sync","assert-notifications 2","assert-unread 1","assert-notice-wake 0"])
+            send_notice("d","Another deadline")
+            notice_stage("phone-new.png",["gateway-sync","gateway-sync","assert-notifications 3","assert-unread 2","assert-notice-wake 1","assert-notice-wake 0"])
+            stdout,stderr=proc.communicate("quit\n",timeout=5);assert proc.returncode==0,stdout+stderr
+            print("PASS actual paired notification filter off/on: old unread stays readable, no repeat wake, fresh notice wakes once")
+        finally:
+            if proc.poll() is None:proc.kill();proc.communicate(timeout=5)
         # Synthetic active call is authorized by the fixture. Even with a
         # full auxiliary queue, the exact hangup must reach the local phone
         # approval queue; it must never pretend the call actually ended.

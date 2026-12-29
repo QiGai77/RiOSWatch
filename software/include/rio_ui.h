@@ -35,7 +35,7 @@ typedef struct {RioDataStatus status;float value;} RioServiceNumber;
 #define RIO_WEATHER_HOURS 5
 typedef struct {int64_t utc_seconds;float temperature_c;int16_t weather_code;} RioWeatherHour;
 typedef struct {RioDataStatus status;char location[64],description[96];float temperature_c;int16_t weather_code;uint8_t hourly_count;RioWeatherHour hourly[RIO_WEATHER_HOURS];bool offset_valid;int16_t local_offset_minutes;int64_t sunrise_at,sunset_at;} RioWeather;
-typedef struct {uint32_t id;bool read;char app[48],title[80],body[160],received_at[32]; char offline_key[33];} RioNotification;
+typedef struct {uint32_t id;bool read;char app[48],title[80],body[160],received_at[32]; char offline_key[33];uint64_t wake_identity;} RioNotification;
 typedef struct {uint32_t id,duration_ms;char title[64],artist[64];} RioTrack;
 #define RIO_MAX_EVENTS 4
 typedef struct {char title[80];int64_t starts_at,ends_at;} RioCalendarEvent;

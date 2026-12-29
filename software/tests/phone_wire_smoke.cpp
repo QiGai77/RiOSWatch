@@ -18,6 +18,18 @@ int main(){
  assert(!bad.connected&&!rio_phone_can_answer(&bad));
  auto old=test("");assert(!old.connected&&!rio_phone_can_hangup(&old)&&old.link_state==RIO_PHONE_LINK_UNKNOWN);
  auto connector_test=[&](const std::string& p){auto raw=base+p+"}";IdMap keys{};Watch w{};Parser parser(raw.c_str(),raw.size());assert(parser.watch(w,keys));return w.model;};
+ // Exact MCU watch parser maps a remote notice to a stable opaque wake
+ // identity even when its short-lived local UI mapping is reallocated.
+ auto notice_raw=base;const std::string empty=R"("unread":0,"items":[])";
+ auto position=notice_raw.find(empty);assert(position!=std::string::npos);
+ notice_raw.replace(position,empty.size(),R"("unread":1,"items":[{"id":"ph-fixture-a","source":"phone_notice","app":"Chat","title":"Deadline","body":"","received_at":"now","read":false}])");
+ notice_raw+="}";IdMap map_a{},map_b{};Watch wa{},wb{};
+ map_b.lookup("previous-other-id",false);
+ Parser pa(notice_raw.c_str(),notice_raw.size()),pb(notice_raw.c_str(),notice_raw.size());
+ assert(pa.watch(wa,map_a)&&pb.watch(wb,map_b)&&wa.model.notification_count==1&&wb.model.notification_count==1);
+ assert(wa.model.notifications[0].id!=wb.model.notifications[0].id);
+ assert(wa.model.notifications[0].wake_identity==wb.model.notifications[0].wake_identity&&wa.model.notifications[0].wake_identity==rio_notice_wake_identity("ph-fixture-a"));
+ assert(rio_notice_wake_identity("ph-fixture-a")!=rio_notice_wake_identity("ph-fixture-b"));
  const auto cs=connector_test(R"(,"connectors":{"github":"verified","gmail":"unverified","calendar":"reauthorize_required","drive":"not_configured","mcp":"verified"})");
  assert(cs.connectors[0]==RIO_CONNECTOR_VERIFIED&&cs.connectors[1]==RIO_CONNECTOR_UNVERIFIED&&cs.connectors[2]==RIO_CONNECTOR_REAUTHORIZE&&cs.connectors[3]==RIO_CONNECTOR_NOT_CONFIGURED&&cs.connectors[4]==RIO_CONNECTOR_VERIFIED);
  const auto unsafe=connector_test(R"(,"connectors":{"github":"connected","gmail":true,"calendar":"unavailable","drive":"verified\u0000junk"})");

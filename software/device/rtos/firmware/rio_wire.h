@@ -237,6 +237,7 @@ public:
      if(!string(field(i,"id"),key,sizeof(key)))return false;
      char source[32];if(string(field(i,"source"),source,sizeof source)&&!strcmp(source,"personal_reminder"))(void)rio_offline_notice_key(key,row.offline_key);
      if(!(row.id=ids.lookup(key,false)))continue; // invalid/exhausted ID cannot disable unrelated services
+     row.wake_identity=rio_notice_wake_identity(key);
      if(!boolean(field(i,"read"),row.read)||
        !display(field(i,"app"),row.app,sizeof(row.app),false)||!display(field(i,"title"),row.title,sizeof(row.title),true)||
        !display(field(i,"body"),row.body,sizeof(row.body),false))return false;

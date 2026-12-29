@@ -39,6 +39,19 @@ alignas(4) uint8_t preview_pixels[160*160*2]{};lv_image_dsc_t preview_dsc{};bool
 uint32_t last_epoch=0,task_seq=0,attachment_seq=0,last_approval_id=0,next_request_id=0;
 struct SeenTask {uint32_t id,identity;};SeenTask seen[128]{};unsigned seen_count=0;
 bool chat_draft_invalid=false,voice_reply_recorded=false;
+// A moving visible list must not wake for an unread notification that
+// was already displayed. Keep only opaque identities (bounded LRU).
+uint64_t notice_seen[128]{};unsigned notice_seen_count=0;
+void clear_notice_history(){std::memset(notice_seen,0,sizeof notice_seen);notice_seen_count=0;}
+bool remember_notice(const RioNotification& n){
+ const uint64_t key=n.wake_identity?n.wake_identity:n.id;
+ unsigned i=0;while(i<notice_seen_count&&notice_seen[i]!=key)++i;
+ const bool seen=i<notice_seen_count;
+ if(seen){for(;i+1<notice_seen_count;++i)notice_seen[i]=notice_seen[i+1];--notice_seen_count;}
+ if(notice_seen_count==sizeof notice_seen/sizeof notice_seen[0]){for(i=0;i+1<notice_seen_count;++i)notice_seen[i]=notice_seen[i+1];--notice_seen_count;}
+ notice_seen[notice_seen_count++]=key;return seen;
+}
+
 // A reminder is created by request identity, not by a chat turn. On a
 // verified same-remote transport reconnect keep only bounded submitted
 // request metadata, not the draft bytes. The gateway still compares the
@@ -89,7 +102,7 @@ void clear_service_data(bool retain_schedule=false){
  std::memset(m.chat,0,sizeof m.chat);m.chat_count=0;m.chat_busy=false;m.profile_busy=false;m.chat_model[0]=m.chat_base[0]=m.chat_style[0]=0;m.chat_turn=0;
  std::memset(m.chat_draft,0,sizeof m.chat_draft);std::memset(m.chat_outgoing,0,sizeof m.chat_outgoing);
  std::memset(m.chat_status,0,sizeof m.chat_status);chat_draft_invalid=false;
- next_chat_turn=0;clear_schedule_retries(retain_schedule);++m.chat_session_revision;
+ next_chat_turn=0;clear_schedule_retries(retain_schedule);if(!retain_schedule)clear_notice_history();++m.chat_session_revision;
  if(m.page==RIO_ATTACHMENTS)go(RIO_TASKS);if(m.page==RIO_DOCUMENTS)go(RIO_APPS);task_seq=attachment_seq=last_approval_id=next_request_id=0;seen_count=0;std::memset(seen,0,sizeof seen);
 }
 const RioAttachment* attachment(uint32_t tid,uint32_t id){for(unsigned i=0;i<file_count;++i)if(files[i].task_id==tid&&files[i].id==id)return &files[i];return nullptr;}
@@ -839,7 +852,7 @@ static bool service_session(RioServiceHook h,void*ctx,bool connected,uint32_t ep
 }
 bool rio_app_set_service_session(RioServiceHook h,void*ctx,bool connected,uint32_t epoch){return service_session(h,ctx,connected,epoch,false);}
 bool rio_app_set_service_session_transport(RioServiceHook h,void*ctx,bool connected,uint32_t epoch){return service_session(h,ctx,connected,epoch,true);}
-void rio_app_clear_offline_cues(){clear_cues();if(!m.online)clear_schedule_retries();}
+void rio_app_clear_offline_cues(){clear_cues();if(!m.online){clear_schedule_retries();clear_notice_history();}}
 static bool svc_status(RioDataStatus v){return unsigned(v)<=RIO_DATA_STALE;}
 static bool svc_number(RioServiceNumber n,float lo,float hi){return svc_status(n.status)&&(n.status==RIO_DATA_UNAVAILABLE||(std::isfinite(n.value)&&n.value>=lo&&n.value<=hi));}
 static bool svc_text(const char* s,size_t n){return has_nul(s,n)&&(!*s||visible_text(s,n));}
@@ -869,11 +882,14 @@ bool rio_app_set_watch_services_scoped(uint32_t epoch,uint32_t seq,const RioWatc
  if(s.music_selected_valid&&!svc_track(s.music_selected))return false;
  if(s.music_position_ms>=0&&(!s.music_selected_valid||!s.music_selected.duration_ms||uint64_t(s.music_position_ms)>s.music_selected.duration_ms))return false;
  offline_cues.replace(s.offline_cues,m.civil_time_valid,m.utc_seconds);m.offline_cue_count=offline_cues.count();
- if(!m.dnd&&m.watch_services_seq&&m.watch_services.notifications_status==RIO_DATA_AVAILABLE&&s.notifications_status==RIO_DATA_AVAILABLE){
-   for(unsigned i=0;i<s.notification_count;++i)if(!s.notifications[i].read){
-     bool seen=false;for(unsigned j=0;j<m.watch_services.notification_count;++j)if(s.notifications[i].id==m.watch_services.notifications[j].id){seen=true;break;}
-     if(!seen&&!offline_cues.fired(s.notifications[i].offline_key)){notice_banner_ms=4000;notice_wake_pending=true;break;}
+ if(s.notifications_status==RIO_DATA_AVAILABLE){
+   const bool may_wake=!m.dnd&&m.watch_services_seq&&m.watch_services.notifications_status==RIO_DATA_AVAILABLE;
+   bool fresh=false;
+   for(unsigned i=0;i<s.notification_count;++i){
+     const auto& n=s.notifications[i];const bool seen=remember_notice(n);
+     if(may_wake&&!n.read&&!seen&&!offline_cues.fired(n.offline_key))fresh=true;
    }
+   if(fresh){notice_banner_ms=4000;notice_wake_pending=true;}
  }
  m.watch_services=s;m.watch_services_seq=seq;
  if(s.music_status==RIO_DATA_AVAILABLE&&s.music_selected_valid){strcopy(m.track,s.music_selected.title);strcopy(m.artist,s.music_selected.artist);m.playing=s.music_playing;}else{strcopy(m.track,"");strcopy(m.artist,"");m.playing=false;}

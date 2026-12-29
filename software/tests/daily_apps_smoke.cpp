@@ -121,6 +121,16 @@ int main(int argc,char** argv){
  notices.notifications[1].id=13;CHECK(rio_app_set_watch_services_scoped(1,6,&notices));CHECK(!rio_app_take_notice_wake());
  act(RIO_ACT_TOGGLE_DND);CHECK(!rio_app_model()->dnd);act(RIO_ACT_HOME);
  notices.notifications[1].id=14;CHECK(rio_app_set_watch_services_scoped(1,7,&notices));rio_app_tick(5000);CHECK(!rio_app_take_notice_wake());
+ // Filter/unavailability can remove an unread notification from the
+ // visible list and later assign a different local id. Stable opaque
+ // identity prevents a duplicate wake, but a different notice can wake.
+ notices.notifications[1].id=15;notices.notifications[1].wake_identity=0x123456789abcULL;
+ CHECK(rio_app_set_watch_services_scoped(1,8,&notices));CHECK(rio_app_take_notice_wake());
+ notices.notification_count=1;notices.unread=1;CHECK(rio_app_set_watch_services_scoped(1,9,&notices));
+ notices.notifications[1].id=16;notices.notification_count=2;notices.unread=2;
+ CHECK(rio_app_set_watch_services_scoped(1,10,&notices));CHECK(!rio_app_take_notice_wake());
+ notices.notifications[1].id=17;notices.notifications[1].wake_identity=0x123456789abdULL;
+ CHECK(rio_app_set_watch_services_scoped(1,11,&notices));CHECK(rio_app_take_notice_wake());
  // Long live ASR/voice captions must be UTF-8 safe, and a verified terminal
  // reply remains readable in the existing chat even when speaker output fails.
  CHECK(rio_app_set_conversation_active(1,true));auto voice_turn=rio_app_conversation_id();CHECK(voice_turn);

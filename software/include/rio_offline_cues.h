@@ -19,6 +19,15 @@ static inline bool rio_offline_notice_key(const char* id,char out[33]){
     if(!rio_offline_key_valid(key))return false;
     memcpy(out,key,33);return true;
 }
+/* A bounded local wake-dedup hint, not an authorization ID. This keeps
+ * a stable identity across a transient filter or visible-list rotation
+ * without retaining the remote notification's text or raw identifier. */
+static inline uint64_t rio_notice_wake_identity(const char* id){
+    if(!id||!*id)return 0;
+    uint64_t h=14695981039346656037ULL;
+    for(const unsigned char* p=(const unsigned char*)id;*p;++p)h=(h^*p)*1099511628211ULL;
+    return h?h:1;
+}
 static inline bool rio_offline_plan_valid(const RioOfflinePlan* p){
     if(!p||!p->available||p->count>RIO_MAX_OFFLINE_CUES||p->issued_at<1577836800LL
         ||p->valid_until>4102444799LL||p->valid_until<=p->issued_at||p->valid_until-p->issued_at>RIO_OFFLINE_CUE_HORIZON)return false;

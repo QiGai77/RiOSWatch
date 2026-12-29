@@ -335,7 +335,7 @@ struct RioGatewayHost::Impl {
            if(item.at("received_at").is_string())copy(n.received_at,item.at("received_at"));else if(item.at("received_at").is_number())copy(n.received_at,json(std::to_string(item.at("received_at").get<int64_t>())));
            const auto raw_id=item.at("id").get<std::string>();
            if(item.value("source",std::string())=="personal_reminder")(void)rio_offline_notice_key(raw_id.c_str(),n.offline_key);
-           n.id=watch_id(notice_ids,raw_id);if(!n.id)continue;
+           n.id=watch_id(notice_ids,raw_id);if(!n.id)continue;n.wake_identity=rio_notice_wake_identity(raw_id.c_str());
            bool duplicate=false;for(unsigned k=0;k<w.notification_count;++k)duplicate|=w.notifications[k].id==n.id;
            if(!duplicate)w.notifications[w.notification_count++]=n;
           }catch(const std::exception&){}
