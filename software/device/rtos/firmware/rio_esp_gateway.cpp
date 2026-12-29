@@ -91,7 +91,7 @@ public:
  size_t write(const uint8_t* data,size_t n)override{if(!chat_current(chat)||n>maxlen-used){overflow=true;return 0;}memcpy(buffer+used,data,n);used+=n;return n;}
  int available()override{return 0;}int read()override{return -1;}int peek()override{return -1;}void flush()override{}
 };
-bool http(const char* path,const char* body,char* response,size_t& bytes,int& status,uint32_t epoch=0,size_t limit=rio_wire::TASK_BODY,bool binary=false,rio_doc_wire::Result* document=nullptr,uint32_t timeout_ms=0,bool allow_error_json=false,const ChatJob* chat=nullptr){
+bool http(const char* path,const char* body,char* response,size_t& bytes,int& status,uint32_t epoch=0,size_t limit=rio_wire::TASK_BODY,bool binary=false,rio_doc_wire::Result* document=nullptr,uint32_t timeout_ms=0,bool allow_error_json=false,const ChatJob* chat=nullptr,bool* attempted=nullptr){
  if(!chat_current(chat)||WiFi.status()!=WL_CONNECTED||time(nullptr)<1704067200)return false;
  WiFiClientSecure client;client.setCACert(cfg.ca);client.setHandshakeTimeout(timeout_ms&&timeout_ms<7000?3:7);
  HTTPClient h;h.setConnectTimeout(timeout_ms&&timeout_ms<7000?timeout_ms:7000);h.setTimeout(timeout_ms?timeout_ms:(document?35000:7000));h.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);h.setReuse(false);
@@ -99,7 +99,7 @@ bool http(const char* path,const char* body,char* response,size_t& bytes,int& st
  const char* keys[]={"Content-Type","X-SHA256","X-Width","X-Height","X-RIO-Session","X-Task-ID","X-Attachment-ID","X-Page","X-Pages","X-Zoom","X-Tile-X","X-Tile-Y"};h.collectHeaders(keys,12);
  h.addHeader("Authorization",String("Bearer ")+cfg.token);if(epoch)h.addHeader("X-RIO-Session",String(epoch));
  if(!chat_current(chat)){h.end();return false;}
- if(body){h.addHeader("Content-Type","application/json");status=h.POST((uint8_t*)body,strlen(body));}
+ if(body){h.addHeader("Content-Type","application/json");if(attempted)*attempted=true;status=h.POST((uint8_t*)body,strlen(body));}
  else status=h.GET();
  if(!chat_current(chat)||(status!=200&&!(allow_error_json&&status>=400&&status<600))||!h.header("Content-Type").startsWith(binary?"application/octet-stream":"application/json")){h.end();return false;}
  String sha=h.header("X-SHA256");
@@ -146,15 +146,17 @@ void run_chat_job(const ChatJob& j){
   size_t n=json_escape(j.text,esc,sizeof esc);
   int need=n?snprintf(body.get(),1400,"{\"request_id\":\"%s\",\"session_epoch\":%lu,\"conversation_id\":\"watch-%08lx-%08lx\",\"message\":\"%s\"}",rid,(unsigned long)j.remote,(unsigned long)request_tag,(unsigned long)j.local,esc):0;
   size_t got=0;int status=0;
-  bool sent=need>0&&need<1400&&http(j.profile?(!strncmp(j.text,"action\n",7)?"/v1/watch/action":"/v1/watch/profile"):"/v1/plan",body.get(),reply,got,status,j.remote,rio_wire::MAX_BODY,false,nullptr,24000,true,&j);
+  bool attempted=false;
+  bool sent=need>0&&need<1400&&http(j.profile?(!strncmp(j.text,"action\n",7)?"/v1/watch/action":"/v1/watch/profile"):"/v1/plan",body.get(),reply,got,status,j.remote,rio_wire::MAX_BODY,false,nullptr,24000,true,&j,&attempted);
   char err[48]{};
   auto parser=sent?make_parser(reply,got):ParserPtr{};
-  bool parsed=parser&&parser->chat_reply(r.ok,r.text,sizeof r.text,err,sizeof err,r.status,sizeof r.status);
-  if(!parsed){r.ok=false;strcpy(r.status,"Model unavailable");}
+  bool parsed=parser&&parser->chat_reply(r.ok,r.text,sizeof r.text,err,sizeof err,r.status,sizeof r.status)&&(!r.ok||status==200);
+  const char* unavailable=!j.profile&&attempted?"Plan outcome unconfirmed; check Tasks or schedules":"Model unavailable";
+  if(!parsed){r.ok=false;strcpy(r.status,unavailable);}
   else if(!r.ok){
     if(!strcmp(err,"provider_offline"))strcpy(r.status,"Model not configured");
     else if(!strcmp(err,"conversation_busy"))strcpy(r.status,"Previous request still finishing");
-    else strcpy(r.status,"Model unavailable");
+    else strcpy(r.status,unavailable);
   }else if(!r.status[0])strcpy(r.status,"RIO");
  }else{r.ok=false;strcpy(r.status,"Gateway memory busy");}
  heap_caps_free(reply);

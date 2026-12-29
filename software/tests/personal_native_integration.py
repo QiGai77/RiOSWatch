@@ -9,7 +9,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root=Path(tmp);token=secrets.token_urlsafe(32);srv=serve(root/"work",token,port=0)
     # Let the real gateway commit the first owner action, then lose its reply.
     # The next Save must reuse its identity, not create a second reminder.
-    base=srv.RequestHandlerClass;actions=[];receipts=[];lock=threading.Lock()
+    base=srv.RequestHandlerClass;actions=[];receipts=[];plan_receipts=[];lock=threading.Lock()
     class LoseScheduleReceipt(base):
         def data(self):
             data=super().data()
@@ -17,6 +17,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 with lock:actions.append((data["request_id"],data["message"]))
             return data
         def send_json(self,status,value):
+            if self.path=="/v1/plan" and status==200:
+                with lock:plan_receipts.append(value)
+                self.close_connection=True;self.connection.shutdown(socket.SHUT_RDWR);return
             if self.path=="/v1/watch/action" and status==200:
                 with lock:
                     receipts.append(value);first=len(receipts)==1
@@ -48,6 +51,16 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len(actions)==2 and actions[0]==actions[1] and len(receipts)==2,actions
         assert len(srv.gateway.personal.automations.list()["rules"])==1
         print("PASS native 412 reminder: actual gateway commit, lost response, same request identity, one durable rule")
+        # A free-form plan can execute a real quick reminder before losing
+        # the response. The watch must not misreport model failure or replay it.
+        plan=root/"lost-plan.txt";plan.write_text('assert-online 1\ngateway-chat "remind me in 1 min to voice-link fixture"\ngateway-chat-sync\ngateway-sync\nassert-chat-last 2 "Plan outcome unconfirmed; check Tasks or schedules"\nsnapshot plan-unconfirmed.png\nquit\n')
+        lost=subprocess.run([str(host),"--panel-pixels","--gateway",f"http://127.0.0.1:{srv.server_address[1]}","--script",str(plan)],cwd=root,env=env,capture_output=True,text=True,timeout=35)
+        assert lost.returncode==0,lost.stdout+lost.stderr
+        assert len(plan_receipts)==1 and len([r for r in srv.gateway.personal.reminders.list() if r["title"]=="voice-link fixture"])==1
+        if out:
+            import shutil
+            shutil.copyfile(root/"plan-unconfirmed.png",out/"plan-unconfirmed.png")
+        print("PASS native 412 chat: actual quick reminder committed before lost response, explicit unconfirmed notice without replay")
         # Real localhost connection loss. Only the opted-in opaque cue survives the
         # ordinary epoch-scoped service data wipe. Clock progression is native simulated
         # elapsed time, not a claim about an asleep physical watch.

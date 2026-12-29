@@ -412,13 +412,17 @@ struct RioGatewayHost::Impl {
             Chat c;
             {std::unique_lock lk(mutex);cv.wait(lk,[&]{return terminate||chat_work.has_value();});if(terminate)return;c=std::move(*chat_work);chat_work.reset();}
             json body={{"request_id",c.rid},{"conversation_id","watch-"+nonce+"-"+std::to_string(c.local_epoch)},{"message",c.text},{"session_epoch",c.remote_epoch}};
-            auto r=cancel_chat.load()?Reply{}:request(c.profile?(c.text.rfind("action\n",0)==0?"/v1/watch/action":"/v1/watch/profile"):"/v1/plan",&body,c.remote_epoch,24000,true);
-            ChatReply result{c.local_epoch,c.turn,false,"Model unavailable"};
-            try{auto j=json::parse(r.body);
+            const bool attempted=!cancel_chat.load();
+            auto r=attempted?request(c.profile?(c.text.rfind("action\n",0)==0?"/v1/watch/action":"/v1/watch/profile"):"/v1/plan",&body,c.remote_epoch,24000,true):Reply{};
+            // A free-form plan may commit a local fast path before losing
+            // its reply. Preserve uncertainty, never suggest blindly retrying.
+            ChatReply result{c.local_epoch,c.turn,false,!c.profile&&attempted?"Plan outcome unconfirmed; check Tasks or schedules":"Model unavailable"};
+            try{auto j=parse_snapshot_json(r.body);
                 if(r.status==200&&j.at("ok").get<bool>()&&j.at("text").is_string()){
                     result.ok=true;result.text=j.at("text").get<std::string>();
                     auto engine=j.value("engine",std::string()),provider=j.value("model_provider",std::string());result.label=rio_model_label(engine.c_str(),provider.c_str());
                 }else if(j.value("error",std::string())=="provider_offline")result.text="Model not configured";
+                else if(j.value("error",std::string())=="conversation_busy")result.text="Previous request still finishing";
             }catch(const std::exception&){}
             {std::lock_guard lk(mutex);chat_reply=std::move(result);chat_busy=false;++chat_done;}
             cv.notify_all();
