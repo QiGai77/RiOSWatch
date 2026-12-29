@@ -1,6 +1,6 @@
-import hashlib, io, json, tempfile, threading, time, unittest, urllib.request, urllib.error, zipfile
+import hashlib, io, json, sqlite3, tempfile, threading, time, unittest, urllib.request, urllib.error, zipfile
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from ..rio_gateway import serve, APIError
 from .engine import Engine, BraveSearch, Model
 from .api import install
@@ -92,6 +92,69 @@ class TestRealHTTP(unittest.TestCase):
         result=self.c.request("/v2/agent/propose",body)["proposal"]
         self.assertEqual((result["state"],result["job_id"]),("approved",task))
         self.assertEqual(len(self.c.request("/v1/snapshot")["tasks"]),1)
+    def test_modeled_proposal_replay_survives_owner_memory_deletion(self):
+        epoch=self.c.epoch
+        self.c.request("/v2/agent/memory",{"session_epoch":epoch,"id":"selected","text":"Owner fixture","confirm":True,"expected_revision":None})
+        body={"session_epoch":epoch,"request_id":"memory-replay","request":"Draft report","allow_model_planning":True,"memory_ids":["selected"]}
+        first=self.c.request("/v2/agent/propose",body)["proposal"]
+        self.c.decide(first["proposal_id"],first["digest"],"reject")
+        rev=self.c.request("/v2/agent/memory")["notes"][0]["revision"]
+        self.c.request("/v2/agent/memory/delete",{"session_epoch":epoch,"id":"selected","confirm":True,"expected_revision":rev})
+        self.assertFalse(self.c.request("/v2/agent/memory")["notes"])
+        replay=self.c.request("/v2/agent/propose",body)["proposal"]
+        self.assertEqual((replay["proposal_id"],replay["state"]),(first["proposal_id"],"rejected"))
+        with self.assertRaisesRegex(ValueError,"request_conflict"):
+            self.c.request("/v2/agent/propose",dict(body,request="Different request"))
+        self.assertEqual(len(self.model.calls),1)
+        # A genuinely new missing-memory request remains retryable after the
+        # owner restores the selected note; no provider call occurred yet.
+        fresh=dict(body,request_id="new-memory")
+        with self.assertRaisesRegex(ValueError,"memory_not_found"):
+            self.c.request("/v2/agent/propose",fresh)
+        self.assertEqual(len(self.model.calls),1)
+        self.c.request("/v2/agent/memory",{"session_epoch":epoch,"id":"selected","text":"Restored fixture","confirm":True,"expected_revision":None})
+        self.assertEqual(self.c.request("/v2/agent/propose",fresh)["proposal"]["state"],"pending")
+        self.assertEqual(len(self.model.calls),2)
+
+    def test_model_memory_storage_failure_before_dispatch_is_retryable(self):
+        epoch=self.c.epoch
+        self.c.request("/v2/agent/memory",{"session_epoch":epoch,"id":"selected","text":"Owner fixture","confirm":True,"expected_revision":None})
+        body={"session_epoch":epoch,"request_id":"memory-lock","request":"Draft report","allow_model_planning":True,"memory_ids":["selected"]}
+        blocker=sqlite3.connect(self.engine.memory.db)
+        blocker.execute("BEGIN EXCLUSIVE")
+        try:
+            with self.assertRaisesRegex(ValueError,"HTTP 503: memory_storage_unavailable"):
+                self.c.request("/v2/agent/propose",body)
+            self.assertFalse(self.model.calls)
+            with self.assertRaisesRegex(ValueError,"HTTP 503: memory_storage_unavailable"):
+                self.c.request("/v2/agent/memory")
+        finally:blocker.rollback();blocker.close()
+        self.assertEqual(self.c.request("/v2/agent/propose",body)["proposal"]["state"],"pending")
+        self.assertEqual(len(self.model.calls),1)
+
+    def test_approved_workflow_worker_creation_failure_supports_exact_retry(self):
+        proposal=self.propose([{"op":"text","text":"fixture"},{"op":"emit","input":0,"name":"audit.txt"}])
+        gateway=self.server.gateway
+        original=gateway._start_worker
+        def fail_start(*args,**kwargs):
+            # Exercise the real worker registration and failure branch;
+            # patch start only during registration, not HTTP server threads.
+            with patch.object(threading.Thread,"start",side_effect=RuntimeError("fixture worker unavailable")):
+                original(*args,**kwargs)
+        with patch.object(gateway,"_start_worker",side_effect=fail_start):
+            tid=self.approve(proposal)
+        failed=self.wait(tid)
+        self.assertEqual(failed["task"]["state"],"failed")
+        self.assertEqual(failed["error"],"worker_unavailable")
+        self.assertEqual(failed["failed_step"],0)
+        self.assertEqual(failed["completed_step_count"],0)
+        self.assertIsNone(gateway.attachment_record(tid))
+        retry=self.c.post("/v2/agent/retry",job_id=tid)["proposal"]
+        self.assertEqual(retry["start_index"],0)
+        recovered=self.approve(retry)
+        self.assertEqual(self.wait(recovered)["task"]["state"],"completed")
+        self.assertFalse(self.model.calls)
+
     def test_v2_rejects_nonfinite_and_duplicate_json(self):
         path=self.url+"/v2/agent/propose"
         headers={"Authorization":"Bearer "+TOKEN,"X-RIO-Session":str(self.c.epoch),"Content-Type":"application/json"}

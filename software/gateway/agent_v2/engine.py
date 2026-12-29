@@ -5,7 +5,7 @@ plans and retries) needs an exact digest approval. Model outputs are file conten
 not tool calls. No implicit network traffic, shell, or provider-side file upload.
 """
 from __future__ import annotations
-import copy, hashlib, hmac, html, io, json, os, re, secrets, threading, time, urllib.request, urllib.parse
+import copy, hashlib, hmac, html, io, json, os, re, secrets, sqlite3, threading, time, urllib.request, urllib.parse
 import urllib.error, zipfile, http.client
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -315,11 +315,21 @@ class Engine:
         if modeled:
             if data["allow_model_planning"] is not True:err("model_approval_required",403)
             string(data["request"],4096)
-            # Selected notes are intentionally sent only for this planning request.
-            mem=self.memory.select(data["memory_ids"])
         with self.g.cv:
             sig,prior=self._begin("propose",rid,data)
             if prior is not None:return self._proposal_replay(prior)
+        if modeled:
+            # An exact replay is a local receipt lookup, not a fresh read or
+            # disclosure of memory. For a new request, capture selected notes
+            # outside the gateway lock. Validation/storage failure before any
+            # provider call releases only this reservation for safe retry.
+            try:mem=self.memory.select(data["memory_ids"])
+            except APIError:
+                with self.g.cv:self.requests.pop(rid,None)
+                raise
+            except (sqlite3.Error,OSError):
+                with self.g.cv:self.requests.pop(rid,None)
+                err("memory_storage_unavailable",503)
         try:
             plan=validate_plan(data["workflow"]) if direct else self.model.plan(data["request"],mem,self.search.available)
             with self.g.cv:
@@ -384,6 +394,10 @@ class Engine:
             self.jobs[tid]=job
             self.g.bump()
             self.g._start_worker(tid,self._worker,tid,taskdir)
+            # A failed thread registration is synchronous while cv is held:
+            # no workflow step has run, so preserve an exact retryable prefix.
+            if self.g.tasks[tid]["state"]=="failed":
+                job["error"]="worker_unavailable";job["failed_step"]=start_index
             return tid
     def retry(self,data):
         exact(data,("request_id","session_epoch","job_id"));self.epoch(data["session_epoch"])

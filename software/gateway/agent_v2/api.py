@@ -1,5 +1,5 @@
 """Attach Agent v2 to the existing authenticated RiOS gateway, no new listener."""
-import os, re
+import os, re, sqlite3
 from ..rio_gateway import APIError, decode_request_json
 from ..personal_memory import mutation_condition
 from .engine import Engine, BraveSearch
@@ -56,6 +56,11 @@ def install(server,*,search_key=None,engine=None):
                 if result.get("ok") is False:status=result.get("status",400)
                 self.send_json(status,result)
             except APIError as e:self.send_json(e.status,{"ok":False,"error":e.code})
+            except sqlite3.Error:
+                # Local storage contention must be a bounded, actionable
+                # failure rather than a dropped authenticated HTTP connection.
+                code="memory_storage_unavailable" if self.path.startswith(PREFIX+"/memory") else "agent_storage_unavailable"
+                self.send_json(503,{"ok":False,"error":code})
             except (OSError,TimeoutError):self.close_connection=True
     server.RequestHandlerClass=Handler
     server.agent_v2=agent
