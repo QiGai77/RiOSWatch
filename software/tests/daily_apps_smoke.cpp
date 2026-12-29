@@ -87,7 +87,13 @@ int main(int argc,char** argv){
  CHECK(rio_app_set_service_session(hook,nullptr,true,1));
  RioWatchServices svc{};svc.music_volume=255;svc.music_position_ms=-1;svc.calendar_status=RIO_DATA_AVAILABLE;svc.calendar_count=1;svc.calendar[0]={ "Fixture meeting",1798280700LL,1798281000LL };
  CHECK(rio_app_set_watch_services_scoped(1,1,&svc));
- app(RIO_APP_CALENDAR);tap(233,407,tick);CHECK(rio_app_model()->calendar_agenda);CHECK(snapshot((out/"agenda-fixture.png").string()));
+ app(RIO_APP_CALENDAR);refresh();
+ auto calendar_ring=[](){unsigned n=0;for(int y=345;y<366;++y)for(int x=406;x<426;++x){const uint16_t p=framebuffer()[y*RIO_W+x];if((p&31)>22&&((p>>5)&63)>30)++n;}return n;};
+ const auto ring_month=calendar_ring();CHECK(ring_month>10);
+ tap(233,407,tick);CHECK(rio_app_model()->calendar_agenda);refresh();
+ // Empty agenda scroll viewport must not paint an opaque rectangular
+ // hole into the circular progress ring. Real framebuffer continuity.
+ CHECK(calendar_ring()>=ring_month*9/10);CHECK(snapshot((out/"agenda-fixture.png").string()));CHECK(snapshot((out/"agenda-fixture-412.png").string(),true));
  tap(233,397,tick);CHECK(!rio_app_model()->calendar_agenda);
  app(RIO_APP_WEATHER);tap(233,389,tick);CHECK(!calls.empty()&&calls.back()==std::make_pair(RIO_ACT_APP_ACTION,enc(RIO_APP_WEATHER,1)));
  // Restored alarm day prevents repeated alarm within that minute after reboot.

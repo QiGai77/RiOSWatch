@@ -307,7 +307,11 @@ void timer_glass(AppView* a){
 }
 const char* app_name(RioApp app){for(auto& i:items)if(i.app==app)return i.name;return "Apps";}
 void data_scroll(AppView*a,int y,int h){
- a->scroll=box(a->main,40,y,386,h,BG);lv_obj_add_flag(a->scroll,LV_OBJ_FLAG_SCROLLABLE);lv_obj_add_flag(a->scroll,LV_OBJ_FLAG_SCROLL_MOMENTUM);
+ a->scroll=box(a->main,40,y,386,h,BG);
+ // A rectangular scroll viewport is not a new opaque screen. Its cards
+ // paint their own surfaces; transparent empty space preserves circular
+ // watch rings and prevents rectangular edge gouges on the round panel.
+ lv_obj_set_style_bg_opa(a->scroll,LV_OPA_TRANSP,0);lv_obj_add_flag(a->scroll,LV_OBJ_FLAG_SCROLLABLE);lv_obj_add_flag(a->scroll,LV_OBJ_FLAG_SCROLL_MOMENTUM);
  lv_obj_set_scroll_dir(a->scroll,LV_DIR_VER);lv_obj_set_scrollbar_mode(a->scroll,LV_SCROLLBAR_MODE_ACTIVE);
 }
 void data_rows(AppView*a,bool music){
