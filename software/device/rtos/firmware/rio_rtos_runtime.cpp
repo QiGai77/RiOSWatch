@@ -157,7 +157,7 @@ void fitness_ui_poll(){
     xQueueOverwrite(fitnessq,&fitness_ui);fitness_dirty=true;fitness_revision=fitness_ui.revision;
    }
  }
- rio_app_fitness_storage_status(fitness_allowed.load(),fitness_error.load());
+ rio_app_fitness_storage_status(fitness_allowed.load()&&!fitness_error.load(),fitness_error.load());
 }
 void update_outputs(uint32_t now){
  auto m=rio_app_model();if(!m)return;
@@ -227,7 +227,7 @@ void ui_main(void*){
  if(prefs_allowed.load()&&!rio_app_model()->onboarding_done)rio_app_dispatch(RIO_ACT_OPEN_ONBOARDING,0,nullptr);
  if(fitness_boot_valid&&!rio_app_fitness_restore(fitness_ui.record,sizeof fitness_ui.record)){fitness_allowed=false;fitness_error=true;}
  fitness_revision=rio_app_fitness_revision();
- rio_app_set_gps_sources(c.gps_sources);rio_app_fitness_storage_status(fitness_allowed.load(),fitness_error.load());
+ rio_app_set_gps_sources(c.gps_sources);rio_app_fitness_storage_status(fitness_allowed.load()&&!fitness_error.load(),fitness_error.load());
  if(c.enable_power_policy&&!rio_power_init(&power,c.power,ms_tick(xTaskGetTickCount())))c.enable_power_policy=false;
  if(c.enable_gateway)gateway_started.store(rio_esp_gateway_start(c.gateway));
  TickType_t last=xTaskGetTickCount(),wake=last;user_activity=ms_tick(last);
@@ -312,7 +312,7 @@ void voice_main(void*){
 void sensor_main(void*){
  wait_start();if(!running.load()){sensor_exited=true;vTaskDelete(nullptr);return;}
  TickType_t wake=xTaskGetTickCount();uint32_t last=ms_tick(wake)-SENSOR_PERIOD_MS,last_gps=0;bool gps_active=false;
- unsigned prefs_failures=0;
+ unsigned prefs_failures=0,fitness_failures=0;
  while(running.load()||!ui_exited.load()||save_dirty.load()||fitness_dirty.load()){
   bool live=running.load();uint32_t now=ms_tick(xTaskGetTickCount());
   uint32_t command=live?gps_command.load(std::memory_order_acquire):0;
@@ -341,8 +341,15 @@ void sensor_main(void*){
     }
    }
    if(fitness_dirty.exchange(false)&&xQueueReceive(fitnessq,&fitness_worker,0)==pdPASS&&fitness_allowed.load()){
-    if(rio_fitness::valid_record(fitness_worker.record,sizeof fitness_worker.record)&&c.save_fitness&&c.save_fitness(c.board_ctx,fitness_worker.record,sizeof fitness_worker.record))fitness_writes.fetch_add(1);
-    else {fitness_error=true;fitness_allowed=false;}
+    if(rio_fitness::valid_record(fitness_worker.record,sizeof fitness_worker.record)&&c.save_fitness&&c.save_fitness(c.board_ctx,fitness_worker.record,sizeof fitness_worker.record)){
+     fitness_writes.fetch_add(1);fitness_failures=0;fitness_error=false;
+    }else{
+     fitness_error=true;
+     // Same bounded recovery as settings, but keep the 6 KiB record in the
+     // existing static mailbox/worker buffer, never on the sensor stack.
+     if(++fitness_failures>=3)fitness_allowed=false;
+     else{(void)xQueueSend(fitnessq,&fitness_worker,0);fitness_dirty=true;}
+    }
    }
    if(live&&c.read_clock){ClockView t{};if(c.read_clock(c.board_ctx,&t.sample)&&clock_valid(t.sample)){t.sampled_at=ms_tick(xTaskGetTickCount());xQueueOverwrite(clockq,&t);clock_samples.fetch_add(1);}}
    RioSensorSample v{};if(live&&c.read_sensor&&c.read_sensor(c.sensor_ctx,&v)){if(v.battery_valid&&v.battery>100)v.battery_valid=false;xQueueOverwrite(sensorq,&v);sensors.fetch_add(1);}
@@ -434,4 +441,4 @@ bool rio_rtos_board_emit(void*,RioBoardInput b){
 }
 void rio_rtos_request_stop(){if(running.load()){ptt_desired=false;stop_latched.store(true);}}
 void rio_rtos_shutdown(){shutting=true;ptt_desired=false;running.store(false);}
-RioRtosStats rio_rtos_stats(){return {ticks.load(),overruns.load(),drops.load(),voice_count.load(),sensors.load(),ui_free.load(),voice_free.load(),sensor_free.load(),initialized.load(),gateway_started.load(),voice_available.load(),shutting.load(),ui_exited.load()&&voice_exited.load()&&sensor_exited.load()&&!rio_esp_gateway_worker_active(),prefs_allowed.load()&&!prefs_error.load(),prefs_error.load(),panel_available.load(),alert_available.load(),prefs_writes.load(),clock_samples.load(),fitness_writes.load(),gps_fixes.load(),fitness_allowed.load(),fitness_error.load()};}
+RioRtosStats rio_rtos_stats(){return {ticks.load(),overruns.load(),drops.load(),voice_count.load(),sensors.load(),ui_free.load(),voice_free.load(),sensor_free.load(),initialized.load(),gateway_started.load(),voice_available.load(),shutting.load(),ui_exited.load()&&voice_exited.load()&&sensor_exited.load()&&!rio_esp_gateway_worker_active(),prefs_allowed.load()&&!prefs_error.load(),prefs_error.load(),panel_available.load(),alert_available.load(),prefs_writes.load(),clock_samples.load(),fitness_writes.load(),gps_fixes.load(),fitness_allowed.load()&&!fitness_error.load(),fitness_error.load()};}
