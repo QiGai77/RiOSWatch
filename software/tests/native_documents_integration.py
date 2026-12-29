@@ -21,7 +21,14 @@ with tempfile.TemporaryDirectory(prefix="rios-doc-native-") as t:
             p.draw_rect(fitz.Rect(*rect),color=color,fill=color)
     pdf.save(authorized/"a-report-very-long-filename-for-watch.pdf");pdf.close()
     token=secrets.token_urlsafe(32);s=serve(tmp/"gateway-work",token,port=0,provider=Provider(),step_delay=.02)
-    routes=install(s,authorized);worker=threading.Thread(target=s.serve_forever,daemon=True);worker.start()
+    routes=install(s,authorized);slow_root=threading.Event();root_entered=threading.Event();root_release=threading.Event();handler=s.RequestHandlerClass
+    class DelayDocument(handler):
+        def route(self,method):
+            if method=="GET" and self.path=="/v1/documents/root" and slow_root.is_set():
+                root_entered.set();root_release.wait(8)
+            return super().route(method)
+    s.RequestHandlerClass=DelayDocument
+    worker=threading.Thread(target=s.serve_forever,daemon=True);worker.start()
     base=f"http://127.0.0.1:{s.server_address[1]}";ep=s.gateway.epoch
     def req(path,data=None,auth=token,epoch=ep):
         h={"Authorization":"Bearer "+auth,"X-RIO-Session":str(epoch)}
@@ -88,6 +95,26 @@ with tempfile.TemporaryDirectory(prefix="rios-doc-native-") as t:
             for marker in [(255,0,0),(0,255,0),(0,0,255),(255,0,255)]:
                 assert sum(all(abs(a-b)<=8 for a,b in zip(pixel,marker)) for pixel in pixels)>=25,("full page corner clipped",marker)
 
+        # A real document route can be slow. The actual native 412 simulator
+        # must still send a separately scoped Stop while its file view waits.
+        s.gateway.delay=.35;code,working,_=req("/v1/tasks",{"kind":"generate","name":"slow-doc-task.txt","steps":20,"request_id":"slow-doc-control"});assert code==201
+        working_id=working["task_id"];deadline=time.monotonic()+2
+        while s.gateway.task_record(working_id)["state"]!="running" and time.monotonic()<deadline:time.sleep(.02)
+        assert s.gateway.task_record(working_id)["state"]=="running"
+        slow_root.set();proc=subprocess.Popen([str(host),"--panel-pixels","--gateway",base,"--interactive"],env=dict(os.environ,RIO_GATEWAY_TOKEN=token),cwd=out,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        try:
+            proc.stdin.write(f"assert-online 1\nassert-task-state {working_id} RUNNING\ndispatch APPS\ndispatch DETAIL 19\n");proc.stdin.flush()
+            assert root_entered.wait(5),"native document HTTP not entered"
+            proc.stdin.write(f"dispatch BACK\ndispatch TASKS\ndispatch SELECT_TASK {working_id}\ndispatch STOP {working_id}\n");proc.stdin.flush()
+            deadline=time.monotonic()+1.6
+            while s.gateway.task_record(working_id)["state"]!="cancelled" and time.monotonic()<deadline:time.sleep(.025)
+            assert s.gateway.task_record(working_id)["state"]=="cancelled","slow document blocked real task Stop"
+            assert not root_release.is_set();root_release.set();stdout,stderr=proc.communicate(f"gateway-sync\ngateway-sync\nassert-task-state {working_id} CANCELLED\nassert-page TASKS\nquit\n",timeout=15)
+            assert proc.returncode==0,stdout+stderr
+            print("PASS real slow document request did not delay actual native task Stop")
+        finally:
+            root_release.set();slow_root.clear();s.gateway.delay=.02
+            if proc.poll() is None:proc.kill();proc.communicate()
         # Resource browsing explicitly disabled; task attachment preview remains available.
         with routes.lock:routes.explorer=None
         assert req("/v1/documents/root")[0]==503

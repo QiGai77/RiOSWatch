@@ -193,7 +193,7 @@ struct RioGatewayHost::Impl {
     struct Chat {uint32_t remote_epoch,local_epoch,turn;std::string text,rid;bool profile=false;};
     struct ChatReply {uint32_t local_epoch,turn;bool ok;std::string text;std::string label;};
     struct ChatIdentity {uint32_t remote_epoch,local_epoch,turn;std::string rid;};
-    std::optional<Chat> chat_work;std::optional<ChatReply> chat_reply;std::optional<ChatIdentity> current_chat;
+    std::optional<Chat> chat_work;std::optional<Event> doc_work;std::optional<ChatReply> chat_reply;std::optional<ChatIdentity> current_chat;
     std::deque<ChatIdentity> cancel_work;
     bool chat_busy=false;uint64_t chat_done=0;std::atomic<bool> cancel_chat{false};
     std::thread worker,chat_worker,cancel_worker;
@@ -208,7 +208,7 @@ struct RioGatewayHost::Impl {
         cancel_worker=std::thread([this]{run_chat_cancel();});
     }
     ~Impl(){
-        {std::lock_guard lk(mutex);terminate=true;cancel_chat.store(true);events.clear();}
+        {std::lock_guard lk(mutex);terminate=true;cancel_chat.store(true);events.clear();doc_work.reset();}
         cv.notify_all();if(worker.joinable())worker.join();if(chat_worker.joinable())chat_worker.join();if(cancel_worker.joinable())cancel_worker.join();
 #ifndef _WIN32
         curl_global_cleanup();
@@ -432,10 +432,31 @@ struct RioGatewayHost::Impl {
        (void)request("/v1/plan/cancel",&data,c.remote_epoch,2500);
       }
     }
+    void run_document(const Event& e){
+      DocResponse d{};d.result.request=e.document;d.remote=e.remote_epoch;char path[192],body[180];
+      if(rio_doc_wire::request_path(e.document,e.request_id.c_str(),path,sizeof path,body,sizeof body)){
+        json payload;const json* p=nullptr;if(body[0]){payload=json::parse(body);p=&payload;}
+        auto r=request(path,p,e.remote_epoch,35000);
+        if(r.status==200){
+          if(e.document.op==RIO_DOC_PAGE){
+            rio_doc_wire::FrameHeaders h{r.epoch.c_str(),r.task.c_str(),r.attachment.c_str(),r.page.c_str(),r.pages.c_str(),r.zoom.c_str(),r.x.c_str(),r.y.c_str(),r.width.c_str(),r.height.c_str(),r.sha.c_str()};
+            d.result.ok=rio_doc_wire::frame(d.result,h,e.remote_epoch,r.body.size(),media_is(r,"application/octet-stream")&&sha256_hex(r.body)==r.sha);
+            if(d.result.ok)d.pixels=std::move(r.body);
+          }else if(media_is(r,"application/json"))d.result.ok=rio_doc_wire::decode(d.result,r.body.data(),r.body.size(),e.remote_epoch);
+        }
+      }
+      {std::lock_guard lk(mutex);doc_response=std::move(d);}
+        cv.notify_all();
+    }
     void run_chat(){
         for(;;){
-            Chat c;
-            {std::unique_lock lk(mutex);cv.wait(lk,[&]{return terminate||chat_work.has_value();});if(terminate)return;c=std::move(*chat_work);chat_work.reset();}
+            Chat c;std::optional<Event> document;
+            // Match target MCU: long previews share the bounded chat worker,
+            // never the task/approval control and snapshot polling worker.
+            {std::unique_lock lk(mutex);cv.wait(lk,[&]{return terminate||chat_work.has_value()||doc_work.has_value();});if(terminate)return;
+             if(chat_work){c=std::move(*chat_work);chat_work.reset();}
+             else{document=std::move(doc_work);doc_work.reset();}}
+            if(document){run_document(*document);continue;}
             json body={{"request_id",c.rid},{"conversation_id","watch-"+nonce+"-"+std::to_string(c.local_epoch)},{"message",c.text},{"session_epoch",c.remote_epoch}};
             const bool attempted=!cancel_chat.load();
             auto r=attempted?request(c.profile?(c.text.rfind("action\n",0)==0?"/v1/watch/action":"/v1/watch/profile"):"/v1/plan",&body,c.remote_epoch,24000,true):Reply{};
@@ -458,22 +479,6 @@ struct RioGatewayHost::Impl {
             std::deque<Event> batch;uint64_t cycle_chat_done;
             { std::unique_lock lk(mutex); if(terminate)return;batch.swap(events);cycle_chat_done=chat_done;refresh_requested=false; }
             for(auto& e:batch){
-                if(e.action==RIO_ACT_DOCUMENT_REQUEST){
-                  DocResponse d{};d.result.request=e.document;d.remote=e.remote_epoch;char path[192],body[180];
-                  if(rio_doc_wire::request_path(e.document,e.request_id.c_str(),path,sizeof path,body,sizeof body)){
-                    json payload;const json* p=nullptr;if(body[0]){payload=json::parse(body);p=&payload;}
-                    auto r=request(path,p,e.remote_epoch,35000);
-                    if(r.status==200){
-                      if(e.document.op==RIO_DOC_PAGE){
-                        rio_doc_wire::FrameHeaders h{r.epoch.c_str(),r.task.c_str(),r.attachment.c_str(),r.page.c_str(),r.pages.c_str(),r.zoom.c_str(),r.x.c_str(),r.y.c_str(),r.width.c_str(),r.height.c_str(),r.sha.c_str()};
-                        d.result.ok=rio_doc_wire::frame(d.result,h,e.remote_epoch,r.body.size(),media_is(r,"application/octet-stream")&&sha256_hex(r.body)==r.sha);
-                        if(d.result.ok)d.pixels=std::move(r.body);
-                      }else if(media_is(r,"application/json"))d.result.ok=rio_doc_wire::decode(d.result,r.body.data(),r.body.size(),e.remote_epoch);
-                    }
-                  }
-                  {std::lock_guard lk(mutex);doc_response=std::move(d);}
-                  continue;
-                }
                 if(e.action==RIO_ACT_APPROVE||e.action==RIO_ACT_REJECT){
                   json body={{"request_id",e.request_id},{"session_epoch",e.remote_epoch},{"digest",e.proposal_digest},{"decision",e.action==RIO_ACT_APPROVE?"approve":"reject"}};
                   auto r=request("/v1/proposals/"+std::to_string(e.id)+"/decision",&body,e.remote_epoch);
@@ -545,9 +550,9 @@ void RioGatewayHost::enqueue(RioAction a,uint32_t id,void* ctx){
     if(a==RIO_ACT_DOCUMENT_REQUEST){
       RioDocRequest q{};if(!rio_documents_pending(i.local_epoch,id,&q))return;
       std::lock_guard lk(i.mutex);
-      if(!i.online||i.result!=Impl::Result::Online||i.events.size()>=12){rio_documents_error(&q,"Watch link busy");return;}
+      if(!i.online||i.result!=Impl::Result::Online){rio_documents_error(&q,"Watch link busy");return;}
       Impl::Event e{};e.action=a;e.id=id;e.remote_epoch=i.applied_epoch;e.local_epoch=i.local_epoch;e.request_id=i.nonce+"-doc-"+std::to_string(++i.requests);e.document=q;
-      i.events.push_back(std::move(e));i.cv.notify_all();return;
+      i.doc_work=std::move(e);i.cv.notify_all();return; // newest preview only; old nonces remain fenced
     }
     if(a==RIO_ACT_STOP&&!id){i.stop_chat();return;}
     if(a==RIO_ACT_TALK_START||a==RIO_ACT_TALK_END){auto turn=rio_app_conversation_id();if(turn){rio_app_conversation_feedback(i.local_epoch,turn,RIO_IDLE,"Microphone not connected","",false);rio_app_end_conversation_scoped(i.local_epoch,turn);}return;}
@@ -600,7 +605,7 @@ void RioGatewayHost::pump(){
           else{rio_app_set_service_session(nullptr,nullptr,false,i.local_epoch);i.retained_epoch=0;}
         }
         if(!transport){i.retained_epoch=0;rio_app_clear_offline_cues();}
-        {std::lock_guard lk(i.mutex);i.events.clear();}
+        {std::lock_guard lk(i.mutex);i.events.clear();i.doc_work.reset();}
         i.notice_ids.clear();i.track_ids.clear();i.online=false;i.applied_epoch=i.applied_seq=0;return;
     }
     if(chat&&i.online&&s->epoch==i.applied_epoch&&chat->local_epoch==i.local_epoch){
@@ -617,7 +622,7 @@ void RioGatewayHost::pump(){
     }
     if(!i.online||s->epoch!=i.applied_epoch){
         i.stop_chat();
-        {std::lock_guard lk(i.mutex);i.events.clear();}
+        {std::lock_guard lk(i.mutex);i.events.clear();i.doc_work.reset();}
         if(i.online)rio_app_set_service_session(nullptr,nullptr,false,i.local_epoch);
         if(i.local_epoch==UINT32_MAX)throw std::runtime_error("gateway session epoch exhausted");
         const bool retain=!i.online&&i.retained_epoch&&i.retained_epoch==s->epoch;
