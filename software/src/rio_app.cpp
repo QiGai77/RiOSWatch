@@ -116,6 +116,10 @@ void request(RioAction a,uint32_t id){
  if(!m.demo)local_status("Connect RIO gateway");
 }
 void update_background_state();
+void profile_preferences_wire(char (&wire)[180]){
+ const char* languages[]={"zh","en","ja"};const char* names[]={"Qi","Qi Gai","Friend"};const char* roles[]={"Personal assistant","Code reviewer","Study coach"};const char* tones[]={"Concise","Direct","Warm"};const char* voices[]={"stella","tide"};
+ snprintf(wire,sizeof wire,"preferences\n%s\n%s\n%s\n%s\n%s",names[m.ui_name],languages[m.ui_language],roles[m.ui_persona],tones[m.ui_tone],voices[m.ui_voice]);
+}
 bool finish_chat(bool ok,const char* text,const char* status){
  if(!m.chat_busy||!m.chat_turn)return false;m.chat_busy=false;m.chat_turn=0;std::memset(m.chat_outgoing,0,sizeof m.chat_outgoing);
  if(m.profile_busy){
@@ -126,7 +130,16 @@ bool finish_chat(bool ok,const char* text,const char* status){
     const char* mid=std::strchr(text+6,'\n');
     if(mid){std::snprintf(m.chat_base,sizeof m.chat_base,"%.*s",int(mid-text-6),text+6);strcopy(m.chat_model,mid+1);}
    }else if(!std::strncmp(text,"style\n",6))strcopy(m.chat_style,text+6);
-   else if(!std::strncmp(text,"preferences\n",12)){m.profile_pending_sync=false;strcopy(m.chat_style,"Saved personal style");}
+   else if(!std::strncmp(text,"preferences\n",12)){
+    // The gateway echoes the exact saved preferences. A delayed response
+    // must not acknowledge newer onboarding edits that were never sent.
+    char desired[180];profile_preferences_wire(desired);
+    if(m.profile_configured&&!std::strcmp(text,desired)){
+     m.profile_pending_sync=false;profile_sync_epoch=m.service_epoch;strcopy(m.chat_style,"Saved personal style");
+    }else if(m.profile_pending_sync&&profile_sync_epoch!=m.service_epoch){
+     strcopy(m.chat_status,"Saving newer settings");
+    }else strcopy(m.chat_status,"Profile confirmation mismatch");
+   }
    else if(!std::strcmp(text,"reset"))m.chat_base[0]=m.chat_model[0]=0;
    else if(!std::strncmp(text,"action\n",7))strcopy(m.chat_status,"Saved on gateway");
   }
@@ -739,8 +752,7 @@ void rio_app_tick(uint32_t elapsed_ms){
   if(steps){m.stopwatch_seconds=uint32_t(std::min<uint64_t>(359999,uint64_t(m.stopwatch_seconds)+steps));dirty=true;}
  }
  if(m.profile_configured&&m.profile_pending_sync&&m.online&&!m.demo&&hook&&!m.chat_busy&&!m.speech_active&&!m.conversation_active&&profile_sync_epoch!=m.service_epoch){
-  const char* languages[]={"zh","en","ja"};const char* names[]={"Qi","Qi Gai","Friend"};const char* roles[]={"Personal assistant","Code reviewer","Study coach"};const char* tones[]={"Concise","Direct","Warm"};const char* voices[]={"stella","tide"};
-  char wire[180];snprintf(wire,sizeof wire,"preferences\n%s\n%s\n%s\n%s\n%s",names[m.ui_name],languages[m.ui_language],roles[m.ui_persona],tones[m.ui_tone],voices[m.ui_voice]);
+  char wire[180];profile_preferences_wire(wire);
   if(rio_app_profile(wire))profile_sync_epoch=m.service_epoch;
  }
  refresh_acc=uint32_t(std::min<uint64_t>(250,uint64_t(refresh_acc)+elapsed_ms));if(dirty||refresh_acc>=250){refresh_acc=0;render();}

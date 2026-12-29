@@ -12,7 +12,8 @@
 #define CHECK(x) do{if(!(x)){std::cerr<<"FAIL "<<#x<<" line "<<__LINE__<<'\n';return 1;}}while(0)
 struct Call {RioAction action;uint32_t id,request;};
 static std::vector<Call> calls;
-static void hook(RioAction action,uint32_t id,void*){calls.push_back({action,id,rio_app_pending_request_id(id)});}
+static std::vector<std::string> profile_requests;
+static void hook(RioAction action,uint32_t id,void*){calls.push_back({action,id,rio_app_pending_request_id(id)});if(action==RIO_ACT_CHAT_SEND&&id==1)profile_requests.emplace_back(rio_app_model()->chat_outgoing);}
 static void tick(uint32_t ms){rio_app_tick(ms);}
 static void action(RioAction a,uint32_t id=0,uint32_t ms=30){rio_app_dispatch(a,id,nullptr);rio_host::advance(ms,tick);}
 static RioTask make(uint32_t id,const char* title,RioTaskState state=RIO_TASK_RUNNING){
@@ -268,5 +269,30 @@ int main(int argc,char**argv){
  CHECK(rio_app_set_watch_services_scoped(6,3,&ws)&&rio_app_model()->offline_cue_count==1);
  CHECK(rio_app_set_service_session(nullptr,nullptr,false,6));
  rio_app_tick(4000);advance(30,tick);CHECK(!rio_app_model()->offline_ringing&&!rio_app_model()->offline_cue_count);
+ // An old profile save may finish after the user edits onboarding again.
+ // It confirms only the exact earlier preferences, never the unsent edit.
+ CHECK(rio_app_set_service_session(hook,nullptr,true,7));
+ action(RIO_ACT_OPEN_ONBOARDING);profile_requests.clear();
+ action(RIO_ACT_ONBOARDING_PREF,0);CHECK(profile_requests.size()==1&&rio_app_model()->profile_pending_sync);
+ uint32_t old_turn=0;CHECK(rio_app_chat_started_scoped(7,&old_turn));
+ const std::string old_profile=profile_requests[0];
+ action(RIO_ACT_ONBOARDING_PREF,(1u<<8)|(1u<<6)); // new voice and tone while old response in flight
+ CHECK(rio_app_model()->ui_voice==1&&rio_app_model()->ui_tone==1&&profile_requests.size()==1);
+ CHECK(rio_app_chat_reply_scoped(7,old_turn,true,old_profile.c_str(),"RIO"));
+ CHECK(rio_app_model()->profile_pending_sync);advance(60,tick);
+ CHECK(profile_requests.size()==2&&profile_requests[1]!=old_profile&&profile_requests[1].find("\nDirect\ntide")!=std::string::npos);
+ uint32_t new_turn=0;CHECK(rio_app_chat_started_scoped(7,&new_turn));
+ CHECK(!rio_app_chat_reply_scoped(7,old_turn,true,old_profile.c_str(),"RIO"));
+ CHECK(rio_app_chat_reply_scoped(7,new_turn,true,profile_requests[1].c_str(),"RIO"));
+ CHECK(!rio_app_model()->profile_pending_sync);advance(60,tick);CHECK(profile_requests.size()==2);
+ // A malformed/mismatching echo without a newer edit must not claim saved
+ // or cause a tight auto-resend. A deliberate sync may safely retry it.
+ action(RIO_ACT_ONBOARDING_PREF,(2u<<6));CHECK(profile_requests.size()==3);
+ uint32_t wrong_turn=0;CHECK(rio_app_chat_started_scoped(7,&wrong_turn));
+ CHECK(rio_app_chat_reply_scoped(7,wrong_turn,true,old_profile.c_str(),"RIO"));
+ CHECK(rio_app_model()->profile_pending_sync&&!std::strcmp(rio_app_model()->chat_status,"Profile confirmation mismatch"));advance(80,tick);CHECK(profile_requests.size()==3);
+ action(RIO_ACT_PROFILE_SYNC);CHECK(profile_requests.size()==4);
+ uint32_t retry_turn=0;CHECK(rio_app_chat_started_scoped(7,&retry_turn));
+ CHECK(rio_app_chat_reply_scoped(7,retry_turn,true,profile_requests[3].c_str(),"RIO"));CHECK(!rio_app_model()->profile_pending_sync);
  std::cout<<"PASS scoped service isolation, captured IDs, pending receipts, exact approval/reject/expiry/replay, attachment pagination, real RGB565 payload, disconnect and reappearance\n";shutdown();return 0;
 }
