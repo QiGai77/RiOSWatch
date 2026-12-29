@@ -294,5 +294,26 @@ int main(int argc,char**argv){
  action(RIO_ACT_PROFILE_SYNC);CHECK(profile_requests.size()==4);
  uint32_t retry_turn=0;CHECK(rio_app_chat_started_scoped(7,&retry_turn));
  CHECK(rio_app_chat_reply_scoped(7,retry_turn,true,profile_requests[3].c_str(),"RIO"));CHECK(!rio_app_model()->profile_pending_sync);
+ // Quiet-hour draft must not snap back to stale gateway values at Save.
+ RioWatchServices quiet{};quiet.music_volume=255;quiet.music_position_ms=-1;
+ quiet.agent.available=true;quiet.agent.quiet_available=true;quiet.agent.quiet_start=1320;quiet.agent.quiet_end=420;
+ CHECK(rio_app_set_watch_services_scoped(7,1,&quiet));action(RIO_ACT_AGENT_SETTINGS);
+ tap(233,353,tick);tap(233,184,tick);CHECK(find_label(lv_screen_active(),"Quiet hours · Off"));
+ tap(233,145,tick);CHECK(find_label(lv_screen_active(),"Quiet hours · On"));
+ tap(233,270,tick);CHECK(rio_app_model()->profile_busy&&find_label(lv_screen_active(),"Quiet hours · On"));
+ uint32_t quiet_turn=0;CHECK(rio_app_chat_started_scoped(7,&quiet_turn));
+ tap(150,218,tick);CHECK(find_label(lv_screen_active(),"22:30 – 07:00"));
+ CHECK(rio_app_chat_reply_scoped(7,quiet_turn,true,"action\nquiet","RIO"));
+ quiet.agent.quiet_enabled=true;CHECK(rio_app_set_watch_services_scoped(7,2,&quiet));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"22:30 – 07:00")); // old ack cannot erase later edit
+ tap(233,270,tick);CHECK(rio_app_chat_started_scoped(7,&quiet_turn));
+ CHECK(rio_app_chat_reply_scoped(7,quiet_turn,false,"","Failed"));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"22:30 – 07:00")); // failed save retains draft
+ tap(233,270,tick);CHECK(rio_app_chat_started_scoped(7,&quiet_turn));
+ CHECK(rio_app_chat_reply_scoped(7,quiet_turn,true,"action\nquiet","RIO"));
+ quiet.agent.quiet_start=1350;CHECK(rio_app_set_watch_services_scoped(7,3,&quiet));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"22:30 – 07:00"));
+ quiet.agent.quiet_enabled=false;CHECK(rio_app_set_watch_services_scoped(7,4,&quiet));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"Quiet hours · Off")); // now confirmed, follow gateway
  std::cout<<"PASS scoped service isolation, captured IDs, pending receipts, exact approval/reject/expiry/replay, attachment pagination, real RGB565 payload, disconnect and reappearance\n";shutdown();return 0;
 }

@@ -27,6 +27,7 @@ struct Binding {View* v; int screen; RioAction action; uint32_t value; lv_obj_t*
 struct View {
  lv_obj_t* root=nullptr; lv_obj_t* clock=nullptr; RioCallbacks cb{}; RioModel data{};
  Screen page=Dashboard; Screen stack[8]{}; unsigned depth=0; Binding bindings[72]{}; unsigned used=0; unsigned selected=0,offset=0; bool crown_focus=false;rio_svg_native::View* svg_scene=nullptr;int schedule_min=480,schedule_title=0;uint8_t schedule_days=127;int quiet_start=1320,quiet_end=420;bool quiet_enabled=false,quiet_dirty=false,schedule_dirty=false;
+ bool quiet_submitted=false,quiet_acked=false,quiet_sent_enabled=false;int quiet_sent_start=0,quiet_sent_end=0;uint32_t quiet_sent_epoch=0;
 };
 void draw(View*);
 void edit(View*,unsigned);
@@ -48,7 +49,7 @@ lv_obj_t* label(lv_obj_t* p,const char* s,int x,int y,int w,int n=16,uint32_t c=
 }
 void bind(View* v,lv_obj_t* o,int page,RioAction act=RIO_ACT_HOME,uint32_t value=0){
  if(v->used>=72)return;auto& b=v->bindings[v->used++];b={v,page,act,value,o};lv_obj_add_flag(o,LV_OBJ_FLAG_CLICKABLE);
- lv_obj_add_event_cb(o,[](lv_event_t* e){const Binding b=*static_cast<Binding*>(lv_event_get_user_data(e));auto* v=b.v;if(b.screen>=0){if(v->depth<8)v->stack[v->depth++]=v->page;v->page=(Screen)b.screen;v->offset=0;if(v->page==Alerts)v->quiet_dirty=false;if(v->page==NewSchedule){v->schedule_dirty=false;v->schedule_days=127;}draw(v);}else if(b.screen==-3)edit(v,b.value);else if(v->cb.dispatch)v->cb.dispatch(b.action,b.value,v->cb.ctx);},LV_EVENT_CLICKED,&b);
+ lv_obj_add_event_cb(o,[](lv_event_t* e){const Binding b=*static_cast<Binding*>(lv_event_get_user_data(e));auto* v=b.v;if(b.screen>=0){if(v->depth<8)v->stack[v->depth++]=v->page;v->page=(Screen)b.screen;v->offset=0;if(v->page==Alerts){v->quiet_dirty=false;v->quiet_submitted=false;v->quiet_acked=false;}if(v->page==NewSchedule){v->schedule_dirty=false;v->schedule_days=127;}draw(v);}else if(b.screen==-3)edit(v,b.value);else if(v->cb.dispatch)v->cb.dispatch(b.action,b.value,v->cb.ctx);},LV_EVENT_CLICKED,&b);
 }
 lv_obj_t* button(View* v,lv_obj_t* p,const char* s,int x,int y,int w,int h,uint32_t c,int page=-2,RioAction act=RIO_ACT_HOME,uint32_t val=0){
  auto* o=box(p,x,y,w,h,c,h/2);label(o,s,4,(h-20)/2,w-8,16,c==CARD?TXT:BLACK);
@@ -223,7 +224,13 @@ void edit(View*v,unsigned op){char wire[180];switch(op){
  case 1:v->quiet_enabled=!v->quiet_enabled;v->quiet_dirty=true;break;
  case 2:v->quiet_start=(v->quiet_start+30)%1440;v->quiet_dirty=true;break;
  case 3:v->quiet_end=(v->quiet_end+30)%1440;v->quiet_dirty=true;break;
- case 4:snprintf(wire,sizeof wire,"action\nquiet\n%d\n%d\n%d\n%d\nconfirm",int(v->quiet_enabled),v->quiet_start,v->quiet_end,int(v->data.utc_offset_minutes));if(rio_app_profile(wire))v->quiet_dirty=false;break;
+ case 4:snprintf(wire,sizeof wire,"action\nquiet\n%d\n%d\n%d\n%d\nconfirm",int(v->quiet_enabled),v->quiet_start,v->quiet_end,int(v->data.utc_offset_minutes));
+  if(rio_app_profile(wire)){
+   // Keep the edited draft visible until the actual gateway receipt and
+   // authoritative snapshot agree. A failed save or newer edit must survive.
+   v->quiet_dirty=true;v->quiet_submitted=rio_app_model()->profile_busy;v->quiet_acked=false;
+   v->quiet_sent_enabled=v->quiet_enabled;v->quiet_sent_start=v->quiet_start;v->quiet_sent_end=v->quiet_end;v->quiet_sent_epoch=v->data.service_epoch;
+  }break;
  case 10:v->schedule_min=(v->schedule_min+1435)%1440;v->schedule_dirty=true;break;
  case 11:v->schedule_min=(v->schedule_min+5)%1440;v->schedule_dirty=true;break;
  case 12:v->schedule_min=(v->schedule_min+60)%1440;v->schedule_dirty=true;break;
@@ -238,6 +245,20 @@ void draw(View* v){
  switch(v->page){case Dashboard:dashboard(v);break;case Models:models(v);break;case ModelDetail:model_detail(v);break;case Routing:routing(v);break;case Gateway:gateway(v);break;case Approvals:approvals(v);break;case Memory:memory(v);break;case Usage:usage(v);break;case Alerts:alerts(v);break;case Personalization:personalization(v);break;case Remember:remember(v);break;case Memories:memories(v);break;case Connectors:connectors(v);break;case ToolApproval:approval(v);break;case Skills:skills(v);break;case Learn:learn(v);break;case Scheduled:scheduled(v);break;case NewSchedule:new_schedule(v);break;case History:history(v);break;case Recap:recap(v);break;case More:more(v);break;case Voice:voice(v);break;}
  v->clock=label(v->root,v->data.time[0]?v->data.time:"--:--",158,21,150,20,TXT);header_back(v);
 }
+void reconcile_quiet(View* v,const RioModel& m){
+ if(!v->quiet_submitted)return;
+ if(!m.online||m.service_epoch!=v->quiet_sent_epoch){v->quiet_submitted=v->quiet_acked=false;return;}
+ if(m.profile_busy)return;
+ if(!v->quiet_acked){
+  if(strcmp(m.chat_status,"Saved on gateway")){v->quiet_submitted=false;return;}
+  v->quiet_acked=true;
+ }
+ const auto& a=m.watch_services.agent;
+ if(a.quiet_available&&a.quiet_enabled==v->quiet_sent_enabled&&a.quiet_start==v->quiet_sent_start&&a.quiet_end==v->quiet_sent_end){
+  if(v->quiet_enabled==v->quiet_sent_enabled&&v->quiet_start==v->quiet_sent_start&&v->quiet_end==v->quiet_sent_end)v->quiet_dirty=false;
+  v->quiet_submitted=v->quiet_acked=false;
+ }
+}
 bool changes(const RioModel& a,const RioModel& b){
  return a.online!=b.online||a.dnd!=b.dnd||a.demo!=b.demo||a.approval_valid!=b.approval_valid||a.approval.id!=b.approval.id||
  a.chat_count!=b.chat_count||a.chat_turn!=b.chat_turn||a.profile_busy!=b.profile_busy||strcmp(a.chat_status,b.chat_status)||a.task_count!=b.task_count||strcmp(a.chat_model,b.chat_model)||strcmp(a.chat_style,b.chat_style)||strcmp(a.chat_base,b.chat_base)||a.watch_services_seq!=b.watch_services_seq;
@@ -246,7 +267,7 @@ bool changes(const RioModel& a,const RioModel& b){
 extern "C" lv_obj_t* rio_agent_settings_create(lv_obj_t* parent,const RioModel* m,RioCallbacks cb){
  auto* root=lv_obj_create(parent);plain(root,BLACK);lv_obj_set_size(root,RIO_W,RIO_H);lv_obj_set_pos(root,0,0);auto* v=new(std::nothrow) View;if(!v)return root;v->root=root;v->data=*m;v->cb=cb;if(rio_agent_settings_shortcut(*m))v->page=m->app==RIO_APP_CONNECTORS?Connectors:m->app==RIO_APP_SKILLS?Skills:Scheduled;lv_obj_set_user_data(root,v);lv_obj_add_event_cb(root,[](lv_event_t* e){delete static_cast<View*>(lv_event_get_user_data(e));},LV_EVENT_DELETE,v);draw(v);return root;
 }
-extern "C" void rio_agent_settings_refresh(lv_obj_t* root,const RioModel* m){if(!root||!m)return;auto* v=static_cast<View*>(lv_obj_get_user_data(root));if(!v)return;bool redraw=changes(v->data,*m);v->data=*m;if(v->page==Dashboard&&v->svg_scene){dashboard_data(v,v->svg_scene,rio_svg_native::find_screen("2-agent-settings/01-ai-hub"));if(v->clock)lv_label_set_text(v->clock,m->time[0]?m->time:"--:--");}else if(redraw)draw(v);else if(v->clock)lv_label_set_text(v->clock,m->time[0]?m->time:"--:--");}
+extern "C" void rio_agent_settings_refresh(lv_obj_t* root,const RioModel* m){if(!root||!m)return;auto* v=static_cast<View*>(lv_obj_get_user_data(root));if(!v)return;bool redraw=changes(v->data,*m);reconcile_quiet(v,*m);v->data=*m;if(v->page==Dashboard&&v->svg_scene){dashboard_data(v,v->svg_scene,rio_svg_native::find_screen("2-agent-settings/01-ai-hub"));if(v->clock)lv_label_set_text(v->clock,m->time[0]?m->time:"--:--");}else if(redraw)draw(v);else if(v->clock)lv_label_set_text(v->clock,m->time[0]?m->time:"--:--");}
 extern "C" bool rio_agent_settings_back(lv_obj_t* root){if(!root)return false;auto* v=static_cast<View*>(lv_obj_get_user_data(root));if(!v||!v->depth)return false;v->page=v->stack[--v->depth];v->offset=0;draw(v);return true;}
 
 extern "C" bool rio_agent_settings_turn(lv_obj_t* root,int delta){
