@@ -20,7 +20,7 @@ struct Config {char ssid[33],password[65],origin[160],ca[4096],token[257];};
 struct Event {uint32_t remote,local,task,nonce,generation;bool resume,approval;char digest[65];RioAction action;uint32_t parent;char key[65];uint8_t volume;bool playing,paused;RioDocRequest document;};
 struct Result {enum Type:uint8_t{Lost,Snap,Ack} type;uint32_t generation;rio_wire::Snap snap;Event event;bool accepted;};
 Config cfg{};
-QueueHandle_t events=nullptr,results=nullptr,previews=nullptr,watches=nullptr,documents=nullptr,chatq=nullptr,chat_replies=nullptr,cancelq=nullptr,wakeq=nullptr,doc_events=nullptr;
+QueueHandle_t events=nullptr,results=nullptr,previews=nullptr,watches=nullptr,documents=nullptr,chatq=nullptr,chat_replies=nullptr,cancelq=nullptr,wakeq=nullptr,doc_events=nullptr,control_events=nullptr;
 struct ChatJob {uint32_t local,generation,remote,turn;char text[513];bool profile=false;};
 struct ChatReply {uint32_t local,generation,remote,turn;bool ok;char text[RIO_CHAT_TEXT],status[64];};
 struct CancelJob {uint32_t remote;uint8_t tries;char rid[80];};
@@ -53,7 +53,12 @@ RioEspVoiceHook voice_hook=nullptr;void* voice_ctx=nullptr;
 uint32_t request_tag=0,proposal_id=0,approval_nonce=0,phone_nonce=0;char proposal_digest[65]{};
 bool running=false;
 void wake_gateway(){if(wakeq){uint8_t flag=1;(void)xQueueSend(wakeq,&flag,0);}}
-BaseType_t enqueue_event(const Event& e){auto rc=xQueueSend(events,&e,0);if(rc==pdPASS)wake_gateway();return rc;}
+BaseType_t enqueue_event(const Event& e,bool priority=false){
+ auto q=priority?control_events:events;if(!q)return pdFAIL;
+ auto rc=xQueueSend(q,&e,0);if(rc==pdPASS)wake_gateway();return rc;
+}
+void reset_events(){if(events)xQueueReset(events);if(control_events)xQueueReset(control_events);}
+
 void wait_gateway(uint32_t ms){uint8_t flag=0;auto ticks=pdMS_TO_TICKS(ms);if(!ticks)ticks=1;if(wakeq)(void)xQueueReceive(wakeq,&flag,ticks);else vTaskDelay(ticks);}
 bool chat_current(const ChatJob* job){return live.load()&&(!job||(job->generation==generation.load()&&job->turn==chat_active_turn.load()));}
 void chat_request_id(uint32_t local,uint32_t turn,char (&rid)[80]){
@@ -115,7 +120,7 @@ bool http(const char* path,const char* body,char* response,size_t& bytes,int& st
 }
 bool push(const Result& r){
  // Never block UI; if result queue overflows, invalidate all in-flight identity.
- if(xQueueSend(results,&r,0)!=pdPASS){next_generation(false);xQueueReset(results);xQueueReset(events);Result loss{};loss.type=Result::Lost;loss.generation=generation.load();xQueueSend(results,&loss,0);return false;}return true;
+ if(xQueueSend(results,&r,0)!=pdPASS){next_generation(false);xQueueReset(results);reset_events();Result loss{};loss.type=Result::Lost;loss.generation=generation.load();xQueueSend(results,&loss,0);return false;}return true;
 }
 
 size_t json_escape(const char* src,char* dst,size_t cap){
@@ -214,12 +219,16 @@ void worker(void* context){
  if(body){
     WiFi.persistent(false);WiFi.mode(WIFI_STA);WiFi.begin(cfg.ssid,cfg.password);last_wifi=millis();
     while(live.load()){
-      if(WiFi.status()!=WL_CONNECTED){retry_ms=900;manual_retry.store(false);if(online){transport_epoch=epoch;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(true);if(!push(r))transport_epoch=0;xQueueReset(events);}
+      if(WiFi.status()!=WL_CONNECTED){retry_ms=900;manual_retry.store(false);if(online){transport_epoch=epoch;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(true);if(!push(r))transport_epoch=0;reset_events();}
          if(millis()-last_wifi>=10000){WiFi.begin(cfg.ssid,cfg.password);last_wifi=millis();}
          vTaskDelay(pdMS_TO_TICKS(200));continue;}
-      if(time(nullptr)<1704067200){retry_ms=900;manual_retry.store(false);if(online||transport_epoch){transport_epoch=0;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(false);push(r);xQueueReset(events);}vTaskDelay(pdMS_TO_TICKS(500));continue;}
+      if(time(nullptr)<1704067200){retry_ms=900;manual_retry.store(false);if(online||transport_epoch){transport_epoch=0;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(false);push(r);reset_events();}vTaskDelay(pdMS_TO_TICKS(500));continue;}
       if(online)cancel_plans(epoch,body);
-      Event e{};while(live.load()&&xQueueReceive(events,&e,0)==pdPASS){
+      // Owner task/approval controls get reserved capacity and priority over
+      // auxiliary requests. Bound each burst so snapshots cannot be starved
+      // by continued UI navigation or repeated media/weather refreshes.
+      Event e{};for(unsigned processed=0;processed<8&&live.load()&&
+          (xQueueReceive(control_events,&e,0)==pdPASS||xQueueReceive(events,&e,0)==pdPASS);++processed){
          if(online)cancel_plans(epoch,body);
          if(e.action==RIO_ACT_APP_ACTION&&e.task==((uint32_t(RIO_APP_WEATHER)<<16)|1)){
            if(online&&e.remote==epoch&&e.generation==generation.load()){
@@ -285,10 +294,10 @@ void worker(void* context){
          // Only a known Wi-Fi interruption grants retention. Protocol/auth/TLS/clock
          // failures revoke the cached generic plan, even if already disconnected.
          if(online&&WiFi.status()!=WL_CONNECTED){
-           transport_epoch=epoch;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(true);if(!push(r))transport_epoch=0;xQueueReset(events);
-         }else if(online||transport_epoch){transport_epoch=0;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(false);push(r);xQueueReset(events);}
+           transport_epoch=epoch;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(true);if(!push(r))transport_epoch=0;reset_events();
+         }else if(online||transport_epoch){transport_epoch=0;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(false);push(r);reset_events();}
       }else if(!online||snap.epoch!=epoch||snap.seq>seq){
-         if(!online||snap.epoch!=epoch){next_generation(!online&&transport_epoch&&transport_epoch==snap.epoch);xQueueReset(events);}
+         if(!online||snap.epoch!=epoch){next_generation(!online&&transport_epoch&&transport_epoch==snap.epoch);reset_events();}
          transport_epoch=0;online=true;epoch=snap.epoch;seq=snap.seq;Result r{};r.type=Result::Snap;r.generation=generation.load();r.snap=snap;if(!push(r)){online=false;epoch=seq=0;}
       }
       // Revoke immediately above on an invalid snapshot. Once disconnected,
@@ -314,7 +323,7 @@ void worker(void* context){
       if(active){had_activity=true;last_active=millis();}
       active|=had_activity&&uint32_t(millis()-last_active)<2000;
       if(online&&live.load()&&(service_generation!=generation.load()||uint32_t(millis()-last_service)>=1200)
-          &&uxQueueMessagesWaiting(events)==0&&uxQueueMessagesWaiting(cancelq)==0){
+          &&uxQueueMessagesWaiting(control_events)==0&&uxQueueMessagesWaiting(events)==0&&uxQueueMessagesWaiting(cancelq)==0){
          last_service=millis();uint32_t current=generation.load();
          if(service_generation!=current){if(map)memset(map,0,sizeof(*map));service_generation=current;watch_seq=0;}
          // Optional Watch services must recover if PSRAM is temporarily busy
@@ -383,7 +392,7 @@ void hook(RioAction action,uint32_t id,void*){
  if(action==RIO_ACT_CONTINUE||action==RIO_ACT_STOP){
     uint32_t nonce=rio_app_pending_request_id(id);
     Event e{};e.remote=remote_epoch;e.local=local_epoch;e.task=id;e.nonce=nonce;e.generation=seen_generation;e.resume=action==RIO_ACT_CONTINUE;
-    if(!remote_epoch||!nonce||seen_generation!=generation.load()||!live.load()||enqueue_event(e)!=pdPASS)rio_app_task_action_result(local_epoch,id,nonce,false);
+    if(!remote_epoch||!nonce||seen_generation!=generation.load()||!live.load()||enqueue_event(e,true)!=pdPASS)rio_app_task_action_result(local_epoch,id,nonce,false);
  }else if(action==RIO_ACT_APPROVE||action==RIO_ACT_REJECT){
     Event e{};e.remote=remote_epoch;e.local=local_epoch;e.task=id;e.generation=seen_generation;
     e.approval=true;e.resume=action==RIO_ACT_APPROVE;
@@ -391,7 +400,7 @@ void hook(RioAction action,uint32_t id,void*){
        rio_app_approval_result(local_epoch,id,false);return;
     }
     e.nonce=++approval_nonce;memcpy(e.digest,proposal_digest,sizeof(e.digest));
-    if(enqueue_event(e)!=pdPASS)rio_app_approval_result(local_epoch,id,false);
+    if(enqueue_event(e,true)!=pdPASS)rio_app_approval_result(local_epoch,id,false);
  }else if(action==RIO_ACT_APP_ACTION&&id==((uint32_t(RIO_APP_WEATHER)<<16)|1)){
     if(!remote_epoch||!live.load()||seen_generation!=generation.load())return;
     Event e{};e.remote=remote_epoch;e.local=local_epoch;e.generation=seen_generation;e.task=id;e.action=action;
@@ -430,11 +439,11 @@ bool rio_esp_gateway_start(const RioEspGatewayConfig& input){
  if(!copy(pending.ssid,input.ssid)||!*pending.ssid||!copy(pending.password,input.password)||!copy(pending.origin,input.https_origin)||!valid_origin(pending.origin)
    ||!copy(pending.ca,input.ca_pem)||!strstr(pending.ca,"-----BEGIN CERTIFICATE-----")||!copy(pending.token,input.bearer_token)||strlen(pending.token)<32)return false;
  for(const char* p=pending.token;*p;p++)if((unsigned char)*p<=32||(unsigned char)*p>=127)return false;
- if(!events)events=xQueueCreate(4,sizeof(Event));if(!results)results=xQueueCreate(4,sizeof(Result));
+ if(!events)events=xQueueCreate(4,sizeof(Event));if(!control_events)control_events=xQueueCreate(4,sizeof(Event));if(!results)results=xQueueCreate(4,sizeof(Result));
  if(!wakeq)wakeq=xQueueCreate(1,sizeof(uint8_t));if(!wakeq)return false;
  if(!chatq)chatq=xQueueCreate(1,sizeof(ChatJob));if(!chat_replies)chat_replies=xQueueCreate(1,sizeof(ChatReply));if(!cancelq)cancelq=xQueueCreate(8,sizeof(CancelJob));if(!chatq||!chat_replies||!cancelq)return false;if(!previews)previews=xQueueCreate(1,sizeof(Preview*));if(!watches)watches=xQueueCreate(1,sizeof(Services*));if(!documents)documents=xQueueCreate(1,sizeof(DocReply*));
  if(!doc_events)doc_events=xQueueCreate(1,sizeof(Event));
- if(!events||!results||!previews||!watches||!documents||!doc_events)return false;
+ if(!events||!control_events||!results||!previews||!watches||!documents||!doc_events)return false;
  // Prefer external RAM to keep internal RAM available for TLS/task stacks.
  // A missing mandatory response buffer is a synchronous startup failure,
  // rather than an apparently started worker that silently exits offline.
@@ -443,7 +452,7 @@ bool rio_esp_gateway_start(const RioEspGatewayConfig& input){
  if(!body)return false;
  drain_docs();
  drain<Preview>(previews);drain<Services>(watches);
- xQueueReset(wakeq);xQueueReset(doc_events);xQueueReset(events);xQueueReset(results);xQueueReset(chatq);xQueueReset(chat_replies);xQueueReset(cancelq);chat_active_turn.store(0);cfg=pending;memset(&pending,0,sizeof(pending));
+ xQueueReset(wakeq);xQueueReset(doc_events);reset_events();xQueueReset(results);xQueueReset(chatq);xQueueReset(chat_replies);xQueueReset(cancelq);chat_active_turn.store(0);cfg=pending;memset(&pending,0,sizeof(pending));
  request_tag=esp_random();live.store(true);worker_running.store(true);chat_worker_running.store(true);seen_generation=next_generation(false);running=true;
  if(xTaskCreatePinnedToCore(worker,"rio-https",12288,body,2,nullptr,0)!=pdPASS){heap_caps_free(body);live.store(false);worker_running.store(false);chat_worker_running.store(false);running=false;memset(&cfg,0,sizeof(cfg));return false;}
  if(xTaskCreatePinnedToCore(chat_worker,"rio-chat",12288,nullptr,2,nullptr,0)!=pdPASS){live.store(false);chat_worker_running.store(false);running=false;return false;}
@@ -504,6 +513,6 @@ void rio_esp_gateway_poll(){
     heap_caps_free(preview);
  }
 }
-void rio_esp_gateway_stop(){live.store(false);wake_gateway();running=false;unlink_ui();if(events)xQueueReset(events);if(results)xQueueReset(results);if(chatq)xQueueReset(chatq);if(doc_events)xQueueReset(doc_events);drain_docs();drain<Preview>(previews);drain<Services>(watches);}
+void rio_esp_gateway_stop(){live.store(false);wake_gateway();running=false;unlink_ui();reset_events();if(results)xQueueReset(results);if(chatq)xQueueReset(chatq);if(doc_events)xQueueReset(doc_events);drain_docs();drain<Preview>(previews);drain<Services>(watches);}
 
 bool rio_esp_gateway_worker_active(){return worker_running.load()||chat_worker_running.load();}

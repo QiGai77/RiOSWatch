@@ -37,7 +37,9 @@ std::atomic<uint32_t> remote_epoch{77},snapshots{0},watch_polls{0};
 std::atomic<unsigned> cancel_calls{0};
 std::atomic<unsigned> document_calls{0},document_results{0},document_returned{0};
 std::atomic<bool> release_document{false};
-bool slow_document_mode=false;
+bool slow_document_mode=false,priority_mode=false;
+std::atomic<bool> watch_blocked{false},release_watch{false};
+std::atomic<unsigned> stop_http_calls{0},approval_http_calls{0},approval_receipts{0},weather_calls{0},weather_before_controls{0};
 std::atomic<bool> gateway_up{true},manual_request{false};
 std::mutex failed_lock;std::vector<uint32_t> failed_snapshots;
 std::mutex request_lock;std::condition_variable request_cv;
@@ -68,10 +70,16 @@ FixtureReply fixture_request(const std::string& url,const std::string& method,co
       std::lock_guard<std::mutex> guard(failed_lock);failed_snapshots.push_back(millis());
       return {503,"{}",{{"Content-Type","application/json"}}};
    }
-   return json("{\"session_epoch\":"+std::to_string(remote_epoch.load())+",\"seq\":"+std::to_string(n)+",\"service\":\"online\",\"tasks\":[],\"attachments\":[],\"proposal\":null}");
+   std::string proposal="null";
+   if(priority_mode&&!approval_http_calls.load())proposal=R"({"id":91,"session_epoch":77,"state":"pending","expires_in_ms":15000,"action":"Read report","scope":"Fixture report","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})";
+   return json("{\"session_epoch\":"+std::to_string(remote_epoch.load())+",\"seq\":"+std::to_string(n)+",\"service\":\"online\",\"tasks\":[],\"attachments\":[],\"proposal\":"+proposal+"}");
  }
  if(path=="/v1/watch/snapshot"){
    ++watch_polls;
+   if(priority_mode&&!release_watch.load()){
+    std::unique_lock<std::mutex> lock(request_lock);watch_blocked=true;
+    request_cv.wait_for(lock,std::chrono::seconds(2),[]{return release_watch.load();});
+   }
    return json(R"({"weather":{"status":"unavailable"},"notifications":{"status":"available","unread":0,"items":[]},"device":{"fields":{}},"music":{"status":"unavailable","playing":false,"state":"unavailable","volume":50,"selected":null,"playlist":[],"position_ms":null}})");
  }
  if(path=="/v1/documents/root"){
@@ -81,7 +89,14 @@ FixtureReply fixture_request(const std::string& url,const std::string& method,co
    ++document_returned;
    return json(R"({"session_epoch":77,"root_id":"0123456789abcdef0123456789abcdef"})");
  }
- if(path=="/v1/actions"){assert(method=="POST");return json(R"({"ok":true,"task_id":7})");}
+ if(path=="/v1/watch/weather/refresh"){
+   assert(priority_mode&&method=="POST");++weather_calls;if(!stop_http_calls.load()||!approval_http_calls.load())++weather_before_controls;return json(R"({"ok":true})");
+ }
+ if(path=="/v1/proposals/91/decision"){
+   assert(priority_mode&&method=="POST"&&json_str(body,"decision")=="reject");++approval_http_calls;
+   return json(R"({"ok":true,"proposal":{"id":91,"session_epoch":77,"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","state":"rejected"}})");
+ }
+ if(path=="/v1/actions"){assert(method=="POST");++stop_http_calls;return json(R"({"ok":true,"task_id":7})");}
  if(path=="/v1/plan/cancel"){
    assert(method=="POST");std::lock_guard<std::mutex> lock(request_lock);
    cancelled_id=json_str(body,"request_id");assert(!plans.empty()&&cancelled_id==plans[0].id);
@@ -114,7 +129,7 @@ bool rio_app_replace_tasks_scoped(uint32_t e,uint32_t seq,const RioTask*,uint8_t
 bool rio_app_set_attachments_scoped(uint32_t e,uint32_t,const RioAttachment*,uint8_t){ui();assert(e==ui_epoch);return true;}
 bool rio_app_set_watch_services_scoped(uint32_t e,uint32_t,const RioWatchServices*){ui();assert(e==ui_epoch);return true;}
 bool rio_app_set_approval_scoped(uint32_t,const RioApproval*){ui();return true;}
-bool rio_app_approval_result(uint32_t,uint32_t,bool){ui();return true;}
+bool rio_app_approval_result(uint32_t e,uint32_t id,bool accepted){ui();if(priority_mode){assert(e==ui_epoch&&id==91&&accepted);++approval_receipts;}return true;}
 bool rio_app_revoke_approval_scoped(uint32_t,uint32_t){ui();return true;}
 uint32_t rio_app_pending_request_id(uint32_t id){ui();return id==7?9:0;}
 bool rio_app_task_action_result(uint32_t e,uint32_t id,uint32_t nonce,bool accepted){ui();assert(e==ui_epoch&&id==7&&nonce==9&&accepted);++ui_actions;return true;}
@@ -174,6 +189,20 @@ int main(int argc,char** argv){
   vTaskDelay(150);rio_esp_gateway_poll();assert(document_results==1);
   rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
   puts("PASS blocked document does not delay task stop or snapshot identity changes; stale reply discarded");return 0;
+ }
+ if(argc==2&&!strcmp(argv[1],"control_priority")){
+  priority_mode=true;assert(rio_esp_gateway_start(cfg));
+  until([]{return model.online&&ui_seq&&watch_blocked.load();});
+  // Fill the ordinary four-entry queue while the worker is in watch polling.
+  // An owner stop must still be accepted and be the next HTTP control.
+  for(unsigned i=0;i<4;i++)ui_hook(RIO_ACT_APP_ACTION,(uint32_t(RIO_APP_WEATHER)<<16)|1,ui_context);
+  ui_hook(RIO_ACT_STOP,7,ui_context);
+  ui_hook(RIO_ACT_REJECT,91,ui_context);
+  release_watch=true;request_cv.notify_all();
+  until([]{return ui_actions==1&&approval_receipts==1&&weather_calls==4;},1500);
+  assert(stop_http_calls==1&&approval_http_calls==1&&weather_before_controls==0);
+  rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
+  puts("PASS reserved task/approval controls cannot be starved by auxiliary queue saturation");return 0;
  }
  fixture_heap_fail_size=rio_wire::TASK_BODY;
  // If the mandatory snapshot buffer cannot be allocated, do not report a

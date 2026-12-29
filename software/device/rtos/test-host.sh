@@ -26,6 +26,7 @@ g++ -std=c++17 -O2 -pthread -I../../include -Itests/gateway_shim -Itests/shim -I
 "$out/gateway"
 "$out/gateway" services_memory_recovery
 "$out/gateway" slow_document_control
+"$out/gateway" control_priority
 g++ -std=c++17 -O2 -pthread -Ifirmware ../../tests/r30_power_smoke.cpp -o "$out/r30_power"
 "$out/r30_power"
 g++ -std=c++17 -O2 -pthread -I../../tests/fixtures/r30-wire -Ifirmware firmware/rio_r30_wire.cpp ../../tests/r30_wire_smoke.cpp -o "$out/r30_wire"
