@@ -52,6 +52,44 @@ class APIError(Exception):
         self.status = status
         self.code = code
 
+def _same_artifact(info, current):
+    return bool(info.st_ino and stat.S_ISREG(current.st_mode) and
+                (current.st_dev,current.st_ino)==(info.st_dev,info.st_ino))
+
+def discard_owned_artifact(path, info):
+    """Best effort cleanup; never remove a pre-existing or replaced file."""
+    if info is not None:
+        try:
+            if _same_artifact(info,path.lstat()):path.unlink()
+        except OSError:pass
+
+def publish_verified_artifact(path, raw):
+    """Stage remote output privately and verify actual bytes before publication.
+
+    A same-directory hard link publishes the complete file without replacing
+    an existing destination. Both the Linux and NTFS gateways support this;
+    if the filesystem refuses the link, no success is reported.
+    """
+    part=path.parent/(".artifact-"+secrets.token_hex(16)+".part")
+    info=None;linked=False
+    try:
+        with part.open("xb") as f:
+            info=os.fstat(f.fileno())
+            if f.write(raw)!=len(raw):raise OSError("incomplete artifact write")
+        with part.open("rb") as f:
+            if not _same_artifact(info,os.fstat(f.fileno())) or f.read(MAX_FILE+1)!=raw:
+                raise OSError("artifact write verification failed")
+        if not _same_artifact(info,part.lstat()):
+            raise OSError("artifact changed before publication")
+        os.link(part,path)
+        linked=True
+        part.unlink()
+        return info
+    except BaseException:
+        if linked:discard_owned_artifact(path,info)
+        discard_owned_artifact(part,info)
+        raise
+
 def checked_name(value):
     if not isinstance(value, str) or not NAME.fullmatch(value) or value in (".", ".."):
         raise APIError(400, "bad_name")
@@ -592,11 +630,11 @@ class Gateway:
                         if len(raw)>MAX_FILE:raise APIError(413,"attachment_limit")
                     with self.cv:
                         if self.tasks[task_id]["state"] not in STATES:return
-                        with (taskdir/name).open("xb") as f:f.write(raw)
+                        info=publish_verified_artifact(taskdir/name,raw)
                         attachment={"id":task_id,"task_id":task_id,"is_image":is_image,"name":name,
                             "size":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"mime":"image/png" if is_image else "application/json"}
                         if not self._publish_companion_task(task_id,"completed","Verified companion result",100,attachment):
-                            (taskdir/name).unlink(missing_ok=True)
+                            discard_owned_artifact(taskdir/name,info)
                     return
                 if state in ("cancelled","rejected","expired"):
                     publish("cancelled","Companion "+state);return

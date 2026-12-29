@@ -249,6 +249,56 @@ class ConnectTests(unittest.TestCase):
         self.assertFalse(self.req("/v1/snapshot")[1]["attachments"])
         self.assertFalse(list((self.g.gateway.run/str(tid)).iterdir()))
 
+    def test_connect_partial_export_never_publishes_completed(self):
+        from gateway.test_lifecycle import partial_artifact_open
+        manager=self.g.gateway.personal.automations
+        for state in ("completed","failed","cancelled"):
+            manager.put({"id":"disk-"+state,"title":"Only known terminal results","kind":"hook","event":state,"match":"workspace.export","confirm":True})
+        data=b"owner selected synthetic export"
+        (self.project/"fixture.txt").write_bytes(data)
+        for mode in ("short","raise","corrupt"):
+            with self.subTest(mode=mode):
+                p=self.plan("workspace.export",{"path":"fixture.txt"})
+                approved,_=self.approve(p);tid=approved["task_id"];job=self.bridge.jobs[approved["companion_ref"]["id"]]
+                taskdir=self.g.gateway.run/str(tid);seen=[]
+                with patch.object(pathlib.Path,"open",partial_artifact_open(pathlib.Path.open,taskdir,mode,seen)),patch.object(self.client,"execute",wraps=self.client.execute) as execute:
+                    self.local(approved)
+                    task=self.wait_task(tid)
+                self.assertEqual((job.state,job.file,execute.call_count,len(seen)),("succeeded",data,1,1))
+                status,_=self.req(f"/v1/tasks/{tid}/attachments/{tid}",raw=True)
+                self.assertEqual((task["state"],task.get("outcome_unconfirmed",False),status,
+                                  [p.name for p in taskdir.iterdir()],self.g.gateway.planner._pi_outcome(tid)),
+                                 ("failed",True,404,[],{"state":"unconfirmed","artifact_verified":False}))
+                self.assertFalse(self.req("/v1/snapshot")[1]["attachments"])
+                self.assertFalse(manager.list()["recent"])
+                self.assertTrue(any(n["title"].startswith("Unconfirmed:") for n in self.g.gateway.personal.reminders.notices()))
+
+    def test_connect_failed_terminal_partial_output_preserves_failure(self):
+        from gateway.test_lifecycle import partial_artifact_open
+        p=self.plan("terminal.run",{"argv":[self.python_command,"-c","print('fixture');raise SystemExit(7)"],"cwd":".","timeout":5})
+        approved,_=self.approve(p);tid=approved["task_id"];job=self.bridge.jobs[approved["companion_ref"]["id"]]
+        taskdir=self.g.gateway.run/str(tid);seen=[]
+        with patch.object(pathlib.Path,"open",partial_artifact_open(pathlib.Path.open,taskdir,"short",seen)):
+            self.local(approved);task=self.wait_task(tid)
+        self.assertEqual((job.state,len(seen)),("failed",1))
+        self.assertEqual((task["state"],task.get("outcome_unconfirmed",False),
+                          self.req(f"/v1/tasks/{tid}/attachments/{tid}",raw=True)[0],
+                          [p.name for p in taskdir.iterdir()]),("failed",False,404,[]))
+        self.assertIn("output unavailable",task["subtitle"])
+
+    def test_connect_export_collision_preserves_existing_file(self):
+        data=b"owner selected synthetic export"
+        (self.project/"fixture.txt").write_bytes(data)
+        p=self.plan("workspace.export",{"path":"fixture.txt"})
+        approved,_=self.approve(p);tid=approved["task_id"]
+        taskdir=self.g.gateway.run/str(tid);target=taskdir/"fixture.txt"
+        target.write_bytes(b"existing owner file")
+        self.local(approved);task=self.wait_task(tid)
+        self.assertEqual((task["state"],task.get("outcome_unconfirmed",False)),("failed",True))
+        self.assertEqual(target.read_bytes(),b"existing owner file")
+        self.assertEqual(list(taskdir.iterdir()),[target])
+        self.assertFalse(self.req("/v1/snapshot")[1]["attachments"])
+
     def test_lost_stop_response_does_not_claim_remote_cancel(self):
         from companion.connect.bridge import HTTP
         faults=[]

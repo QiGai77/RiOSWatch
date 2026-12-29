@@ -10,7 +10,7 @@ from pathlib import Path
 if __package__ in (None,""):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from gateway.rio_gateway import (checked_id, Gateway, Handler, RiOSServer, RiOSTLSServer, APIError, MAX_FILE, MAX_BODY, validate_png,
-    provider_from_environment, REQUEST, STATES)
+    provider_from_environment, REQUEST, STATES, publish_verified_artifact, discard_owned_artifact)
 from gateway.agent_planner import Planner, Proposal, MAX_PROPOSALS, unique_dict
 from companion.connect.gateway_client import ConnectClient, ConnectRef, CompanionClientError
 
@@ -297,14 +297,14 @@ class ConnectGateway(Gateway):
             if len(raw)>MAX_FILE:raise APIError(413,"attachment_limit")
             with self.cv:
                 if self.tasks[task_id]["state"] not in STATES:return
-                with (taskdir/name).open("xb") as f:f.write(raw)
+                info=publish_verified_artifact(taskdir/name,raw)
                 attachment={"id":task_id,"task_id":task_id,"is_image":is_image,"name":name,
                     "size":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"mime":mime,**extra}
                 success=p["status"]=="succeeded"
                 terminal_state="completed" if success else "cancelled" if p["status"]=="cancelled" else "failed"
                 subtitle=terminal_subtitle(p) if kind=="terminal.run" else "Verified Connect result"
                 if not self._publish_companion_task(task_id,terminal_state,subtitle,100 if success else -1,attachment):
-                    (taskdir/name).unlink(missing_ok=True)
+                    discard_owned_artifact(taskdir/name,info)
         try:
             while time.monotonic()<deadline:
                 with self.cv:

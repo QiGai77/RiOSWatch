@@ -22,6 +22,26 @@ class Fixture:
         self.calls+=1
         return "ok"
 
+def partial_artifact_open(original,taskdir,mode,seen):
+    """Write real bytes to disk, then simulate a short write or disk-full error."""
+    def opened(path,*args,**kwargs):
+        f=original(path,*args,**kwargs)
+        if path.parent!=taskdir or not args or args[0]!="xb":return f
+        class BrokenWriter:
+            def __enter__(self):return self
+            def __exit__(self,*exc):return f.__exit__(*exc)
+            def fileno(self):return f.fileno()
+            def write(self,raw):
+                seen.append(path.name)
+                n=f.write(raw[:3])
+                if mode=="raise":raise OSError("synthetic disk full")
+                if mode=="corrupt":
+                    f.write(b"X"*(len(raw)-3))
+                    return len(raw)
+                return n
+        return BrokenWriter()
+    return opened
+
 class ShutdownTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
@@ -182,6 +202,43 @@ class ShutdownTests(unittest.TestCase):
                 self.g.action({"request_id":"late-stop","session_epoch":self.g.epoch,"task_id":tid,"action":"cancel"})
             self.assertEqual(err.exception.code,"invalid_transition")
             self.assertEqual(calls,[1])
+        finally:server.shutdown();server.server_close();worker.join(2)
+
+    def test_companion_partial_attachment_never_publishes_completed(self):
+        from unittest.mock import patch
+        from companion.client import CompanionClient
+        from companion.service import Companion,Server,token
+        calls=[]
+        class Adapter:
+            def validate(self,kind,params):return params
+            def target(self,kind):return "Synthetic authorized adapter"
+            def execute(self,*args):calls.append(1);return {"text":"verified fixture"}
+        peer=Companion(Adapter(),token());server=Server(("127.0.0.1",0),peer)
+        worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
+        manager=self.g.personal.automations
+        for state in ("completed","failed","cancelled"):
+            manager.put({"id":"disk-"+state,"title":"Only known terminal results","kind":"hook","event":state,"match":"pc.read_text","confirm":True})
+        try:
+            client=CompanionClient.pair(server.server_port,peer.code()["pairing_code"],"Synthetic watch")
+            for index,mode in enumerate(("short","raise","corrupt"),1):
+                with self.subTest(mode=mode):
+                    ref,_=client.propose("pc.read_text",{"name":"fixture.txt"})
+                    tid=self.g.register_companion(ref,"pc.read_text",client)
+                    taskdir=self.g.run/str(tid);seen=[]
+                    with patch.object(Path,"open",partial_artifact_open(Path.open,taskdir,mode,seen)):
+                        peer.approve(ref.id,ref.digest,True)
+                        self.assertTrue(self.wait_exit(tid))
+                    self.assertEqual((peer.status(ref.id)["status"],len(calls),len(seen)),("succeeded",index,1))
+                    result=self.g.task_record(tid)
+                    try:self.g.attachment(tid,tid);download="ok"
+                    except APIError as e:download=e.code
+                    actual=(result["state"],result.get("outcome_unconfirmed",False),
+                            self.g.attachment_record(tid) is None,download,[p.name for p in taskdir.iterdir()],
+                            self.g.planner._pi_outcome(tid))
+                    self.assertEqual(actual,("failed",True,True,"attachment_not_found",[],
+                                             {"state":"unconfirmed","artifact_verified":False}))
+                    self.assertFalse(manager.list()["recent"])
+                    self.assertTrue(any(n["title"].startswith("Unconfirmed:") for n in self.g.personal.reminders.notices()))
         finally:server.shutdown();server.server_close();worker.join(2)
 
     def test_companion_approval_polled_before_close_cannot_dispatch_after_close(self):
