@@ -635,7 +635,9 @@ bool RioGatewayHost::start_chat(std::string text){
     uint32_t turn=0;
     {std::lock_guard lk(i.mutex);if(i.chat_busy||i.cancel_work.size()>=8||i.result!=Impl::Result::Online)return false;
      if(!rio_app_chat_started_scoped(i.local_epoch,&turn)||!turn)return false;
-     i.cancel_chat.store(false);i.chat_busy=true;i.chat_work=Impl::Chat{i.applied_epoch,i.local_epoch,turn,std::move(text),i.nonce+"-chat-"+std::to_string(++i.requests)};
+     const auto action_id=rio_app_model()->profile_action_request_id;
+     const auto rid=action_id?i.nonce+"-schedule-"+std::to_string(i.local_epoch)+"-"+std::to_string(action_id):i.nonce+"-chat-"+std::to_string(++i.requests);
+     i.cancel_chat.store(false);i.chat_busy=true;i.chat_work=Impl::Chat{i.applied_epoch,i.local_epoch,turn,std::move(text),rid};
      i.chat_work->profile=rio_app_model()->profile_busy;
      i.current_chat=Impl::ChatIdentity{i.applied_epoch,i.local_epoch,turn,i.chat_work->rid};}
     i.cv.notify_all();return true;

@@ -37,14 +37,14 @@ std::atomic<uint32_t> remote_epoch{77},snapshots{0},watch_polls{0};
 std::atomic<unsigned> cancel_calls{0};
 std::atomic<unsigned> document_calls{0},document_results{0},document_returned{0};
 std::atomic<bool> release_document{false};
-bool slow_document_mode=false,priority_mode=false;
+bool slow_document_mode=false,priority_mode=false,schedule_mode=false;
 std::atomic<bool> watch_blocked{false},release_watch{false};
 std::atomic<unsigned> stop_http_calls{0},approval_http_calls{0},approval_receipts{0},weather_calls{0},weather_before_controls{0};
 std::atomic<bool> gateway_up{true},manual_request{false};
 std::mutex failed_lock;std::vector<uint32_t> failed_snapshots;
 std::mutex request_lock;std::condition_variable request_cv;
 struct Request {std::string id,conversation;uint32_t remote;};
-std::vector<Request> plans;
+std::vector<Request> plans,schedule_requests;
 std::string cancelled_id;
 bool first_inflight=false;
 void ui(){assert(owner==std::this_thread::get_id());}
@@ -102,6 +102,12 @@ FixtureReply fixture_request(const std::string& url,const std::string& method,co
    cancelled_id=json_str(body,"request_id");assert(!plans.empty()&&cancelled_id==plans[0].id);
    ++cancel_calls;request_cv.notify_all();return json(R"({"ok":true,"status":"cancelled"})");
  }
+ if(path=="/v1/watch/action"){
+   assert(schedule_mode&&method=="POST");std::lock_guard<std::mutex> lock(request_lock);
+   schedule_requests.push_back({json_str(body,"request_id"),json_str(body,"conversation_id"),uint32_t(std::stoul(headers.at("X-RIO-Session")))});
+   if(schedule_requests.size()==1)return {503,"",{{"Content-Type","application/json"}}};
+   return json(R"({"ok":true,"text":"action\ndaily_reminder","proposal":null})");
+ }
  if(path=="/v1/plan"){
    assert(method=="POST");
    std::unique_lock<std::mutex> lock(request_lock);
@@ -137,7 +143,7 @@ bool rio_app_set_preview_rgb565(uint32_t,uint32_t,uint32_t,uint16_t,uint16_t,con
 uint32_t rio_app_conversation_id(){ui();return 0;}
 bool rio_app_end_conversation_scoped(uint32_t,uint32_t){ui();return true;}
 bool rio_app_chat_started_scoped(uint32_t e,uint32_t* turn){ui();assert(e==ui_epoch&&model.chat_busy&&!model.chat_turn);model.chat_turn=++ui_turn;*turn=model.chat_turn;return true;}
-bool rio_app_chat_reply_scoped(uint32_t e,uint32_t turn,bool ok,const char* text,const char*){ui();assert(e==ui_epoch&&turn==model.chat_turn&&model.chat_busy&&ok);model.chat_busy=false;model.chat_turn=0;latest_reply=text;++ui_replies;return true;}
+bool rio_app_chat_reply_scoped(uint32_t e,uint32_t turn,bool ok,const char* text,const char*){ui();assert(e==ui_epoch&&turn==model.chat_turn&&model.chat_busy&&(schedule_mode?ok==(ui_replies!=0):ok));model.chat_busy=false;model.chat_turn=0;latest_reply=text;++ui_replies;return true;}
 bool rio_app_chat_abort_scoped(uint32_t,const char*){ui();model.chat_busy=false;model.chat_turn=0;return true;}
 bool rio_app_feedback_scoped(uint32_t,RioState,const char*,const char*,bool){ui();return true;}
 bool rio_documents_pending(uint32_t e,uint32_t nonce,RioDocRequest* out){ui();if(!slow_document_mode||!out||e!=ui_epoch||(nonce!=42&&nonce!=43))return false;*out={};out->epoch=e;out->nonce=nonce;out->op=RIO_DOC_ROOT;out->resource=true;return true;}
@@ -189,6 +195,14 @@ int main(int argc,char** argv){
   vTaskDelay(150);rio_esp_gateway_poll();assert(document_results==1);
   rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
   puts("PASS blocked document does not delay task stop or snapshot identity changes; stale reply discarded");return 0;
+ }
+ if(argc==2&&!strcmp(argv[1],"schedule_identity")){
+  schedule_mode=true;assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq;});
+  auto submit=[&](uint32_t logical){model.profile_action_request_id=logical;model.chat_busy=model.profile_busy=true;model.chat_turn=0;std::strcpy(model.chat_outgoing,"action\ndaily_reminder\n600\n0\nDaily reminder\nconfirm");ui_hook(RIO_ACT_CHAT_SEND,1,ui_context);};
+  submit(7);until([]{return ui_replies==1;});submit(7);until([]{return ui_replies==2;});submit(8);until([]{return ui_replies==3;});
+  {std::lock_guard<std::mutex> lock(request_lock);assert(schedule_requests.size()==3&&schedule_requests[0].id==schedule_requests[1].id&&schedule_requests[2].id!=schedule_requests[1].id&&schedule_requests[0].conversation==schedule_requests[1].conversation&&schedule_requests[0].remote==77);}
+  rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
+  puts("PASS MCU reminder retry reuses action identity, not chat turn; new owner create gets new identity");return 0;
  }
  if(argc==2&&!strcmp(argv[1],"control_priority")){
   priority_mode=true;assert(rio_esp_gateway_start(cfg));

@@ -39,6 +39,13 @@ alignas(4) uint8_t preview_pixels[160*160*2]{};lv_image_dsc_t preview_dsc{};bool
 uint32_t last_epoch=0,task_seq=0,attachment_seq=0,last_approval_id=0,next_request_id=0;
 struct SeenTask {uint32_t id,identity;};SeenTask seen[128]{};unsigned seen_count=0;
 bool chat_draft_invalid=false;
+// A reminder is created by request identity, not by a chat turn. Keep the
+// exact unconfirmed draft identity across explicit retries in this session.
+struct ScheduleRetry {uint32_t id;char wire[180];};
+ScheduleRetry schedule_retries[4]{};uint32_t next_schedule_id=0;
+ScheduleRetry* schedule_retry(uint32_t id){for(auto& row:schedule_retries)if(id&&row.id==id)return &row;return nullptr;}
+bool schedule_wire(const char* wire){return !std::strncmp(wire,"action\ndaily_reminder\n",22)||!std::strncmp(wire,"action\nweekly_reminder\n",23);}
+
 rio_review::Gate approval_review;uint32_t approval_initial_ms=0;uint32_t conversation_id=0,next_conversation_id=0,next_chat_turn=0;
 struct Pending {uint32_t task_id=0,request_id=0,remaining=0;uint8_t op=0;bool ack=false;};
 Pending pending[RIO_MAX_TASKS]{};
@@ -74,7 +81,7 @@ void clear_service_data(){
  std::memset(m.chat,0,sizeof m.chat);m.chat_count=0;m.chat_busy=false;m.profile_busy=false;m.chat_model[0]=m.chat_base[0]=m.chat_style[0]=0;m.chat_turn=0;
  std::memset(m.chat_draft,0,sizeof m.chat_draft);std::memset(m.chat_outgoing,0,sizeof m.chat_outgoing);
  std::memset(m.chat_status,0,sizeof m.chat_status);chat_draft_invalid=false;
- next_chat_turn=0;++m.chat_session_revision;
+ next_chat_turn=0;next_schedule_id=m.profile_action_request_id=0;std::memset(schedule_retries,0,sizeof schedule_retries);++m.chat_session_revision;
  if(m.page==RIO_ATTACHMENTS)go(RIO_TASKS);if(m.page==RIO_DOCUMENTS)go(RIO_APPS);task_seq=attachment_seq=last_approval_id=next_request_id=0;seen_count=0;std::memset(seen,0,sizeof seen);
 }
 const RioAttachment* attachment(uint32_t tid,uint32_t id){for(unsigned i=0;i<file_count;++i)if(files[i].task_id==tid&&files[i].id==id)return &files[i];return nullptr;}
@@ -124,6 +131,14 @@ bool finish_chat(bool ok,const char* text,const char* status){
  if(!m.chat_busy||!m.chat_turn)return false;m.chat_busy=false;m.chat_turn=0;std::memset(m.chat_outgoing,0,sizeof m.chat_outgoing);
  if(m.profile_busy){
   m.profile_busy=false;
+  if(m.profile_action_request_id){
+   auto* retry=schedule_retry(m.profile_action_request_id);m.profile_action_request_id=0;
+   const char* expected=retry&&!std::strncmp(retry->wire,"action\ndaily_reminder\n",22)?"action\ndaily_reminder":"action\nweekly_reminder";
+   if(retry&&ok&&text&&!std::strcmp(text,expected)){
+    *retry={};strcopy(m.chat_status,"Saved on gateway");
+   }else strcopy(m.chat_status,"Save unconfirmed; retry same");
+   dirty=true;return true;
+  }
   strcopy(m.chat_status,ok?"Saved":"Save failed");
   if(ok&&text){
    if(!std::strncmp(text,"model\n",6)){
@@ -323,7 +338,7 @@ void process(Event e){
     else request_task(e.action,*t);
    }break;
  case RIO_ACT_STOP:
-   if(!e.value&&m.chat_busy){request(e.action,0);m.chat_busy=m.profile_busy=false;m.chat_turn=0;std::memset(m.chat_outgoing,0,sizeof m.chat_outgoing);append_chat(RIO_CHAT_NOTICE,"Stopped by user");strcopy(m.chat_status,"Stopped locally");m.state=m.online||m.demo?RIO_IDLE:RIO_OFFLINE;}
+   if(!e.value&&m.chat_busy){request(e.action,0);m.profile_action_request_id=0;m.chat_busy=m.profile_busy=false;m.chat_turn=0;std::memset(m.chat_outgoing,0,sizeof m.chat_outgoing);append_chat(RIO_CHAT_NOTICE,"Stopped by user");strcopy(m.chat_status,"Stopped locally");m.state=m.online||m.demo?RIO_IDLE:RIO_OFFLINE;}
    else if(!e.value&&(m.conversation_active||m.speech_active||m.state==RIO_SPEAKING)){end_conversation();request(e.action,0);local_status(m.demo?"Demo speech stopped":"Stopping conversation");}
    else if(e.value && !m.conversation_active && t && t->id==m.selected_task && t->can_stop&&!t->pending&&(t->state==RIO_TASK_RUNNING||t->state==RIO_TASK_PAUSED)){
     if(m.demo){t->state=RIO_TASK_CANCELLED;t->can_stop=t->can_resume=false;local_status("Demo task stopped");}
@@ -984,6 +999,17 @@ void rio_app_set_chat_draft(const char* text){
 }
 bool rio_app_profile(const char* wire){
  if(!wire||!hook||m.demo||!m.online||m.chat_busy||std::strlen(wire)>512)return false;
+ m.profile_action_request_id=0;
+ if(schedule_wire(wire)){
+  if(std::strlen(wire)>=sizeof schedule_retries[0].wire)return false;
+  ScheduleRetry *match=nullptr,*free=nullptr;
+  for(auto& row:schedule_retries){if(row.id&&!std::strcmp(row.wire,wire))match=&row;else if(!row.id&&!free)free=&row;}
+  if(!match){
+   if(!free||next_schedule_id==UINT32_MAX){strcopy(m.chat_status,"Check earlier reminder saves");dirty=true;return false;}
+   match=free;match->id=++next_schedule_id;strcopy(match->wire,wire);
+  }
+  m.profile_action_request_id=match->id;
+ }
  m.profile_busy=m.chat_busy=true;m.chat_turn=0;strcopy(m.chat_outgoing,wire);
  strcopy(m.chat_status,"Saving");request(RIO_ACT_CHAT_SEND,1);
  std::memset(m.chat_outgoing,0,sizeof m.chat_outgoing);dirty=true;
@@ -1000,7 +1026,7 @@ bool rio_app_chat_reply_scoped(uint32_t epoch,uint32_t turn,bool ok,const char* 
  return finish_chat(ok,text,status);
 }
 bool rio_app_chat_abort_scoped(uint32_t epoch,const char* status){
- if(!scoped(epoch)||!m.chat_busy)return false;m.chat_busy=m.profile_busy=false;m.chat_turn=0;std::memset(m.chat_outgoing,0,sizeof m.chat_outgoing);
+ if(!scoped(epoch)||!m.chat_busy)return false;m.profile_action_request_id=0;m.chat_busy=m.profile_busy=false;m.chat_turn=0;std::memset(m.chat_outgoing,0,sizeof m.chat_outgoing);
  append_chat(RIO_CHAT_NOTICE,status&&*status?status:"Model unavailable");strcopy(m.chat_status,status&&*status?status:"Model unavailable");
  m.state=m.online||m.demo?RIO_IDLE:RIO_OFFLINE;update_background_state();dirty=true;return true;
 }

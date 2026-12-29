@@ -1,5 +1,5 @@
 """Actual native notification inbox with owner-scheduled reminder and persistent read receipt."""
-import os,sys,time,threading,tempfile,subprocess,secrets
+import os,sys,time,threading,tempfile,subprocess,secrets,socket
 from pathlib import Path
 root=Path(__file__).resolve().parents[1];sys.path.insert(0,str(root))
 from gateway.rio_gateway import serve
@@ -7,6 +7,23 @@ host=Path(sys.argv[1]).resolve()
 out=Path(sys.argv[2]).resolve() if len(sys.argv)>2 else None
 with tempfile.TemporaryDirectory() as tmp:
     root=Path(tmp);token=secrets.token_urlsafe(32);srv=serve(root/"work",token,port=0)
+    # Let the real gateway commit the first owner action, then lose its reply.
+    # The next Save must reuse its identity, not create a second reminder.
+    base=srv.RequestHandlerClass;actions=[];receipts=[];lock=threading.Lock()
+    class LoseScheduleReceipt(base):
+        def data(self):
+            data=super().data()
+            if self.path=="/v1/watch/action":
+                with lock:actions.append((data["request_id"],data["message"]))
+            return data
+        def send_json(self,status,value):
+            if self.path=="/v1/watch/action" and status==200:
+                with lock:
+                    receipts.append(value);first=len(receipts)==1
+                if first:
+                    self.close_connection=True;self.connection.shutdown(socket.SHUT_RDWR);return
+            return super().send_json(status,value)
+    srv.RequestHandlerClass=LoseScheduleReceipt
     t=threading.Thread(target=srv.serve_forever,daemon=True);t.start()
     server_stopped=False
     try:
@@ -22,6 +39,15 @@ with tempfile.TemporaryDirectory() as tmp:
             out.mkdir(parents=True,exist_ok=True)
             Image.open(root/"personal-reminder.png").convert("RGB").save(out/"personal-reminder.png",optimize=True)
         print("PASS native notification: due personal reminder delivered by existing gateway, acknowledged by LVGL action and persisted")
+        # Same physical 412 touch sequence sends a manual retry after a real
+        # gateway commit with a missing HTTP response, without a new request ID.
+        schedule=root/"schedule-steps.txt"
+        schedule.write_text("\n".join(["assert-online 1","dispatch APPS","dispatch DETAIL 27","gateway-sync","gateway-sync","tap 206 318","tap 265 329","gateway-chat-sync","gateway-sync","snapshot schedule-unconfirmed.png","tap 265 329","gateway-chat-sync","gateway-sync","snapshot schedule-recovered.png","quit"])+"\n")
+        repeated=subprocess.run([str(host),"--panel-pixels","--gateway",f"http://127.0.0.1:{srv.server_address[1]}","--script",str(schedule)],cwd=root,env=env,capture_output=True,text=True,timeout=40)
+        assert repeated.returncode==0,repeated.stdout+repeated.stderr
+        assert len(actions)==2 and actions[0]==actions[1] and len(receipts)==2,actions
+        assert len(srv.gateway.personal.automations.list()["rules"])==1
+        print("PASS native 412 reminder: actual gateway commit, lost response, same request identity, one durable rule")
         # Real localhost connection loss. Only the opted-in opaque cue survives the
         # ordinary epoch-scoped service data wipe. Clock progression is native simulated
         # elapsed time, not a claim about an asleep physical watch.

@@ -332,5 +332,16 @@ int main(int argc,char**argv){
  tap(300,372,tick);CHECK(rio_app_chat_started_scoped(7,&schedule_turn));
  CHECK(rio_app_chat_reply_scoped(7,schedule_turn,false,"","Failed"));advance(60,tick);
  CHECK(find_label(lv_screen_active(),"New reminder")&&find_label(lv_screen_active(),"Save daily"));
+ CHECK(!std::strcmp(rio_app_model()->chat_status,"Save unconfirmed; retry same"));
+ const char* reminder="action\ndaily_reminder\n600\n0\nDaily reminder\nconfirm";
+ CHECK(rio_app_profile(reminder));const auto stable=rio_app_model()->profile_action_request_id;CHECK(stable&&rio_app_chat_started_scoped(7,&schedule_turn));
+ CHECK(rio_app_chat_reply_scoped(7,schedule_turn,false,"","Lost response"));
+ CHECK(rio_app_profile("action\nweekly_reminder\n600\n0\nStudy reminder\n3\nconfirm"));const auto other=rio_app_model()->profile_action_request_id;CHECK(other&&other!=stable&&rio_app_chat_started_scoped(7,&schedule_turn));
+ CHECK(rio_app_chat_reply_scoped(7,schedule_turn,true,"action\ndaily_reminder","RIO")); // mismatched ack not success
+ CHECK(!std::strcmp(rio_app_model()->chat_status,"Save unconfirmed; retry same"));
+ CHECK(rio_app_profile(reminder)&&rio_app_model()->profile_action_request_id==stable&&rio_app_chat_started_scoped(7,&schedule_turn));
+ CHECK(rio_app_chat_reply_scoped(7,schedule_turn,true,"action\ndaily_reminder","RIO"));
+ CHECK(rio_app_profile(reminder)&&rio_app_model()->profile_action_request_id!=stable&&rio_app_chat_started_scoped(7,&schedule_turn));
+ CHECK(rio_app_chat_reply_scoped(7,schedule_turn,true,"action\ndaily_reminder","RIO"));
  std::cout<<"PASS scoped service isolation, captured IDs, pending receipts, exact approval/reject/expiry/replay, attachment pagination, real RGB565 payload, disconnect and reappearance\n";shutdown();return 0;
 }
