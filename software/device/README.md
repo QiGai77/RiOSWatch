@@ -55,7 +55,8 @@ void start_watch_ui() {
 // Call from the same UI task. An actual BSP should check init succeeded.
 void update_watch_ui(uint32_t monotonic_elapsed_ms) {
     board_dequeue_input_and_model_updates();
-    rio_device_poll(monotonic_elapsed_ms);
+    if (monotonic_elapsed_ms <= 60000) rio_device_poll(monotonic_elapsed_ms);
+    else rio_device_reconcile_elapsed(monotonic_elapsed_ms);
 }
 ```
 

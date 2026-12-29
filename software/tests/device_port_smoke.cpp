@@ -107,8 +107,16 @@ int main(int argc,char** argv){
  CHECK(ev.clicked==0&&ev.lost==2);fake.tx=200;poll_n(10);CHECK(ev.pressed==2);
  fake.down=false;poll_n(10);CHECK(ev.clicked==0);
  fake.down=true;poll_n(10);fake.down=false;poll_n(10);
- CHECK(ev.pressed==3&&ev.clicked==1);lv_obj_delete(hit);
+ CHECK(ev.pressed==3&&ev.clicked==1);
+ fake.down=true;poll_n(10);CHECK(ev.pressed==4);CHECK(rio_device_reconcile_elapsed(61000));fake.down=false;poll_n(10);CHECK(ev.clicked==1);
+ fake.down=true;poll_n(10);fake.down=false;poll_n(10);CHECK(ev.clicked==2);lv_obj_delete(hit);
  CHECK(!rio_device_poll(60001));
+ // A known long monotonic gap reaches the actual active countdown instead
+ // of being discarded or charged to a timer started at its end.
+ rio_app_dispatch(RIO_ACT_DETAIL,RIO_APP_TIMER,nullptr);poll_n(4);auto timer_cmd=[](unsigned op){rio_app_dispatch(RIO_ACT_APP_ACTION,(uint32_t(RIO_APP_TIMER)<<16)|op,nullptr);};
+ timer_cmd(2);CHECK(rio_device_poll(0));timer_cmd(1);CHECK(rio_device_poll(0));CHECK(rio_app_model()->timer_seconds==300);
+ CHECK(rio_device_reconcile_elapsed(61000));CHECK(rio_app_model()->timer_seconds==239);
+ timer_cmd(2);CHECK(rio_device_poll(0));timer_cmd(1);CHECK(rio_device_reconcile_elapsed(61000));CHECK(rio_app_model()->timer_seconds==300);
  stats=rio_device_stats();
  CHECK(!stats.transfer_pending&&!fake.held);
  std::printf("PASS %s: %u accepted/completed, %u failures, %u starts, %u waits, %u touch reads\n",

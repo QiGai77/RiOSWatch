@@ -5,11 +5,13 @@
 #include <mutex>
 #include <vector>
 #include <algorithm>
+#include <atomic>
 using TaskHandle_t=std::thread*;
 inline std::vector<std::thread*> shim_tasks;
 inline std::mutex shim_lock;
 inline auto shim_start=std::chrono::steady_clock::now();
-inline TickType_t xTaskGetTickCount(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-shim_start).count();}
+inline std::atomic<uint32_t> shim_tick_offset{0};
+inline TickType_t xTaskGetTickCount(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-shim_start).count()+shim_tick_offset.load();}
 inline void vTaskDelay(TickType_t n){std::this_thread::sleep_for(std::chrono::milliseconds(n));}
 inline void vTaskDelayUntil(TickType_t* last,TickType_t period){*last+=period;auto now=xTaskGetTickCount();if(*last>now)vTaskDelay(*last-now);}
 inline UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t){return 1024;}

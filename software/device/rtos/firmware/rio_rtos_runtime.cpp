@@ -273,8 +273,9 @@ void ui_main(void*){
      auto clean=rio_daily::sanitize(sample.local);
      rio_app_set_local_sensors(&clean);
    }
-   // Monotonic time, not assumed delay; bounded long sleep requires BSP RTC reconciliation.
-   if(elapsed<=60000)rio_device_poll(elapsed);else rio_device_poll(0);
+   // Monotonic elapsed drives local timers even after a long scheduler gap;
+   // graphics advancement is bounded and the BSP RTC is reconciled below.
+   if(elapsed<=60000)rio_device_poll(elapsed);else rio_device_reconcile_elapsed(elapsed);
    consume_clock(ms_tick(now));fitness_ui_poll();update_outputs(ms_tick(now));
    ticks.fetch_add(1);ui_free.store(uxTaskGetStackHighWaterMark(nullptr));
    if(ms_tick(xTaskGetTickCount()-now)>UI_PERIOD_MS)overruns.fetch_add(1);

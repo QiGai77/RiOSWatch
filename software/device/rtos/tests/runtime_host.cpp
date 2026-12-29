@@ -20,6 +20,7 @@ RioDailySettings settings{50,0,1,80,0,420,-1};
 std::atomic<unsigned> storage_writes{0},clock_updates{0},alert_on{0},panel_updates{0};
 std::atomic<bool> invalid_prefs{false},settings_read{false},tts_subtitle{false};
 std::atomic<unsigned> tts_calls{0},play_calls{0},play_ends{0},play_stopped{0};
+std::atomic<uint32_t> reconciled_elapsed{0};std::atomic<unsigned> reconcile_calls{0};
 std::atomic<bool> cancel_play{false},playing_busy{false},fail_play{false},verified_audio_failure{false},lose_plan_reply{false},plan_unknown{false},drop_ready_after_asr{false},transport_unready{false},preflight_failure{false};
 std::atomic<unsigned> attempted_plan_side_effect{0};
 std::atomic<unsigned> terminal_turns{0};bool stress_mode=false,speaker_alert_mode=false,power_idle_mode=false,gateway_retry_mode=false,prefs_retry_mode=false,prefs_permanent_mode=false,fitness_retry_mode=false,fitness_permanent_mode=false;
@@ -43,6 +44,7 @@ bool rio_app_set_daily_settings(RioDailySettings s){assert_ui();settings=s;model
 void rio_app_set_daily_capabilities(bool,bool,bool,bool err){assert_ui();model.prefs_storage_error=err;}
 void rio_app_set_local_sensors(const RioLocalSensors* s){assert_ui();assert(s->valid&RIO_SENSOR_BATTERY);assert(s->battery_pct==73);assert(!(s->valid&RIO_SENSOR_HEART));sensor_count++;}
 bool rio_app_set_utc_time(int64_t utc,int16_t offset){assert_ui();assert(utc>=1704067200);model.civil_time_valid=true;model.utc_seconds=utc;model.utc_offset_minutes=offset;clock_updates++;return true;}
+bool rio_device_reconcile_elapsed(uint32_t elapsed){assert_ui();reconciled_elapsed=elapsed;++reconcile_calls;return true;}
 bool rio_device_poll(uint32_t){assert_ui();poll_count++;if(power_idle_mode){model.offline_ringing=offline_cue_fixture.load();model.dnd=offline_cue_dnd_fixture.load();}if(power_idle_mode&&actual_touch){int32_t x=0,y=0;bool down=false;if(actual_touch(&x,&y,&down,actual_touch_ctx)&&down)touch_forwarded++;}return true;}
 void rio_app_dispatch(RioAction a,uint32_t value,void*){assert_ui();assert(a==RIO_ACT_OPEN_ONBOARDING&&value==0);}
 void rio_app_input_crown_click(){assert_ui();crown_count++;if(prefs_retry_mode||prefs_permanent_mode){settings.volume=75;model.volume=75;}if(fitness_retry_mode||fitness_permanent_mode){fitness.clock(true,1770000901,480);RioLocalSensors sample{};sample.valid=RIO_SENSOR_STEPS;sample.steps_today=456;fitness.observe(&sample);}}
@@ -124,15 +126,24 @@ bool alert(void*,bool a,bool v){assert_ui();assert(!a||v);if(v)alert_on++;return
 template<class F>void until_impl(F f,const char* name,int ms=2000){for(int i=0;i<ms/5;i++){if(f())return;vTaskDelay(5);}fprintf(stderr,"Timeout %s polls=%u begun=%u ended=%u http=%u reply=%d minus=%u\n",name,poll_count.load(),voice_begin.load(),voice_end.load(),http_calls.load(),got_reply.load(),minus_count.load());assert(f());}
 #define until(x) until_impl(x,#x)
 int main(int argc,char** argv){
- stress_mode=argc>1&&!strcmp(argv[1],"ptt_stress");speaker_alert_mode=argc>1&&!strcmp(argv[1],"speaker_alert");power_idle_mode=argc>1&&!strcmp(argv[1],"power_idle");gateway_retry_mode=argc>1&&!strcmp(argv[1],"gateway_start_retry");prefs_retry_mode=argc>1&&!strcmp(argv[1],"prefs_retry");prefs_permanent_mode=argc>1&&!strcmp(argv[1],"prefs_permanent_failure");fitness_retry_mode=argc>1&&!strcmp(argv[1],"fitness_retry");fitness_permanent_mode=argc>1&&!strcmp(argv[1],"fitness_permanent_failure");invalid_prefs=argc>1&&!stress_mode&&!speaker_alert_mode&&!power_idle_mode&&!gateway_retry_mode&&!prefs_retry_mode&&!prefs_permanent_mode&&!fitness_retry_mode&&!fitness_permanent_mode;
+ const bool long_gap_mode=argc>1&&!strcmp(argv[1],"long_gap");
+ stress_mode=argc>1&&!strcmp(argv[1],"ptt_stress");speaker_alert_mode=argc>1&&!strcmp(argv[1],"speaker_alert");power_idle_mode=argc>1&&!strcmp(argv[1],"power_idle");gateway_retry_mode=argc>1&&!strcmp(argv[1],"gateway_start_retry");prefs_retry_mode=argc>1&&!strcmp(argv[1],"prefs_retry");prefs_permanent_mode=argc>1&&!strcmp(argv[1],"prefs_permanent_failure");fitness_retry_mode=argc>1&&!strcmp(argv[1],"fitness_retry");fitness_permanent_mode=argc>1&&!strcmp(argv[1],"fitness_permanent_failure");invalid_prefs=argc>1&&!long_gap_mode&&!stress_mode&&!speaker_alert_mode&&!power_idle_mode&&!gateway_retry_mode&&!prefs_retry_mode&&!prefs_permanent_mode&&!fitness_retry_mode&&!fitness_permanent_mode;
  std::vector<uint8_t> audio(RIO_VOICE_PLAYBACK_MAX),work(RIO_VOICE_WORK_BYTES);
  RioRtosConfig cfg{};cfg.enable_gateway=true;cfg.enable_voice=true;cfg.read_sensor=sensor;cfg.read_clock=clock_read;cfg.load_settings=load_settings;cfg.save_settings=save_settings;cfg.panel_output=panel;cfg.alert_output=alert;cfg.gps_sources=RIO_GPS_LOCAL;cfg.gps_start=gps_start;cfg.gps_poll=gps_read;cfg.gps_stop=gps_stop;cfg.load_fitness=fitness_load;cfg.save_fitness=fitness_save;
  cfg.voice.http=http;cfg.voice.ready=ready;cfg.voice.sha256=hash;
  cfg.voice.audio=audio.data();cfg.voice.audio_capacity=audio.size();cfg.voice.work=work.data();cfg.voice.work_capacity=work.size();
  cfg.voice.boot_nonce=13;cfg.voice.voice_id="stella";cfg.voice.sample_rate=16000;cfg.voice.bsp.capture_begin=begin;cfg.voice.bsp.capture_read=capture;cfg.voice.bsp.capture_end=end;cfg.voice.bsp.now_ms=now_ms;cfg.voice.bsp.playback_begin=play_begin;cfg.voice.bsp.playback_write=play_write;cfg.voice.bsp.playback_end=play_end;
+ if(long_gap_mode){cfg.enable_gateway=false;cfg.enable_voice=false;}
  if(power_idle_mode){cfg.enable_gateway=false;cfg.enable_voice=false;cfg.enable_power_policy=true;cfg.power={1000,1500,1500,25,8,false};cfg.device.touch=touch_fixture;}
  if(speaker_alert_mode){cfg.enable_gateway=false;cfg.enable_voice=false;cfg.alert_output=nullptr;cfg.shared_speaker_alert=true;}
  assert(rio_rtos_start(cfg));assert(!rio_rtos_start(cfg));
+ if(long_gap_mode){
+  until([]{return rio_rtos_stats().initialized&&poll_count.load()>3;});
+  shim_tick_offset.fetch_add(61000); // deterministic monotonic scheduling gap, no real 61s sleep
+  until_impl([]{return reconcile_calls==1&&reconciled_elapsed>=61000;},"long elapsed reconciliation",1500);
+  vTaskDelay(100);assert(reconcile_calls==1&&poll_count.load()>3);
+  rio_rtos_shutdown();shim_join();assert(rio_rtos_stats().drained);puts("PASS long monotonic gap reaches bounded device reconciliation once");return 0;
+ }
  if(fitness_retry_mode||fitness_permanent_mode){
   until([]{return rio_rtos_stats().initialized&&rio_rtos_stats().fitness_storage_available;});
   assert(rio_rtos_post({RioInputKind::Plus,0}));
