@@ -8,7 +8,7 @@ import unittest
 from http.client import HTTPConnection
 
 from gateway.rio_gateway import APIError, serve
-from gateway.connectors import ConnectorRegistry
+from gateway.connectors import ConnectorRegistry, ConnectorError
 from gateway.connectors.native import install, submit_approved_connector
 from gateway.connectors.tests.test_registry import FakeTransport, TOKEN, GITHUB
 
@@ -152,6 +152,34 @@ class NativeTests(unittest.TestCase):
             self.assertIsNone(self.srv.gateway.attachment_record(tid))
             self.assertFalse((self.srv.gateway.run/str(tid)/"connector-result.json").exists())
         finally:finish.set()
+
+    def test_watch_reauth_status_survives_late_error_and_blocks_new_read(self):
+        entered,release=threading.Event(),threading.Event()
+        calls=[]
+        def racing(*args):
+            calls.append(args[0])
+            if len(calls)==1:
+                entered.set()
+                if not release.wait(5):raise RuntimeError("fixture timeout")
+                raise ConnectorError(429,"connector_rate_limit")
+            raise ConnectorError(401,"connector_reauth_required")
+        self.fake.get=racing
+        code,p=self.plan("reauth-first");self.assertEqual(code,200,p)
+        code,r=self.decide(p["proposal"],"reauth-approve-first");self.assertEqual(code,200,r)
+        first=r["proposal"]["task_id"]
+        try:
+            self.assertTrue(entered.wait(3))
+            code,p=self.plan("reauth-second");self.assertEqual(code,200,p)
+            code,r=self.decide(p["proposal"],"reauth-approve-second");self.assertEqual(code,200,r)
+            self.state(r["proposal"]["task_id"],"failed")
+            self.assertEqual(self.req("/v1/watch/snapshot")[1]["connectors"]["github"],"reauthorize_required")
+        finally:release.set()
+        self.state(first,"failed")
+        self.assertEqual(self.req("/v1/watch/snapshot")[1]["connectors"]["github"],"reauthorize_required")
+        code,r=self.plan("reauth-third")
+        self.assertEqual((code,r["error"]),(401,"connector_reauth_required"))
+        self.assertEqual(calls,["github","github"])
+        self.assertFalse(self.srv.gateway.attachments)
 
     def test_substring_target_bypass_rejected_and_unexpected_error_fails_cleanly(self):
         self.pi.action, self.pi.target = "github.repo_search", "all"

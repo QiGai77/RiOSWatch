@@ -6,6 +6,7 @@ import json
 import os
 import re
 import threading
+from email.message import Message
 from types import MappingProxyType
 from .transport import ConnectorError, HttpTransport, valid_token
 
@@ -119,7 +120,7 @@ def _integer(value):
     return value if type(value) is int and 0 <= value <= 2**53-1 else None
 
 
-def _headers(payload):
+def _headers(payload, redact):
     hs = payload.get("headers", [])
     if not isinstance(hs, list):
         return {}
@@ -128,14 +129,43 @@ def _headers(payload):
         if isinstance(row, dict):
             name, value = row.get("name"), row.get("value")
             if isinstance(name, str) and name.lower() in ("from", "subject", "date", "content-disposition") and isinstance(value, str):
-                result.setdefault(name.lower(), _utf8(value, 300))
+                result.setdefault(name.lower(), _utf8(redact(value), 300))
     return result
 
 
-def _plain(payload, depth=0):
-    if depth > 3 or not isinstance(payload, dict):
-        return ""
-    if payload.get("filename") or _headers(payload).get("content-disposition", "").lower().startswith("attachment"):
+def _attachment_part(payload):
+    if payload.get("filename"):
+        return True
+    # Inspect original MIME metadata before truncation, and do not let the
+    # first of conflicting duplicate headers hide an attachment disposition.
+    headers = payload.get("headers", [])
+    if not isinstance(headers, list) or len(headers) > 64:
+        return True
+    dispositions = 0
+    for row in headers:
+        if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not isinstance(row.get("value"), str):
+            return True
+        name = row["name"].strip().casefold()
+        value = row["value"]
+        if name == "content-disposition":
+            dispositions += 1
+            # Only unqualified inline content is in scope; named inline parts
+            # and ambiguous/malformed dispositions remain excluded.
+            if dispositions > 1 or value.strip().casefold() != "inline":
+                return True
+        elif name == "content-type":
+            try:
+                msg = Message()
+                msg["Content-Type"] = value
+                if msg.get_param("name", header="Content-Type") is not None:
+                    return True
+            except (TypeError, ValueError):
+                return True
+    return False
+
+
+def _plain(payload, redact, depth=0):
+    if depth > 3 or not isinstance(payload, dict) or _attachment_part(payload):
         return ""
     mime = payload.get("mimeType")
     if mime == "text/plain":
@@ -147,14 +177,14 @@ def _plain(payload, depth=0):
             return ""
         try:
             decoded = base64.b64decode(text + "=" * (-len(text) % 4), altchars=b"-_", validate=True)
-            return _utf8(decoded.decode("utf-8", errors="replace"), 4096)
+            return _utf8(redact(decoded.decode("utf-8", errors="replace")), 4096)
         except (ValueError, UnicodeError, binascii.Error):
             return ""
     if isinstance(mime, str) and mime.startswith("multipart/"):
         parts = payload.get("parts", [])
         if isinstance(parts, list):
             for p in parts[:12]:
-                value = _plain(p, depth+1)
+                value = _plain(p, redact, depth+1)
                 if value:
                     return value
     return ""
@@ -216,7 +246,10 @@ class ConnectorRegistry:
                      "scope_denied_or_rate_limit" if exc.status == 403 else
                      "rate_limited" if exc.status == 429 else "unavailable")
             with self._state_lock:
-                self._states[provider] = state
+                # Reauthorization is a sticky fence for this token instance.
+                # A late timeout/rate-limit/scope error cannot reopen access.
+                if self._states[provider] != "reauthorize_required":
+                    self._states[provider] = state
             raise
         with self._state_lock:
             # A concurrently expired request cannot be masked by an older response.
@@ -235,19 +268,22 @@ class ConnectorRegistry:
             return {key: self._redact(item) for key, item in value.items()}
         return value
 
-    @staticmethod
-    def _repo(row):
-        return {"repo": _utf8(row.get("full_name"), 140), "private": row.get("private") is True,
-                "description": _utf8(row.get("description"), 200),
-                "default_branch": _utf8(row.get("default_branch"), 64),
-                "updated_at": _utf8(row.get("updated_at"), 40)}
+    def _display_text(self, value, limit):
+        # Redact complete credentials before byte clipping can leave only a
+        # prefix that no longer matches the secret or token pattern.
+        return _utf8(self._redact(value), limit) if isinstance(value, str) else ""
 
-    @staticmethod
-    def _issue(row):
-        return {"number": _integer(row.get("number")), "title": _utf8(row.get("title"), 240),
-                "state": _utf8(row.get("state"), 12), "updated_at": _utf8(row.get("updated_at"), 40),
+    def _repo(self, row):
+        return {"repo": self._display_text(row.get("full_name"), 140), "private": row.get("private") is True,
+                "description": self._display_text(row.get("description"), 200),
+                "default_branch": self._display_text(row.get("default_branch"), 64),
+                "updated_at": self._display_text(row.get("updated_at"), 40)}
+
+    def _issue(self, row):
+        return {"number": _integer(row.get("number")), "title": self._display_text(row.get("title"), 240),
+                "state": self._display_text(row.get("state"), 12), "updated_at": self._display_text(row.get("updated_at"), 40),
                 "pull_request": "pull_request" in row,
-                "repository": _utf8(row.get("repository_url", "").removeprefix("https://api.github.com/repos/") if isinstance(row.get("repository_url"), str) else "", 140)}
+                "repository": self._display_text(row.get("repository_url", "").removeprefix("https://api.github.com/repos/") if isinstance(row.get("repository_url"), str) else "", 140)}
 
     def _mail(self, message_id, body=False):
         if not isinstance(message_id, str) or not _ID.fullmatch(message_id):
@@ -261,11 +297,11 @@ class ConnectorRegistry:
         payload = row.get("payload", {})
         if not isinstance(payload, dict) or row.get("id") != message_id:
             raise ConnectorError(502, "connector_invalid_response")
-        headers = _headers(payload)
-        result = {"id": message_id, "thread_id": _utf8(row.get("threadId"), 128),
+        headers = _headers(payload, self._redact)
+        result = {"id": message_id, "thread_id": self._display_text(row.get("threadId"), 128),
                   "from": headers.get("from", ""), "subject": headers.get("subject", ""), "date": headers.get("date", "")}
         if body:
-            txt = _plain(payload)
+            txt = _plain(payload, self._redact)
             result["plain_text"] = txt
             result["plain_text_available"] = bool(txt)
             result["body_limit_bytes"] = 4096
@@ -306,10 +342,10 @@ class ConnectorRegistry:
                 params["q"] = target
             row = _obj(self._get("calendar", "/calendar/v3/calendars/primary/events", params))
             def date(x):
-                return _utf8(x.get("dateTime", x.get("date", "")), 64) if isinstance(x, dict) else ""
-            return {"items": [{"id":_utf8(x.get("id"),128),"title":_utf8(x.get("summary"),240),
-                               "start":date(x.get("start")),"end":date(x.get("end")),"status":_utf8(x.get("status"),24),
-                               "location":_utf8(x.get("location"),180)} for x in _rows(row.get("items", []))],
+                return self._display_text(x.get("dateTime", x.get("date", "")), 64) if isinstance(x, dict) else ""
+            return {"items": [{"id":self._display_text(x.get("id"),128),"title":self._display_text(x.get("summary"),240),
+                               "start":date(x.get("start")),"end":date(x.get("end")),"status":self._display_text(x.get("status"),24),
+                               "location":self._display_text(x.get("location"),180)} for x in _rows(row.get("items", []))],
                     "more":bool(row.get("nextPageToken")),"window_days":30}
         if action == "drive.files":
             q = "trashed = false"
@@ -319,9 +355,9 @@ class ConnectorRegistry:
             params = {"q":q,"pageSize":MAX_RESULTS,"orderBy":"modifiedTime desc","spaces":"drive",
                       "fields":"nextPageToken,files(id,name,mimeType,modifiedTime,size)"}
             row = _obj(self._get("drive", "/drive/v3/files", params))
-            return {"items":[{"id":_utf8(x.get("id"),128),"name":_utf8(x.get("name"),240),
-                              "mime_type":_utf8(x.get("mimeType"),100),"modified_at":_utf8(x.get("modifiedTime"),40),
-                              "size":_utf8(x.get("size"),24)} for x in _rows(row.get("files", []))],
+            return {"items":[{"id":self._display_text(x.get("id"),128),"name":self._display_text(x.get("name"),240),
+                              "mime_type":self._display_text(x.get("mimeType"),100),"modified_at":self._display_text(x.get("modifiedTime"),40),
+                              "size":self._display_text(x.get("size"),24)} for x in _rows(row.get("files", []))],
                     "more":bool(row.get("nextPageToken")),"metadata_only":True}
         raise ConnectorError(400, "connector_action_denied")
 

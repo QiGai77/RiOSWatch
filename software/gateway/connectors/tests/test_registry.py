@@ -2,6 +2,7 @@ import base64
 import datetime as dt
 import io
 import json
+import threading
 import unittest
 import urllib.error
 import urllib.parse
@@ -43,6 +44,53 @@ class ConnectorTests(unittest.TestCase):
         self.assertNotIn(TOKEN,json.dumps(reg.status()))
         self.assertNotIn(TOKEN,json.dumps(reg.schemas()))
         self.assertFalse(fake.calls)
+
+    def test_late_transport_failure_cannot_clear_reauthorization_fence(self):
+        entered,release=threading.Event(),threading.Event()
+        calls=[];errors=[]
+        class RacingTransport:
+            def get(self,provider,path,params,token):
+                calls.append(provider)
+                if len(calls)==1:
+                    entered.set()
+                    if not release.wait(3):raise AssertionError("fixture timeout")
+                    raise ConnectorError(429,"connector_rate_limit")
+                raise ConnectorError(401,"connector_reauth_required")
+        reg=ConnectorRegistry({GITHUB:TOKEN},transport=RacingTransport())
+        def older():
+            try:reg.dispatch("github.repos",{"target":"all"})
+            except ConnectorError as exc:errors.append(exc.code)
+        worker=threading.Thread(target=older);worker.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            with self.assertRaises(ConnectorError) as ctx:reg.dispatch("github.repos",{"target":"all"})
+            self.assertEqual(ctx.exception.code,"connector_reauth_required")
+            self.assertEqual(reg.status()[GITHUB]["connection_state"],"reauthorize_required")
+        finally:release.set();worker.join(3)
+        self.assertEqual(errors,["connector_rate_limit"])
+        self.assertEqual(reg.status()[GITHUB]["connection_state"],"reauthorize_required")
+        with self.assertRaises(ConnectorError) as replay:reg.dispatch("github.repos",{"target":"all"})
+        self.assertEqual(replay.exception.code,"connector_reauth_required")
+        self.assertEqual(len(calls),2)
+
+    def test_credential_is_redacted_before_field_truncation(self):
+        prefix="x"*195
+        fake=FakeTransport([[{"full_name":"fixture/repo","description":prefix+TOKEN}]])
+        reg=ConnectorRegistry({GITHUB:TOKEN},transport=fake)
+        result=reg.dispatch("github.repos",{"target":"all"})
+        description=result["data"]["items"][0]["description"]
+        self.assertFalse(TOKEN[:5] in description,"credential prefix escaped output clipping")
+        self.assertTrue(description.startswith(prefix))
+
+    def test_decoded_gmail_credential_is_redacted_before_body_truncation(self):
+        text="x"*4090+SECOND
+        body=base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+        fake=FakeTransport([{"id":"m1","payload":{"mimeType":"text/plain","body":{"data":body}}}])
+        reg=ConnectorRegistry({GMAIL:SECOND},transport=fake)
+        result=reg.dispatch("gmail.message",{"target":"m1"})
+        content=result["data"]["message"]["plain_text"]
+        self.assertFalse(SECOND[:6] in content,"credential prefix escaped body clipping")
+        self.assertLessEqual(len(content.encode()),4096)
 
     def test_invalid_actions_targets_and_secret_not_sent(self):
         fake = FakeTransport()
@@ -140,6 +188,22 @@ class ConnectorTests(unittest.TestCase):
         with self.assertRaises(ConnectorError): reg.dispatch("gmail.message",{"target":"../../other"})
         self.assertEqual(len(fake.calls),1)
 
+    def test_gmail_attachment_headers_cannot_expose_inline_attachment_bytes(self):
+        b64=lambda text:base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+        attachments=[
+            {"mimeType":"text/plain","headers":[{"name":"Content-Disposition","value":" \tAttachment; filename=fixture.txt"}],"body":{"data":b64("private attachment one")}},
+            {"mimeType":"text/plain","headers":[{"name":"Content-Disposition","value":"inline"},{"name":"content-disposition","value":"attachment"}],"body":{"data":b64("private attachment two")}},
+            {"mimeType":"text/plain","headers":[{"name":"Content-Disposition","value":"inline; filename=fixture.txt"}],"body":{"data":b64("private attachment three")}},
+            {"mimeType":"text/plain","headers":[{"name":"Content-Type","value":"text/plain; name=fixture.txt"}],"body":{"data":b64("private attachment four")}},
+        ]
+        for attachment in attachments:
+            with self.subTest(attachment=attachment["headers"]):
+                row={"id":"m1","payload":{"mimeType":"multipart/mixed","parts":[attachment,{"mimeType":"text/plain","body":{"data":b64("owner-approved plain body")}}]}}
+                reg=ConnectorRegistry({GMAIL:TOKEN},transport=FakeTransport([row]))
+                result=reg.dispatch("gmail.message",{"target":"m1"})
+                self.assertEqual(result["data"]["message"]["plain_text"],"owner-approved plain body")
+                self.assertNotIn("private attachment",json.dumps(result))
+
     def test_calendar_and_drive_query_literal(self):
         fake=FakeTransport([{"items":[{"id":"1","summary":"meeting","start":{"dateTime":"2026-01-01T10:00:00Z"},"end":{"dateTime":"2026-01-01T11:00:00Z"},"attendees":[{"email":"omit@example.invalid"}]}]},
                             {"files":[{"id":"d1","name":"A's Report","mimeType":"text/plain","size":"123","webContentLink":"https://evil.invalid"}]}])
@@ -218,6 +282,16 @@ class TransportTests(unittest.TestCase):
             with self.subTest(error=error),self.assertRaises(ConnectorError) as ctx:
                 HttpTransport(Opener(fn)).get(GITHUB,"/user/repos",{},TOKEN)
             self.assertEqual(ctx.exception.code,error)
+
+    def test_declared_body_length_must_match_even_parseable_json(self):
+        raw=b'{"items":[]}'
+        for declared in (len(raw)+10,len(raw)-1):
+            with self.subTest(declared=declared):
+                response=Response("https://api.github.com/user/repos",raw,declared=declared)
+                with self.assertRaises(ConnectorError) as ctx:
+                    HttpTransport(Opener(lambda req:response)).get(GITHUB,"/user/repos",{},TOKEN)
+                self.assertEqual(ctx.exception.code,"connector_invalid_response")
+                self.assertTrue(response.closed)
 
     def test_http_exception_mapped_to_connector_error(self):
         import http.client

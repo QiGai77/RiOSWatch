@@ -93,15 +93,25 @@ class HttpTransport:
                 ctype = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
                 if ctype not in ("application/json", "application/vnd.github+json"):
                     raise ConnectorError(502, "connector_invalid_response")
-                clength = response.headers.get("Content-Length")
-                if clength is not None and (not clength.isdigit() or int(clength) > MAX_RESPONSE):
-                    raise ConnectorError(413, "connector_response_limit")
+                lengths = response.headers.get_all("Content-Length", [])
+                if len(lengths) > 1 or (lengths and response.headers.get("Transfer-Encoding") is not None):
+                    raise ConnectorError(502, "connector_invalid_response")
+                declared = None
+                if lengths:
+                    clength = lengths[0]
+                    if not clength.isdigit():
+                        raise ConnectorError(502, "connector_invalid_response")
+                    declared = int(clength)
+                    if declared > MAX_RESPONSE:
+                        raise ConnectorError(413, "connector_response_limit")
                 # No transparent decompression; prohibit compressed responses.
                 if response.headers.get("Content-Encoding", "").lower() not in ("", "identity"):
                     raise ConnectorError(502, "connector_invalid_response")
                 raw = response.read(MAX_RESPONSE + 1)
                 if len(raw) > MAX_RESPONSE:
                     raise ConnectorError(413, "connector_response_limit")
+                if declared is not None and len(raw) != declared:
+                    raise ConnectorError(502, "connector_invalid_response")
                 return json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_bad_constant)
         except ConnectorError:
             raise
