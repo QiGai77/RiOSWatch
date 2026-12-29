@@ -91,6 +91,38 @@ import hashlib,os,secrets,threading,shutil
 from gateway.rio_gateway import serve
 from gateway import test_pi_bridge as pi
 
+from contextlib import contextmanager
+
+@contextmanager
+def connector_artifact_fault(part_name,final_name,mode):
+    """Inject disk failures only on the exact authorized task output path."""
+    original_open=os.open;original_fdopen=os.fdopen
+    seen=[];fds=set()
+    def opened(path,*args,**kwargs):
+        if isinstance(path,(str,os.PathLike)) and Path(path).name==part_name and args and args[0]&os.O_EXCL:
+            part=Path(path);seen.append(part)
+            if mode=="part":part.write_bytes(b"existing private stage")
+            elif mode=="final":(part.parent/final_name).write_bytes(b"existing private result")
+            fd=original_open(path,*args,**kwargs);fds.add(fd);return fd
+        return original_open(path,*args,**kwargs)
+    def fdopened(fd,*args,**kwargs):
+        f=original_fdopen(fd,*args,**kwargs)
+        if fd not in fds or mode not in ("short","raise","corrupt"):return f
+        fds.remove(fd)
+        class BrokenWriter:
+            def __enter__(self):return self
+            def __exit__(self,*exc):return f.__exit__(*exc)
+            def fileno(self):return f.fileno()
+            def write(self,raw):
+                n=f.write(raw[:3])
+                if mode=="raise":raise OSError("synthetic disk full")
+                if mode=="corrupt":
+                    f.write(b"X"*(len(raw)-3));return len(raw)
+                return n
+        return BrokenWriter()
+    with patch.object(os,"open",side_effect=opened),patch.object(os,"fdopen",side_effect=fdopened):
+        yield seen
+
 class FixtureProvider:
     endpoint="mcp-fixture"
     model_provider="fixture"
@@ -206,16 +238,48 @@ class McpApprovalTest(unittest.TestCase):
         self.assert_unknown(p,r["proposal"]["task_id"],"huge:large",manager)
 
     def test_mcp_completed_result_local_publication_failure_is_unconfirmed(self):
-        from gateway.connectors import native
         manager=self.configure_outcome_hooks()
-        p=self.plan("echo:disk");original=native.os.open
+        p=self.plan("echo:disk");original=os.open
         def failing_open(path,*args,**kwargs):
             if isinstance(path,(str,os.PathLike)) and Path(path).name==".mcp-result.part":
                 raise OSError("synthetic result storage unavailable")
             return original(path,*args,**kwargs)
-        with patch.object(native.os,"open",side_effect=failing_open):
+        with patch.object(os,"open",side_effect=failing_open):
             code,r=self.decision(p);self.assertEqual(code,200,r)
             self.assert_unknown(p,r["proposal"]["task_id"],"disk",manager,marker="calls.log")
+
+    def _assert_local_output_fault(self,mode):
+        manager=self.configure_outcome_hooks()
+        manager.put({"id":"mcp-completed","title":"Only verified completion","kind":"hook","event":"completed","match":"MCP:","confirm":True})
+        p=self.plan("echo:"+mode);g=self.server.gateway
+        with connector_artifact_fault(".mcp-result.part","mcp-result.json",mode) as seen:
+            code,r=self.decision(p);self.assertEqual(code,200,r);tid=r["proposal"]["task_id"]
+            end=time.monotonic()+12
+            while tid in g.live_workers and time.monotonic()<end:time.sleep(.02)
+            self.assertNotIn(tid,g.live_workers)
+        self.assertEqual(len(seen),1)
+        self.assertEqual((self.root/"calls.log").read_text().splitlines(),[mode])
+        task=g.task_record(tid);taskdir=g.run/str(tid)
+        try:g.attachment(tid,tid);download="ok"
+        except Exception as e:download=getattr(e,"code","unexpected")
+        contents={f.name:f.read_bytes() for f in taskdir.iterdir()}
+        expected={".mcp-result.part":b"existing private stage"} if mode=="part" else {"mcp-result.json":b"existing private result"} if mode=="final" else {}
+        self.assertEqual((task["state"],task.get("outcome_unconfirmed",False),download,
+                          contents,g.planner._pi_outcome(tid),[r["rule_id"] for r in manager.list()["recent"]]),
+                         ("failed",True,"attachment_not_found",expected,{"state":"unconfirmed","artifact_verified":False},[]))
+        wire=next(t for t in self.req("/v1/snapshot")[1]["tasks"] if t["id"]==tid)
+        self.assertIs(wire["outcome_unconfirmed"],True)
+        self.assertFalse(wire["can_resume"]);self.assertFalse(wire["can_stop"])
+        self.assertEqual(self.decision(p)[1]["proposal"]["task_id"],tid)
+        self.assertEqual((self.root/"calls.log").read_text().splitlines(),[mode])
+        if isinstance(self.provider,pi.PiPlanProvider):
+            pi.until(lambda:any(o["state"]=="unconfirmed" and o["artifact_verified"] is False for r in g.planner.pi_runs.values() for o in r["outcomes"]),timeout=15)
+
+    def test_mcp_short_write_is_unconfirmed(self):self._assert_local_output_fault("short")
+    def test_mcp_had_existing_final_is_unconfirmed(self):self._assert_local_output_fault("final")
+    def test_mcp_had_existing_part_is_unconfirmed(self):self._assert_local_output_fault("part")
+    def test_mcp_corrupt_write_is_unconfirmed(self):self._assert_local_output_fault("corrupt")
+    def test_mcp_raised_write_is_unconfirmed(self):self._assert_local_output_fault("raise")
 
     def test_mcp_shutdown_before_tool_call_is_known_local_stop(self):
         self.script.write_text("from pathlib import Path\nimport time\nPath('startup.log').write_text('started')\ntime.sleep(4)\n"+self.script.read_text(),encoding="utf-8")
@@ -265,6 +329,7 @@ class McpApprovalTest(unittest.TestCase):
         code,r=self.decision(p);self.assertEqual(code,200,r);tid=r["proposal"]["task_id"]
         self.wait(tid,"completed")
         meta,raw=self.server.gateway.attachment(tid,tid);self.assertEqual(meta["sha256"],hashlib.sha256(raw).hexdigest())
+        if os.name!="nt":self.assertEqual((self.server.gateway.run/str(tid)/meta["name"]).stat().st_mode&0o777,0o600)
         self.assertEqual(json.loads(raw),{"tool":"echo","content":["fixture: RiOS"],"structured_content":{"result":"fixture: RiOS"}})
         self.assertEqual(self.decision(p)[1]["proposal"]["task_id"],tid)
         self.assertEqual((self.root/"calls.log").read_text().splitlines(),["RiOS"])

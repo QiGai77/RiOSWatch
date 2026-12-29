@@ -1,6 +1,7 @@
 """Actual localhost gateway + fake provider; no external network access."""
 import hashlib
 import json
+import os
 import tempfile
 import threading
 import time
@@ -107,11 +108,38 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(len(self.fake.calls),1)
         meta,raw=self.srv.gateway.attachment(tid,tid)
         self.assertEqual(meta["sha256"],hashlib.sha256(raw).hexdigest())
+        if os.name!="nt":self.assertEqual((self.srv.gateway.run/str(tid)/meta["name"]).stat().st_mode&0o777,0o600)
         self.assertEqual(json.loads(raw)["data"]["items"][0]["repo"],"fixture/repo")
         self.assertEqual(self.decide(prop)[1]["proposal"]["task_id"],tid)
         self.assertEqual(self.decide(prop,rid="other")[0],409)
         self.assertEqual(len(self.fake.calls),1)
         self.assertEqual(self.pi.finished,[("p1",True)])
+
+    def _assert_local_output_fault(self,mode):
+        from gateway.test_mcp_stdio import connector_artifact_fault
+        g=self.srv.gateway
+        _,r=self.plan();prop=r["proposal"]
+        with connector_artifact_fault(".connector-result.part","connector-result.json",mode) as seen:
+            code,r=self.decide(prop);self.assertEqual(code,200,r);tid=r["proposal"]["task_id"]
+            end=time.monotonic()+5
+            while tid in g.live_workers and time.monotonic()<end:time.sleep(.02)
+            self.assertNotIn(tid,g.live_workers)
+        self.assertEqual((len(seen),len(self.fake.calls)),(1,1))
+        result=g.task_record(tid);taskdir=g.run/str(tid)
+        try:g.attachment(tid,tid);download="ok"
+        except APIError as e:download=e.code
+        contents={f.name:f.read_bytes() for f in taskdir.iterdir()}
+        expected={".connector-result.part":b"existing private stage"} if mode=="part" else {"connector-result.json":b"existing private result"} if mode=="final" else {}
+        self.assertEqual((result["state"],result.get("outcome_unconfirmed",False),download,contents),
+                         ("failed",False,"attachment_not_found",expected))
+        self.assertEqual(self.decide(prop)[1]["proposal"]["task_id"],tid)
+        self.assertEqual(len(self.fake.calls),1)
+
+    def test_connector_short_write_is_not_completed(self):self._assert_local_output_fault("short")
+    def test_connector_corrupt_write_is_not_completed(self):self._assert_local_output_fault("corrupt")
+    def test_connector_raised_write_does_not_publish(self):self._assert_local_output_fault("raise")
+    def test_connector_existing_final_is_preserved(self):self._assert_local_output_fault("final")
+    def test_connector_existing_part_is_preserved(self):self._assert_local_output_fault("part")
 
     def test_reject_invalid_target_and_unconfigured(self):
         code,res=self.plan(message="Search another query")

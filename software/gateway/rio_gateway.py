@@ -63,18 +63,29 @@ def discard_owned_artifact(path, info):
             if _same_artifact(info,path.lstat()):path.unlink()
         except OSError:pass
 
-def publish_verified_artifact(path, raw):
+def publish_verified_artifact(path, raw, *, private_part=None):
     """Stage remote output privately and verify actual bytes before publication.
 
     A same-directory hard link publishes the complete file without replacing
     an existing destination. Both the Linux and NTFS gateways support this;
     if the filesystem refuses the link, no success is reported.
     """
-    part=path.parent/(".artifact-"+secrets.token_hex(16)+".part")
+    part=private_part if private_part is not None else path.parent/(".artifact-"+secrets.token_hex(16)+".part")
     info=None;linked=False
     try:
-        with part.open("xb") as f:
-            info=os.fstat(f.fileno())
+        if private_part is not None:
+            # Connector/MCP results may contain sensitive data. Keep the
+            # existing restrictive creation mode, even with a permissive umask.
+            fd=os.open(part,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+            try:
+                info=os.fstat(fd)
+                output=os.fdopen(fd,"wb")
+            except BaseException:
+                os.close(fd)
+                raise
+        else:output=part.open("xb")
+        with output as f:
+            if info is None:info=os.fstat(f.fileno())
             if f.write(raw)!=len(raw):raise OSError("incomplete artifact write")
         with part.open("rb") as f:
             if not _same_artifact(info,os.fstat(f.fileno())) or f.read(MAX_FILE+1)!=raw:

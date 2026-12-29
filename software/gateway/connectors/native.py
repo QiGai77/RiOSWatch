@@ -2,14 +2,13 @@
 import hashlib
 import hmac
 import json
-import os
 import re
 
 from .registry import ACTIONS, ConnectorRegistry, ConnectorError, SCOPES, MAX_OUTPUT_BYTES
 if __package__ and "." in __package__:
-    from ..rio_gateway import APIError, checked_id, STATES
+    from ..rio_gateway import APIError, checked_id, STATES, publish_verified_artifact
 else:
-    from rio_gateway import APIError, checked_id, STATES
+    from rio_gateway import APIError, checked_id, STATES, publish_verified_artifact
 
 _LABELS = {
     "github.repos": "Read GitHub repos",
@@ -134,10 +133,7 @@ def _worker(gateway, registry, tid, action, params, taskdir):
                 return
             # The path is fixed, never model-provided. Atomic publication only
             # while holding the state lock; no partial artifact on failure.
-            fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as out:
-                out.write(raw)
-            part.replace(final)
+            publish_verified_artifact(final,raw,private_part=part)
             gateway.attachments[tid] = {"id":tid, "task_id":tid, "is_image":False,
                                         "name":final.name,"size":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),
                                         "mime":"application/json"}
@@ -162,9 +158,6 @@ def _worker(gateway, registry, tid, action, params, taskdir):
                     if mcp and not task.get("mcp_call_started"):message+=" before tool call"
                     task.update(state="failed",progress=0,subtitle=message)
                 gateway.bump()
-    finally:
-        try: part.unlink(missing_ok=True)
-        except OSError: pass
 
 
 def submit_approved_connector(gateway, proposal):
