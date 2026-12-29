@@ -342,6 +342,107 @@ class FixtureGuards(unittest.TestCase):
         finally:
             rpc.close()
 
+    def blocked_rpc(self):
+        import sys
+        from gateway.pi_bridge import SidecarRPC
+        # A real child intentionally never reads the inherited stdin pipe.
+        rpc=SidecarRPC([sys.executable,"-c","import time; time.sleep(30)"],env=os.environ.copy(),cwd=Path("."))
+        if os.name!="nt":
+            try:
+                import fcntl
+                fcntl.fcntl(rpc.process.stdin.fileno(),fcntl.F_SETPIPE_SZ,4096)
+            except (AttributeError,OSError):pass
+        return rpc
+
+    def test_rpc_timeout_includes_blocked_stdin_and_fences_channel(self):
+        from gateway.pi_bridge import LIMIT
+        rpc=self.blocked_rpc();outcomes=[]
+        def call(i):
+            try:rpc.call("submit",scope="fixture",request_id=f"r{i}",message="x"*(LIMIT-1024),timeout=.2)
+            except APIError as e:outcomes.append(e.code)
+        workers=[threading.Thread(target=call,args=(i,),daemon=True) for i in range(4)]
+        start=time.monotonic()
+        for worker in workers:worker.start()
+        try:
+            for worker in workers:worker.join(max(0,start+1.5-time.monotonic()))
+            self.assertFalse(any(worker.is_alive() for worker in workers),"RPC send blocked past the total call timeout")
+            self.assertEqual(len(outcomes),len(workers))
+            self.assertIn("pi_runtime_timeout",outcomes)
+            self.assertTrue(set(outcomes)<={"pi_runtime_timeout","pi_runtime_unavailable"})
+            with self.assertRaises(APIError) as unavailable:rpc.call("pending",scope="fixture",timeout=.2)
+            self.assertEqual(unavailable.exception.code,"pi_runtime_unavailable")
+        finally:
+            # Also unblock the known-broken baseline, so the regression itself
+            # never leaves a sleeping subprocess or hanging test behind.
+            if rpc.process.poll() is None:rpc.process.kill()
+            rpc.close()
+            for worker in workers:worker.join(2)
+        self.assertIsNotNone(rpc.process.poll())
+        self.assertFalse(rpc._reader.is_alive())
+        self.assertFalse(rpc._writer.is_alive())
+        self.assertTrue(rpc.process.stdin.closed and rpc.process.stdout.closed)
+        with rpc._writes.mutex:self.assertFalse(any(item is not None for item in rpc._writes.queue))
+        self.assertFalse(any(worker.is_alive() for worker in workers))
+
+    def test_rpc_close_unblocks_queued_and_inflight_stdin_writes(self):
+        from gateway.pi_bridge import LIMIT
+        rpc=self.blocked_rpc();outcomes=[];closed=threading.Event()
+        def call(i):
+            try:rpc.call("submit",scope="fixture",request_id=f"c{i}",message="x"*(LIMIT-1024),timeout=5)
+            except APIError as e:outcomes.append(e.code)
+        workers=[threading.Thread(target=call,args=(i,),daemon=True) for i in range(4)]
+        for worker in workers:worker.start()
+        close_worker=None
+        try:
+            end=time.monotonic()+1
+            def writing_in_flight():
+                # Pending callers are not proof that the writer has reached
+                # the pipe. Observe the active send itself before closing.
+                with rpc._lock:
+                    writing=getattr(rpc,"_writing",None)
+                    if writing is None:writing=rpc._write.locked() # original baseline
+                    return len(rpc._pending)==len(workers) and writing
+            while time.monotonic()<end and not writing_in_flight():time.sleep(.01)
+            self.assertTrue(writing_in_flight(),"fixture did not reach active stdin write")
+            def close():
+                rpc.close();closed.set()
+            close_worker=threading.Thread(target=close,daemon=True);close_worker.start()
+            self.assertTrue(closed.wait(2),"RPC close waited indefinitely on stdin writer")
+            for worker in workers:worker.join(1)
+            self.assertFalse(any(worker.is_alive() for worker in workers))
+            self.assertEqual(outcomes,["pi_runtime_unavailable"]*len(workers))
+        finally:
+            if rpc.process.poll() is None:rpc.process.kill()
+            if close_worker is not None:close_worker.join(3)
+            else:rpc.close()
+            for worker in workers:worker.join(2)
+        self.assertIsNotNone(rpc.process.poll())
+        self.assertFalse(rpc._reader.is_alive())
+        self.assertFalse(rpc._writer.is_alive())
+        self.assertTrue(rpc.process.stdin.closed and rpc.process.stdout.closed)
+        with rpc._writes.mutex:self.assertFalse(any(item is not None for item in rpc._writes.queue))
+
+    def test_rpc_reply_only_timeout_isolated_from_next_valid_reply(self):
+        import sys
+        rpc=SidecarRPC([sys.executable,"-c",
+            "import sys,json,time\n"
+            "for line in sys.stdin:\n"
+            " q=json.loads(line)\n"
+            " if q['op']=='slow':time.sleep(.2)\n"
+            " print(json.dumps({'id':q['id'],'ok':True,'result':q['scope']}),flush=True)\n"
+        ],env=os.environ.copy(),cwd=Path("."))
+        try:
+            with self.assertRaises(APIError) as timeout:
+                rpc.call("slow",scope="old",timeout=.05)
+            self.assertEqual(timeout.exception.code,"pi_runtime_timeout")
+            # A fully sent request's late reply cannot populate a subsequent
+            # request, and ordinary reply timeout need not kill a healthy pipe.
+            self.assertIsNone(rpc.process.poll())
+            self.assertEqual(rpc.call("pending",scope="new",timeout=1),"new")
+        finally:rpc.close()
+        self.assertFalse(rpc._writer.is_alive() or rpc._reader.is_alive())
+        self.assertTrue(rpc.process.stdin.closed and rpc.process.stdout.closed)
+
     def test_shared_budget_reservation_blocks_before_submit(self):
         with tempfile.TemporaryDirectory() as tmp:
             rpc=FakeRPC("done")
