@@ -110,7 +110,10 @@ class Automations:
             self.terminal_interested=bool(c.execute("SELECT 1 FROM rules WHERE kind='hook' AND enabled=1 LIMIT 1").fetchone())
         self.watch_cache=None;self.wake.set()
     def list(self):
-        with self.conn() as c:
+        # Owner management requests may wait briefly for the scheduler's
+        # write transaction. Keep the short worker/watch projection deadlines
+        # unchanged, and remain below the normal HTTP client timeout.
+        with self.conn(timeout=2.) as c:
             rules=[{**{k:r[k] for k in ("id","revision","kind","title","next_due")},"config":json.loads(r["config"]),"enabled":bool(r["enabled"])} for r in c.execute("SELECT * FROM rules ORDER BY id")]
             recent=[{k:r[k] for k in ("id","rule_id","kind","title","due","missed","state","task_id","updated")} for r in c.execute("SELECT * FROM occurrences ORDER BY updated DESC,id LIMIT 16")]
             return {"rules":rules,"recent":recent}

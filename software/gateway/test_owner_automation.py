@@ -1,11 +1,14 @@
 """Real scheduler, SQLite notification outbox, local hash and hook HTTP fixtures."""
-import hashlib,json,secrets,tempfile,threading,time,unittest,subprocess,sys,os,datetime as dt
+import hashlib,json,secrets,tempfile,threading,time,unittest,subprocess,sys,os,sqlite3,datetime as dt
 from pathlib import Path
 from unittest.mock import patch
 from http.client import HTTPConnection
 from gateway.rio_gateway import serve
 from gateway.personal_context import Reminders
 from gateway.owner_automation import Automations
+
+class AutomationStorageBusy(RuntimeError):
+    pass
 
 class AutomationHTTP(unittest.TestCase):
     def setUp(self):
@@ -24,18 +27,59 @@ class AutomationHTTP(unittest.TestCase):
             c.request("GET" if body is None else "POST",path,None if body is None else json.dumps(body),h)
             r=c.getresponse();return r.status,json.loads(r.read())
         finally:c.close()
-    def rules(self):return self.req("/v1/personal/automations")[1]
+    def rules(self):
+        code,result=self.req("/v1/personal/automations")
+        if (code,result)==(503,{"ok":False,"error":"personal_storage_unavailable"}):
+            raise AutomationStorageBusy(f"HTTP {code}: {result}")
+        self.assertEqual(code,200,result)
+        self.assertTrue(result["ok"],result)
+        return result
     def put(self,rule,status=200):
         code,r=self.req("/v1/personal/automations/put",rule);self.assertEqual(code,status,r)
     def schedule(self,rid,action,due=None):return {"id":rid,"kind":"schedule","title":"Rule "+rid,"interval_s":60,"first_due":int(time.time())-125 if due is None else due,"action":action,"confirm":True}
     def wait(self,fn,timeout=6):
-        end=time.monotonic()+timeout
+        end=time.monotonic()+timeout;last_busy=None
         while time.monotonic()<end:
-            value=fn()
+            try:value=fn()
+            except AutomationStorageBusy as exc:
+                # Retry only the explicitly documented transient storage
+                # response during polling; all other failures still surface.
+                last_busy=str(exc);value=None
             if value:return value
             time.sleep(.05)
-        self.fail("automation timeout")
+        self.fail("automation timeout"+(f"; last storage response: {last_busy}" if last_busy else ""))
     def occurrence(self,rid,state):return next((o for o in self.rules()["recent"] if o["rule_id"]==rid and o["state"]==state),None)
+    def test_owner_list_waits_for_brief_sqlite_writer_contention(self):
+        manager=self.g.personal.automations
+        orig_conn=manager.conn
+        started,done=threading.Event(),threading.Event()
+        results=[]
+        def observed_conn(*args,**kwargs):
+            started.set()
+            return orig_conn(*args,**kwargs)
+        def read():
+            try:results.append(self.req("/v1/personal/automations"))
+            finally:done.set()
+        blocker=sqlite3.connect(manager.db,timeout=2)
+        blocker.execute("BEGIN EXCLUSIVE")
+        with patch.object(manager,"conn",side_effect=observed_conn):
+            reader=threading.Thread(target=read);reader.start()
+            try:
+                self.assertTrue(started.wait(2),"owner list did not reach database")
+                # Deliberately hold a plausible short writer lock longer than
+                # the old 100 ms read deadline, but well below HTTP timeout.
+                done.wait(.4)
+            finally:
+                blocker.rollback();blocker.close();reader.join(4)
+        self.assertEqual(results,[(200,{"ok":True,"rules":[],"recent":[]})])
+
+    def test_occurrence_poll_retries_transient_storage_not_other_http_errors(self):
+        expected={"rule_id":"study","state":"completed"}
+        with patch.object(self,"req",side_effect=[(503,{"ok":False,"error":"personal_storage_unavailable"}),(200,{"ok":True,"rules":[],"recent":[expected]})]):
+            self.assertEqual(self.wait(lambda:self.occurrence("study","completed")),expected)
+        with patch.object(self,"req",return_value=(500,{"ok":False,"error":"unexpected_fixture_error"})):
+            with self.assertRaises(AssertionError):self.wait(lambda:self.occurrence("study","completed"))
+
     def test_durable_recurring_reminder_without_watch_poll(self):
         rule=self.schedule("study",{"kind":"reminder"})
         self.put({**rule,"confirm":False},403);self.put({**rule,"action":{"kind":"shell"}},403)
