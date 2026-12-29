@@ -38,6 +38,7 @@ else:
 MAX_BODY = 32768
 MAX_ASR = 15 * 24000 * 2 + 4096
 MAX_TTS = 45 * 24000 * 2
+MAX_VOICE_TEXT_BYTES = 4096  # RIO_VOICE_TEXT_MAX in the native speech client
 VOICE_CACHE_MAX = 8 * 1024 * 1024
 MAX_FILE = 8 * 1024 * 1024
 MAX_TASKS = 64
@@ -232,6 +233,21 @@ def wav_duration(raw):
     except (wave.Error,EOFError,ValueError,struct.error):
         raise APIError(400,"invalid_wav") from None
 
+def valid_voice_transcript(text):
+    # Native speech buffers count UTF-8 bytes, not Python code points, and
+    # reject NUL. Never truncate a transcript which may contain a command.
+    return isinstance(text,str) and "\0" not in text and len(text.encode("utf-8"))<=MAX_VOICE_TEXT_BYTES
+
+def strict_asr_json(raw):
+    def unique_object(pairs):
+        data={}
+        for key,value in pairs:
+            if key in data:raise ValueError("duplicate ASR response field")
+            data[key]=value
+        return data
+    def invalid_constant(_value):raise ValueError("invalid ASR response number")
+    return json.loads(raw.decode("utf-8"),object_pairs_hook=unique_object,parse_constant=invalid_constant)
+
 def wav_from_pcm(raw):
     if not raw or len(raw)%2 or len(raw)>MAX_TTS:
         raise APIError(502,"provider_error")
@@ -324,9 +340,9 @@ class DeepSeekProvider:
         boundary=secrets.token_hex(24)
         body=(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n").encode()+raw+("\r\n--"+boundary+"--\r\n").encode())
         try:
-            result=json.loads(self.post("/v1/tools/asr",body,"multipart/form-data; boundary="+boundary,32768,"application/json"))
+            result=strict_asr_json(self.post("/v1/tools/asr",body,"multipart/form-data; boundary="+boundary,32768,"application/json"))
             text=result["text"]; ms=result["duration_ms"]; rid=result["request_id"]
-            if (not isinstance(text,str) or len(text)>4096 or type(ms) is not int or not 0<=ms<=16000
+            if (not valid_voice_transcript(text) or type(ms) is not int or not 0<=ms<=16000
                 or abs(ms-duration)>1500 or not isinstance(rid,str) or not 1<=len(rid)<=256):
                 raise ValueError("bad transcript")
             return {"ok":True,"text":text,"duration_ms":ms}
@@ -922,7 +938,7 @@ class Gateway:
                 result=callback(content) if operation=="asr" else callback(content.decode("utf-8"),getattr(self,"watch_voice",params["voice_id"]),params["format"])
                 if operation=="asr":
                     if (not isinstance(result,dict) or result.get("ok") is not True
-                        or not isinstance(result.get("text"),str) or len(result["text"])>4096
+                        or not valid_voice_transcript(result.get("text"))
                         or type(result.get("duration_ms")) is not int or not 0<=result["duration_ms"]<=16000):
                         raise APIError(502,"provider_error")
                 elif not isinstance(result,bytes) or not result or len(result)>MAX_TTS+44:

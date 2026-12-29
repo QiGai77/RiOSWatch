@@ -445,7 +445,11 @@ class GatewayTest(unittest.TestCase):
                 if mode=="asr-block":
                     state["entered"].set();state["release"].wait(5)
                 if self.path.endswith("/asr"):
-                    payload=json.dumps({"request_id":"synthetic","text":"\ud800" if mode=="asr-surrogate" else "fixture speech","duration_ms":200}).encode()
+                    transcripts={"asr-surrogate":"\ud800","asr-nul":"first\x00second","asr-overlong":"测"*1365+"ab",
+                                 "asr-limit":"测"*1365+"a","asr-chinese":"你好，完整的中文语音"}
+                    if mode=="asr-duplicate":
+                        payload=b'{"request_id":"synthetic","text":"first","text":"second","duration_ms":200}'
+                    else:payload=json.dumps({"request_id":"synthetic","text":transcripts.get(mode,"fixture speech"),"duration_ms":200}).encode()
                     self.send_response(200);self.send_header("Content-Type","application/json")
                     self.send_header("Content-Length",str(len(payload)));self.end_headers();self.wfile.write(payload);return
                 if mode=="error":
@@ -507,6 +511,31 @@ class GatewayTest(unittest.TestCase):
             state["mode"]="valid"
             code,result=self.voice_asr_raw("asr-fresh")
             self.assertEqual((code,result["text"],len(state["calls"])),(200,"fixture speech",2))
+
+    def _assert_asr_invalid_native_text(self,mode):
+        with self.local_voice_peer(mode) as state:
+            rid="voice-"+mode
+            first=self.voice_asr_raw(rid);again=self.voice_asr_raw(rid)
+            self.assertEqual((first,again,len(state["calls"])),
+                             ((502,{"ok":False,"error":"provider_error"}),(502,{"ok":False,"error":"provider_error"}),1))
+            state["mode"]="asr-chinese"
+            status,reply=self.voice_asr_raw(rid+"-fresh")
+            self.assertEqual((status,reply["text"],len(state["calls"])),(200,"你好，完整的中文语音",2))
+            self.assertEqual(self.voice_asr_raw(rid+"-fresh"),(status,reply))
+            self.assertEqual(len(state["calls"]),2)
+
+    def test_real_asr_duplicate_text_fields_are_rejected(self):self._assert_asr_invalid_native_text("asr-duplicate")
+    def test_real_asr_nul_text_is_rejected(self):self._assert_asr_invalid_native_text("asr-nul")
+    def test_real_asr_over_native_utf8_byte_limit_is_rejected(self):self._assert_asr_invalid_native_text("asr-overlong")
+
+    def test_real_asr_exact_native_utf8_byte_limit_is_preserved(self):
+        with self.local_voice_peer("asr-limit") as state:
+            code,reply=self.voice_asr_raw("asr-limit")
+            text="测"*1365+"a"
+            self.assertEqual(len(text.encode("utf-8")),4096)
+            self.assertEqual((code,reply["text"]),(200,text))
+            self.assertEqual(self.voice_asr_raw("asr-limit"),(code,reply))
+            self.assertEqual(len(state["calls"]),1)
 
     def test_real_voice_tts_http_error_response_is_closed_and_not_replayed(self):
         with self.local_voice_peer("error") as state:
