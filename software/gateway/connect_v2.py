@@ -10,7 +10,7 @@ from pathlib import Path
 if __package__ in (None,""):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from gateway.rio_gateway import (checked_id, Gateway, Handler, RiOSServer, RiOSTLSServer, APIError, MAX_FILE, MAX_BODY, validate_png,
-    provider_from_environment)
+    provider_from_environment, REQUEST)
 from gateway.agent_planner import Planner, Proposal, MAX_PROPOSALS, unique_dict
 from companion.connect.gateway_client import ConnectClient, ConnectRef, CompanionClientError
 
@@ -89,23 +89,31 @@ def validate_direct(kind,p,workspace,camera_package=None):
     return scope
 
 class ConnectPlanner(Planner):
+    _connect_revoked=False
+
     def request_connect(self,data):
         problem(isinstance(data,dict) and set(data)=={"request_id","session_epoch","kind","params"},"bad_fields")
         self._epoch(data["session_epoch"])
-        problem(isinstance(self.companion,ConnectClient) and not self.companion._disconnected,"connect_offline",503)
         kind,params=data["kind"],data["params"]
-        try:self.companion.status_info()
-        except CompanionClientError:raise APIError(503,"connect_offline") from None
-        scope=validate_direct(kind,params,self.companion.workspace(),self.companion.camera_package())
-        problem(kind in self.companion.capabilities(),"connect_capability_unavailable",503)
         rid=data["request_id"]
+        problem(not isinstance(rid,str) or not re.fullmatch(r"personal-[a-f0-9]{48}",rid),"reserved_personal_scope")
         signature=canon(["connect",data])
         with self.lock:
+            # Delivery retries and request conflicts are local operations, not
+            # dependent on a second successful round trip to the companion.
             replay=self._request(rid,signature)
             if replay is not None:
                 replay["proposal"]=self._current(replay["proposal"]["id"])
                 return replay
-            try:
+        try:
+            problem(isinstance(self.companion,ConnectClient) and not self.companion._disconnected and not self._connect_revoked,"connect_offline",503)
+            try:self.companion.status_info()
+            except CompanionClientError:raise APIError(503,"connect_offline") from None
+            scope=validate_direct(kind,params,self.companion.workspace(),self.companion.camera_package())
+            problem(kind in self.companion.capabilities(),"connect_capability_unavailable",503)
+            with self.lock:
+                problem(not self.requests.cancelled(rid),"plan_cancelled",409)
+                problem(not self._connect_revoked and not self.companion._disconnected,"connect_offline",503)
                 if self.busy or any(self._current(pid)["state"]=="pending" for pid in self.proposals):
                     raise APIError(409,"approval_pending")
                 self._make_proposal_room()
@@ -119,29 +127,41 @@ class ConnectPlanner(Planner):
                 self.states[pid]="pending";self.plan_ids[pid]=rid
                 reply={"ok":True,"text":"Review this action, then approve separately on the paired device.","proposal":self._current(pid)}
                 self.requests[rid]=(signature,copy.deepcopy(reply))
-            except APIError as e:
-                # Retryable local busy condition executes nothing.
+        except APIError:
+            with self.lock:
+                # Cancellation wins over a concurrent offline/validation error.
+                if self.requests.cancelled(rid):raise APIError(409,"plan_cancelled") from None
                 self.requests.pop(rid,None)
-                raise e
+            raise
         self._notify()
         return reply
 
+    @staticmethod
+    def _direct_kind_params(message):
+        msg=message.strip()
+        kind_params=DIRECT.get(msg.lower().rstrip("。.!！"))
+        if msg.startswith("connect "):
+            try:
+                obj=json.loads(msg[8:],object_pairs_hook=unique_dict,parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+                if not isinstance(obj,dict) or set(obj)!={"kind","params"}:raise ValueError
+                kind_params=(obj["kind"],obj["params"])
+            except (ValueError,TypeError):
+                raise APIError(400,"bad_connect_command") from None
+        return kind_params
+
+    def requires_provider(self,message):
+        return self._direct_kind_params(message) is None and super().requires_provider(message)
+
     def plan(self,data):
         # Voice transport already sends the recognized user turn to /v1/plan.
-        # Direct exact phrases can be recognized without a model. No model output
-        # is permitted to fabricate an argv, file path or screen coordinate.
+        # Exact phrases do not need a model and never fabricate a target.
         if isinstance(data,dict) and isinstance(data.get("message"),str):
-            msg=data["message"].strip()
-            kind_params=DIRECT.get(msg.lower().rstrip("。.!！"))
-            if msg.startswith("connect "):
-                try:
-                    obj=json.loads(msg[8:],object_pairs_hook=unique_dict,parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
-                    if not isinstance(obj,dict) or set(obj)!={"kind","params"}:raise ValueError
-                    kind_params=(obj["kind"],obj["params"])
-                except (ValueError,TypeError):
-                    raise APIError(400,"bad_connect_command") from None
+            kind_params=self._direct_kind_params(data["message"])
             if kind_params:
                 problem(set(data)<= {"message","request_id","session_epoch","conversation_id"},"bad_fields")
+                cid=data.get("conversation_id","default")
+                problem(isinstance(cid,str) and REQUEST.fullmatch(cid),"bad_message")
+                problem(not re.fullmatch(r"personal-[a-f0-9]{48}",cid),"reserved_personal_scope")
                 return self.request_connect({"request_id":data.get("request_id"),"session_epoch":data.get("session_epoch"),
                     "kind":kind_params[0],"params":kind_params[1]})
         return super().plan(data)
@@ -150,6 +170,8 @@ class ConnectPlanner(Planner):
         changed=False
         cancel_ids=[]
         with self.lock:
+            # Close the local admission gate before revocation goes over the wire.
+            self._connect_revoked=True
             for pid,p in self.proposals.items():
                 if (p.action in CONNECT_KINDS or p.action=="build.project") and self.states[pid]=="pending":
                     self.states[pid]="cancelled";changed=True

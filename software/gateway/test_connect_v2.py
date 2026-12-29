@@ -78,6 +78,97 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(code,200)
         if not preview:self.assertEqual(hashlib.sha256(raw).hexdigest(),a["sha256"])
         return a,raw
+    def test_offline_plan_replay_keeps_authoritative_terminal_state(self):
+        path="/v1/connect/proposals"
+        body={"request_id":"weak-link","session_epoch":self.epoch,"kind":"workspace.list","params":{"path":"."}}
+        status,first=self.req(path,body)
+        self.assertEqual(status,200,first)
+        self.approve(first["proposal"],"reject")
+        with patch.object(self.client,"status_info",side_effect=CompanionClientError("offline")) as probe:
+            status,replay=self.req(path,body)
+            self.assertEqual(status,200,replay)
+            self.assertEqual(replay["proposal"]["state"],"rejected")
+            self.assertEqual(self.req(path,dict(body,kind="android.status",params={}))[0],409)
+            self.assertEqual(probe.call_count,0)
+            self.assertEqual(self.req(path,dict(body,request_id="fresh-offline"))[0],503)
+            self.assertEqual(probe.call_count,1)
+
+    def test_connect_cancel_while_status_probe_in_flight(self):
+        path="/v1/connect/proposals"
+        body={"request_id":"weak-cancel","session_epoch":self.epoch,"kind":"workspace.list","params":{"path":"."}}
+        entered,release=threading.Event(),threading.Event()
+        original=self.client.status_info
+        results=[]
+        def slow_probe():
+            entered.set()
+            if not release.wait(5):raise CompanionClientError("timeout")
+            return original()
+        with patch.object(self.client,"status_info",side_effect=slow_probe):
+            worker=threading.Thread(target=lambda:results.append(self.req(path,body)))
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                # Only one probe may operate for the same watch request.
+                status,duplicate=self.req(path,body)
+                self.assertEqual(status,409,duplicate)
+                status,cancel=self.req("/v1/plan/cancel",{"request_id":body["request_id"],"session_epoch":self.epoch})
+                self.assertEqual(status,200,cancel)
+                self.assertEqual(cancel["status"],"cancelled")
+            finally:
+                release.set();worker.join(7)
+        self.assertEqual(results[0][0],409,results)
+        self.assertEqual(results[0][1]["error"],"plan_cancelled")
+        self.assertFalse(self.g.gateway.planner.proposals)
+        self.assertFalse(self.bridge.jobs)
+
+    def test_disconnect_fences_inflight_proposal_before_network_revocation(self):
+        body={"request_id":"weak-revoke","session_epoch":self.epoch,"kind":"workspace.list","params":{"path":"."}}
+        entered,release=threading.Event(),threading.Event()
+        original=self.client.status_info
+        results=[]
+        def slow_probe():
+            status=original()
+            entered.set()
+            if not release.wait(5):raise CompanionClientError("timeout")
+            return status
+        with patch.object(self.client,"status_info",side_effect=slow_probe):
+            worker=threading.Thread(target=lambda:results.append(self.req("/v1/connect/proposals",body)))
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                # Network revoke need not have returned for local admission to close.
+                self.g.gateway.planner.cancel_pending_connect()
+                self.assertFalse(self.client._disconnected)
+            finally:
+                release.set();worker.join(7)
+        self.assertEqual(results[0],(503,{"ok":False,"error":"connect_offline"}))
+        self.assertFalse(self.g.gateway.planner.proposals)
+
+    def test_async_exact_voice_connect_without_inference_provider(self):
+        self.g.gateway.planner.provider=type("OfflineProvider",(),{"endpoint":""})()
+        body={"request_id":"watch-voice-offline","session_epoch":self.epoch,"message":"list workspace"}
+        status,result=self.req("/v1/plan/async",body)
+        self.assertIn(status,(200,202),result)
+        end=time.monotonic()+4
+        while result["status"]=="accepted" and time.monotonic()<end:
+            status,result=self.req("/v1/plan/async/watch-voice-offline")
+            time.sleep(.02)
+        self.assertEqual(result["status"],"completed",result)
+        self.assertEqual(result["result"]["proposal"]["state"],"pending")
+        self.assertEqual(self.req("/v1/plan/async",dict(body,request_id="ordinary",message="Discuss the weather"))[0],503)
+
+    def test_connect_rejects_reserved_personal_plan_identity(self):
+        special="personal-"+"a"*48
+        body={"session_epoch":self.epoch,"request_id":special}
+        with patch.object(self.client,"status_info") as probe:
+            status,res=self.req("/v1/connect/proposals",dict(body,kind="workspace.list",params={"path":"."}))
+            self.assertEqual(status,400,res)
+            self.assertEqual(res["error"],"reserved_personal_scope")
+            status,res=self.req("/v1/plan",dict(body,request_id="fresh",conversation_id=special,message="list workspace"))
+            self.assertEqual(status,400,res)
+            self.assertEqual(res["error"],"reserved_personal_scope")
+            self.assertEqual(probe.call_count,0)
+
     def test_real_terminal_double_approval_stdout_failure_replay(self):
         p=self.plan("terminal.run",{"argv":[self.python_command,"-c","print('actual Rio')"],"cwd":".","timeout":8},via_voice=True)
         self.assertFalse(self.bridge.jobs)

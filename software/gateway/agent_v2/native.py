@@ -8,7 +8,7 @@ if text cannot be rendered completely. No hidden memory/file/search/tool input.
 import copy, hashlib, hmac, json, re, unicodedata
 from pathlib import Path
 from ..agent_planner import Proposal, MAX_PROPOSALS
-from ..rio_gateway import APIError, checked_name, checked_id
+from ..rio_gateway import APIError, checked_name, checked_id, REQUEST
 from .engine import validate_plan, OUT_SUFFIX
 
 ACTION="DeepSeek draft file"
@@ -41,12 +41,16 @@ def install_native(planner,engine):
     """Wrap installed Planner (including ConnectPlanner) and retain all other v1 actions."""
     if hasattr(planner,"agent_v2_native"):raise ValueError("native agent adapter already installed")
     previous_plan=planner.plan;previous_decide=planner.decide
+    previous_requires_provider=planner.requires_provider
     def native_plan(data):
         selected=parse(data.get("message")) if type(data) is dict else None
         if selected is None:return previous_plan(data)
         if set(data)-{"request_id","session_epoch","message","conversation_id"}:raise APIError(400,"bad_fields")
         planner._epoch(data.get("session_epoch"))
-        if not engine.model.available:raise APIError(503,"model_not_configured")
+        cid=data.get("conversation_id","default");rid=data.get("request_id")
+        if not isinstance(cid,str) or not REQUEST.fullmatch(cid):raise APIError(400,"bad_message")
+        if re.fullmatch(r"personal-[a-f0-9]{48}",cid) or isinstance(rid,str) and re.fullmatch(r"personal-[a-f0-9]{48}",rid):
+            raise APIError(400,"reserved_personal_scope")
         name,prompt,scope=selected
         # The only two approved execution steps are an exact DeepSeek compose
         # with no referenced data, and a single local artifact output.
@@ -58,6 +62,7 @@ def install_native(planner,engine):
             if replay is not None:
                 replay["proposal"]=planner._current(replay["proposal"]["id"]);return replay
             try:
+                if not engine.model.available:raise APIError(503,"model_not_configured")
                 if planner.busy or any(planner._current(pid)["state"]=="pending" for pid in planner.proposals):
                     raise APIError(409,"approval_pending")
                 planner._make_proposal_room()
@@ -69,7 +74,7 @@ def install_native(planner,engine):
                 digest=hashlib.sha256(json.dumps(exact,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()).hexdigest()
                 p=Proposal(pid,planner.gateway.epoch,"gateway",ACTION,scope,
                     json.dumps(params,sort_keys=True,separators=(",",":"),ensure_ascii=True),expiry,planner.clock()+planner.ttl,digest)
-                planner.proposals[pid]=p;planner.states[pid]="pending";planner.plan_ids[pid]=rid
+                planner.proposals[pid]=p;planner.states[pid]="pending";planner.plan_ids[pid]=rid;planner.plan_conversations[pid]=cid
                 reply={"ok":True,"text":"Review the exact DeepSeek prompt and file name.","proposal":planner._current(pid)}
                 planner.requests[rid]=(signature,copy.deepcopy(reply))
             except APIError:
@@ -113,4 +118,5 @@ def install_native(planner,engine):
                 planner.states[proposal_id]="failed";planner.requests[rid]=(signature,exc)
             raise exc
         finally:planner._notify()
+    planner.requires_provider=lambda message: parse(message) is None and previous_requires_provider(message)
     planner.plan=native_plan;planner.decide=native_decide;planner.agent_v2_native=True

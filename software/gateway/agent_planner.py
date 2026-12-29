@@ -361,7 +361,7 @@ class Planner:
                 prior=None if running_pi else self.requests.peek(rid)
                 if prior is not None:
                     # Never cancel unrelated decision requests or undo execution.
-                    if not prior[0].startswith('["plan",'):return {"ok":True,"status":"completed"}
+                    if not prior[0].startswith(('["plan",','["connect",','["native-agent-draft",')):return {"ok":True,"status":"completed"}
                     if prior[1] is not None:return {"ok":True,"status":"completed"}
                 elif not running_pi and self.requests.known(rid):
                     return {"ok":True,"status":"completed"}
@@ -653,6 +653,10 @@ class Planner:
         return {"ok":True,"request_id":rid,"status":entry["status"],
                 "result":result,"error":entry["error"]}
 
+    def requires_provider(self,message):
+        """Whether the planner needs its configured inference provider for this turn."""
+        return True
+
     def plan_async(self,data):
         if not isinstance(data,dict) or set(data)-{"request_id","session_epoch","message","conversation_id"}:
             raise APIError(400,"bad_fields")
@@ -670,7 +674,7 @@ class Planner:
                 return self._async_reply(existing)
             if self.requests.cancelled(rid):
                 return {"ok":True,"request_id":rid,"status":"cancelled","result":None,"error":"plan_cancelled"}
-            if not fast:
+            if not fast and self.requires_provider(message):
                 profile=self.profiles.get(cid,{}).copy()
                 if not profile.get("provider",self.provider).endpoint:raise APIError(503,"provider_offline")
             entry,created=self._reserve_async_locked(rid,signature)

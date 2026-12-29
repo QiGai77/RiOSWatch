@@ -177,6 +177,34 @@ class TestRealHTTP(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"unknown_operation"):self.propose([{"op":"terminal","argv":["x"]},{"op":"emit","input":0,"name":"x.txt"}])
         with self.assertRaisesRegex(ValueError,"unsupported_format"):self.propose([{"op":"text","text":"not cad"},{"op":"emit","input":0,"name":"board.kicad_pcb"}])
         self.assertFalse(self.c.request("/v1/snapshot")["tasks"])
+    def test_native_async_draft_uses_its_own_model_configuration(self):
+        self.server.gateway.planner.provider=type("OfflineProvider",(),{"endpoint":""})()
+        body={"request_id":"watch-draft-async","session_epoch":self.c.epoch,"message":"draft note.md: Study"}
+        result=self.c.request("/v1/plan/async",body)
+        end=time.monotonic()+4
+        while result["status"]=="accepted" and time.monotonic()<end:
+            time.sleep(.02)
+            result=self.c.request("/v1/plan/async/watch-draft-async")
+        self.assertEqual(result["status"],"completed",result)
+        self.assertEqual(result["result"]["proposal"]["state"],"pending")
+        self.assertFalse(self.model.calls)
+
+    def test_native_draft_replay_after_model_unavailable_and_reserved_identity(self):
+        body={"request_id":"draft-weak-link","session_epoch":self.c.epoch,"message":"draft note.md: Study"}
+        p=self.c.request("/v1/plan",body)["proposal"]
+        decision={"request_id":"draft-reject","session_epoch":self.c.epoch,"digest":p["digest"],"decision":"reject"}
+        self.c.request(f"/v1/proposals/{p['id']}/decision",decision)
+        self.model.available=False
+        self.assertEqual(self.c.request("/v1/plan",body)["proposal"]["state"],"rejected")
+        with self.assertRaisesRegex(ValueError,"model_not_configured"):
+            self.c.request("/v1/plan",dict(body,request_id="new-draft"))
+        self.model.available=True
+        with self.assertRaisesRegex(ValueError,"reserved_personal_scope"):
+            self.c.request("/v1/plan",dict(body,request_id="personal-"+"a"*48))
+        with self.assertRaisesRegex(ValueError,"reserved_personal_scope"):
+            self.c.request("/v1/plan",dict(body,request_id="fresh",conversation_id="personal-"+"b"*48))
+        self.assertFalse(self.model.calls)
+
     def test_native_short_voice_plan_exact_approval_and_actual_docx(self):
         message="生成 report.docx：电气竞赛学习计划"
         response=self.c.post("/v1/plan",message=message)
