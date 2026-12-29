@@ -20,7 +20,7 @@ struct Config {char ssid[33],password[65],origin[160],ca[4096],token[257];};
 struct Event {uint32_t remote,local,task,nonce,generation;bool resume,approval;char digest[65];RioAction action;uint32_t parent;char key[65];uint8_t volume;bool playing,paused;RioDocRequest document;};
 struct Result {enum Type:uint8_t{Lost,Snap,Ack} type;uint32_t generation;rio_wire::Snap snap;Event event;bool accepted;};
 Config cfg{};
-QueueHandle_t events=nullptr,results=nullptr,previews=nullptr,watches=nullptr,documents=nullptr,chatq=nullptr,chat_replies=nullptr,cancelq=nullptr,wakeq=nullptr;
+QueueHandle_t events=nullptr,results=nullptr,previews=nullptr,watches=nullptr,documents=nullptr,chatq=nullptr,chat_replies=nullptr,cancelq=nullptr,wakeq=nullptr,doc_events=nullptr;
 struct ChatJob {uint32_t local,generation,remote,turn;char text[513];bool profile=false;};
 struct ChatReply {uint32_t local,generation,remote,turn;bool ok;char text[RIO_CHAT_TEXT],status[64];};
 struct CancelJob {uint32_t remote;uint8_t tries;char rid[80];};
@@ -153,10 +153,37 @@ void run_chat_job(const ChatJob& j){
  heap_caps_free(reply);
  if(chat_current(&j)){xQueueOverwrite(chat_replies,&r);wake_gateway();}
 }
+void run_doc_job(const Event& e){
+ if(!live.load()||e.generation!=generation.load())return;
+ auto* d=(DocReply*)heap_caps_calloc(1,sizeof(DocReply),MALLOC_CAP_8BIT);
+ if(!d)return;
+ d->generation=e.generation;d->remote=e.remote;d->info.request=e.document;
+ char path[192],json[180],key[80];
+ snprintf(key,sizeof key,"mcu-doc-%08lx-%08lx-%08lx",(unsigned long)request_tag,(unsigned long)e.local,(unsigned long)e.document.nonce);
+ if(rio_doc_wire::request_path(e.document,key,path,sizeof path,json,sizeof json)){
+  size_t got=0;int code=0;
+  if(e.document.op==RIO_DOC_PAGE){
+   size_t n=uint32_t(e.document.size)*e.document.size*2;
+   d->pixels=(uint8_t*)heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+   d->info.ok=d->pixels&&http(path,nullptr,(char*)d->pixels,got,code,e.remote,n,true,&d->info);
+  }else{
+   // The control worker retains its mandatory snapshot buffer. Allocate a
+   // separate bounded buffer only for this document metadata request.
+   auto* buf=(char*)heap_caps_malloc(rio_wire::TASK_BODY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+   if(!buf)buf=(char*)heap_caps_malloc(rio_wire::TASK_BODY,MALLOC_CAP_8BIT);
+   d->info.ok=buf&&http(path,json[0]?json:nullptr,buf,got,code,e.remote,rio_wire::TASK_BODY,false,&d->info)&&rio_doc_wire::decode(d->info,buf,got,e.remote);
+   heap_caps_free(buf);
+  }
+ }
+ if(live.load()&&e.generation==generation.load())publish_doc(d);else free_doc(d);
+}
 void chat_worker(void*){
- // Model requests are separate from polling, approvals and task controls.
+ // Long model and document requests are separate from polling, approvals
+ // and task controls. Reuse this worker/stack rather than adding a third
+ // TLS worker to the ESP32-S3. Chat remains preferred when both are queued.
  while(live.load()){
-   ChatJob j{};if(xQueueReceive(chatq,&j,pdMS_TO_TICKS(100))==pdPASS)run_chat_job(j);
+   ChatJob j{};if(xQueueReceive(chatq,&j,pdMS_TO_TICKS(100))==pdPASS){run_chat_job(j);continue;}
+   Event e{};if(xQueueReceive(doc_events,&e,0)==pdPASS)run_doc_job(e);
  }
  chat_worker_running.store(false);vTaskDelete(nullptr);
 }
@@ -197,23 +224,6 @@ void worker(void* context){
          if(e.action==RIO_ACT_APP_ACTION&&e.task==((uint32_t(RIO_APP_WEATHER)<<16)|1)){
            if(online&&e.remote==epoch&&e.generation==generation.load()){
              size_t got=0;int code=0;(void)http("/v1/watch/weather/refresh","{}",body,got,code,e.remote);
-           }
-           continue;
-         }
-         if(e.action==RIO_ACT_DOCUMENT_REQUEST){
-           if(online&&e.remote==epoch&&e.generation==generation.load()){
-              auto* d=(DocReply*)heap_caps_calloc(1,sizeof(DocReply),MALLOC_CAP_8BIT);
-              if(d){d->generation=e.generation;d->remote=e.remote;d->info.request=e.document;char path[192],json[180],key[80];
-                snprintf(key,sizeof key,"mcu-doc-%08lx-%08lx-%08lx",(unsigned long)request_tag,(unsigned long)e.local,(unsigned long)e.document.nonce);
-                if(rio_doc_wire::request_path(e.document,key,path,sizeof path,json,sizeof json)){
-                  size_t got=0;int code=0;
-                  if(e.document.op==RIO_DOC_PAGE){size_t n=uint32_t(e.document.size)*e.document.size*2;
-                    d->pixels=(uint8_t*)heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-                    d->info.ok=d->pixels&&http(path,nullptr,(char*)d->pixels,got,code,e.remote,n,true,&d->info);
-                  }else d->info.ok=http(path,json[0]?json:nullptr,body,got,code,e.remote,rio_wire::TASK_BODY,false,&d->info)&&rio_doc_wire::decode(d->info,body,got,e.remote);
-                }
-                if(live.load()&&e.generation==generation.load())publish_doc(d);else free_doc(d);
-              }
            }
            continue;
          }
@@ -350,7 +360,7 @@ void unlink_ui(bool preserve=false){
 void hook(RioAction action,uint32_t id,void*){
  if(action==RIO_ACT_DOCUMENT_REQUEST){
     RioDocRequest q{};if(!rio_documents_pending(local_epoch,id,&q))return;Event e{};e.remote=remote_epoch;e.local=local_epoch;e.generation=seen_generation;e.action=action;e.document=q;
-    if(!remote_epoch||!live.load()||seen_generation!=generation.load()||enqueue_event(e)!=pdPASS)rio_documents_error(&q,"Watch link busy");return;
+    if(!remote_epoch||!live.load()||seen_generation!=generation.load()||!doc_events||xQueueOverwrite(doc_events,&e)!=pdPASS)rio_documents_error(&q,"Watch link busy");return;
  }
  if(action==RIO_ACT_CHAT_SEND){
     uint32_t turn=0;if(!rio_app_chat_started_scoped(local_epoch,&turn)){rio_app_chat_abort_scoped(local_epoch,"Gateway link busy");return;}
@@ -423,7 +433,8 @@ bool rio_esp_gateway_start(const RioEspGatewayConfig& input){
  if(!events)events=xQueueCreate(4,sizeof(Event));if(!results)results=xQueueCreate(4,sizeof(Result));
  if(!wakeq)wakeq=xQueueCreate(1,sizeof(uint8_t));if(!wakeq)return false;
  if(!chatq)chatq=xQueueCreate(1,sizeof(ChatJob));if(!chat_replies)chat_replies=xQueueCreate(1,sizeof(ChatReply));if(!cancelq)cancelq=xQueueCreate(8,sizeof(CancelJob));if(!chatq||!chat_replies||!cancelq)return false;if(!previews)previews=xQueueCreate(1,sizeof(Preview*));if(!watches)watches=xQueueCreate(1,sizeof(Services*));if(!documents)documents=xQueueCreate(1,sizeof(DocReply*));
- if(!events||!results||!previews||!watches||!documents)return false;
+ if(!doc_events)doc_events=xQueueCreate(1,sizeof(Event));
+ if(!events||!results||!previews||!watches||!documents||!doc_events)return false;
  // Prefer external RAM to keep internal RAM available for TLS/task stacks.
  // A missing mandatory response buffer is a synchronous startup failure,
  // rather than an apparently started worker that silently exits offline.
@@ -432,7 +443,7 @@ bool rio_esp_gateway_start(const RioEspGatewayConfig& input){
  if(!body)return false;
  drain_docs();
  drain<Preview>(previews);drain<Services>(watches);
- xQueueReset(wakeq);xQueueReset(events);xQueueReset(results);xQueueReset(chatq);xQueueReset(chat_replies);xQueueReset(cancelq);chat_active_turn.store(0);cfg=pending;memset(&pending,0,sizeof(pending));
+ xQueueReset(wakeq);xQueueReset(doc_events);xQueueReset(events);xQueueReset(results);xQueueReset(chatq);xQueueReset(chat_replies);xQueueReset(cancelq);chat_active_turn.store(0);cfg=pending;memset(&pending,0,sizeof(pending));
  request_tag=esp_random();live.store(true);worker_running.store(true);chat_worker_running.store(true);seen_generation=next_generation(false);running=true;
  if(xTaskCreatePinnedToCore(worker,"rio-https",12288,body,2,nullptr,0)!=pdPASS){heap_caps_free(body);live.store(false);worker_running.store(false);chat_worker_running.store(false);running=false;memset(&cfg,0,sizeof(cfg));return false;}
  if(xTaskCreatePinnedToCore(chat_worker,"rio-chat",12288,nullptr,2,nullptr,0)!=pdPASS){live.store(false);chat_worker_running.store(false);running=false;return false;}
@@ -493,6 +504,6 @@ void rio_esp_gateway_poll(){
     heap_caps_free(preview);
  }
 }
-void rio_esp_gateway_stop(){live.store(false);wake_gateway();running=false;unlink_ui();if(events)xQueueReset(events);if(results)xQueueReset(results);if(chatq)xQueueReset(chatq);drain_docs();drain<Preview>(previews);drain<Services>(watches);}
+void rio_esp_gateway_stop(){live.store(false);wake_gateway();running=false;unlink_ui();if(events)xQueueReset(events);if(results)xQueueReset(results);if(chatq)xQueueReset(chatq);if(doc_events)xQueueReset(doc_events);drain_docs();drain<Preview>(previews);drain<Services>(watches);}
 
 bool rio_esp_gateway_worker_active(){return worker_running.load()||chat_worker_running.load();}

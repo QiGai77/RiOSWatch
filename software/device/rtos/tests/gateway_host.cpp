@@ -35,6 +35,9 @@ unsigned ui_replies=0,ui_actions=0,transport_detaches=0,transport_rebinds=0,offl
 std::string latest_reply;
 std::atomic<uint32_t> remote_epoch{77},snapshots{0},watch_polls{0};
 std::atomic<unsigned> cancel_calls{0};
+std::atomic<unsigned> document_calls{0},document_results{0},document_returned{0};
+std::atomic<bool> release_document{false};
+bool slow_document_mode=false;
 std::atomic<bool> gateway_up{true},manual_request{false};
 std::mutex failed_lock;std::vector<uint32_t> failed_snapshots;
 std::mutex request_lock;std::condition_variable request_cv;
@@ -70,6 +73,13 @@ FixtureReply fixture_request(const std::string& url,const std::string& method,co
  if(path=="/v1/watch/snapshot"){
    ++watch_polls;
    return json(R"({"weather":{"status":"unavailable"},"notifications":{"status":"available","unread":0,"items":[]},"device":{"fields":{}},"music":{"status":"unavailable","playing":false,"state":"unavailable","volume":50,"selected":null,"playlist":[],"position_ms":null}})");
+ }
+ if(path=="/v1/documents/root"){
+   assert(slow_document_mode&&method=="GET");++document_calls;
+   std::unique_lock<std::mutex> lock(request_lock);
+   request_cv.wait_for(lock,std::chrono::seconds(2),[]{return release_document.load();});
+   ++document_returned;
+   return json(R"({"session_epoch":77,"root_id":"0123456789abcdef0123456789abcdef"})");
  }
  if(path=="/v1/actions"){assert(method=="POST");return json(R"({"ok":true,"task_id":7})");}
  if(path=="/v1/plan/cancel"){
@@ -115,8 +125,8 @@ bool rio_app_chat_started_scoped(uint32_t e,uint32_t* turn){ui();assert(e==ui_ep
 bool rio_app_chat_reply_scoped(uint32_t e,uint32_t turn,bool ok,const char* text,const char*){ui();assert(e==ui_epoch&&turn==model.chat_turn&&model.chat_busy&&ok);model.chat_busy=false;model.chat_turn=0;latest_reply=text;++ui_replies;return true;}
 bool rio_app_chat_abort_scoped(uint32_t,const char*){ui();model.chat_busy=false;model.chat_turn=0;return true;}
 bool rio_app_feedback_scoped(uint32_t,RioState,const char*,const char*,bool){ui();return true;}
-bool rio_documents_pending(uint32_t,uint32_t,RioDocRequest*){ui();return false;}
-bool rio_documents_root_result(const RioDocRequest*,const char*){ui();return false;}
+bool rio_documents_pending(uint32_t e,uint32_t nonce,RioDocRequest* out){ui();if(!slow_document_mode||!out||e!=ui_epoch||(nonce!=42&&nonce!=43))return false;*out={};out->epoch=e;out->nonce=nonce;out->op=RIO_DOC_ROOT;out->resource=true;return true;}
+bool rio_documents_root_result(const RioDocRequest* req,const char* id){ui();if(!slow_document_mode)return false;assert(req->epoch==ui_epoch&&!strcmp(id,"0123456789abcdef0123456789abcdef"));++document_results;return true;}
 bool rio_documents_list_result(const RioDocRequest*,const RioDocList*){ui();return false;}
 bool rio_documents_manifest_result(const RioDocRequest*,const RioDocManifest*){ui();return false;}
 bool rio_documents_summary_result(const RioDocRequest*,const RioDocSummary*){ui();return false;}
@@ -146,6 +156,24 @@ int main(int argc,char** argv){
   assert(model.online&&ui_epoch==original_epoch);
   rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
   puts("PASS watch services recover after transient buffer/map allocation failure without restarting the session");return 0;
+ }
+ if(argc==2&&!strcmp(argv[1],"slow_document_control")){
+  slow_document_mode=true;assert(rio_esp_gateway_start(cfg));
+  until([]{return model.online&&ui_seq;});const auto original_epoch=ui_epoch;
+  ui_hook(RIO_ACT_DOCUMENT_REQUEST,42,ui_context);
+  until([]{return document_calls==1;});
+  ui_hook(RIO_ACT_STOP,7,ui_context);
+  // A blocked document must not stop task controls or snapshot polling.
+  // The original worker processes document I/O on the control thread.
+  until([]{return ui_actions==1;},700);assert(document_returned==0);
+  release_document=true;request_cv.notify_all();until([]{return document_results==1;});
+  release_document=false;ui_hook(RIO_ACT_DOCUMENT_REQUEST,43,ui_context);
+  until([]{return document_calls==2;});
+  remote_epoch=78;until([&]{return model.online&&ui_epoch>original_epoch;},1500);
+  release_document=true;request_cv.notify_all();until([]{return document_returned==2;});
+  vTaskDelay(150);rio_esp_gateway_poll();assert(document_results==1);
+  rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
+  puts("PASS blocked document does not delay task stop or snapshot identity changes; stale reply discarded");return 0;
  }
  fixture_heap_fail_size=rio_wire::TASK_BODY;
  // If the mandatory snapshot buffer cannot be allocated, do not report a
