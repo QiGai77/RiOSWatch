@@ -182,7 +182,7 @@ Snap decode(const json& j){
 struct RioGatewayHost::Impl {
     enum class Result { Waiting, Online, Offline, TransportLost };
     struct Event { RioAction action;uint32_t id,remote_epoch,local_epoch,nonce,task_id;std::string request_id;std::string watch_id;int volume=0;bool playing=false,paused=false;std::string proposal_digest; RioDocRequest document{}; };
-    struct Ack {uint32_t epoch,id,nonce;bool accepted;bool approval=false;};
+    struct Ack {uint32_t epoch,id,nonce;bool accepted;bool approval=false,unconfirmed=false;};
     struct Preview {uint32_t epoch,task_id,attachment_id,nonce;uint16_t w,h;std::string pixels;};
     std::string base,token;std::mutex mutex;std::condition_variable cv;
     std::deque<Event> events,control_events;std::deque<Ack> acks;struct DocResponse {rio_doc_wire::Result result;std::string pixels;uint32_t remote;};std::optional<DocResponse> doc_response;std::optional<Preview> preview;std::optional<Snap> pending;Result result=Result::Waiting;
@@ -534,8 +534,13 @@ struct RioGatewayHost::Impl {
                 if(!cmd||!e.id)continue;
                 json body={{"request_id",e.request_id},{"action",cmd},{"task_id",e.id},{"session_epoch",e.remote_epoch}};
                 auto r=request("/v1/actions",&body);
-                bool accepted=false;try{if(!media_is(r,"application/json"))throw std::runtime_error("invalid response type");auto ack=parse_snapshot_json(r.body);accepted=(r.status==200&&ack.at("ok").get<bool>()&&u32(ack.at("task_id"))==e.id);}catch(const std::exception&){}
-                {std::lock_guard lk(mutex);acks.push_back({e.local_epoch,e.id,e.nonce,accepted});}
+                bool accepted=false,rejected=false;
+                try{if(!media_is(r,"application/json"))throw std::runtime_error("invalid response type");auto ack=parse_snapshot_json(r.body);
+                    const bool ok=ack.at("ok").get<bool>();
+                    accepted=r.status==200&&ok&&u32(ack.at("task_id"))==e.id;
+                    rejected=r.status>=400&&r.status<500&&!ok&&ack.at("error").is_string()&&!ack.at("error").get<std::string>().empty();
+                }catch(const std::exception&){}
+                {std::lock_guard lk(mutex);acks.push_back({e.local_epoch,e.id,e.nonce,accepted,false,!accepted&&!rejected});}
             }
             auto r=request("/v1/snapshot");
             std::optional<Snap> next; if(r.status==200&&media_is(r,"application/json"))try{next=decode(parse_snapshot_json(r.body));}catch(const std::exception&){}
@@ -641,7 +646,7 @@ void RioGatewayHost::pump(){
             chat->ok?(chat->label.empty()?"RIO":chat->label.c_str()):chat->text.c_str());
         {std::lock_guard lk(i.mutex);if(i.current_chat&&i.current_chat->local_epoch==chat->local_epoch&&i.current_chat->turn==chat->turn)i.current_chat.reset();}
     }
-    for(auto& a:acks) if(a.epoch==i.local_epoch&&i.online){if(a.approval)rio_app_approval_result(a.epoch,a.id,a.accepted);else rio_app_task_action_result(a.epoch,a.id,a.nonce,a.accepted);}
+    for(auto& a:acks) if(a.epoch==i.local_epoch&&i.online){if(a.approval)rio_app_approval_result(a.epoch,a.id,a.accepted);else if(a.unconfirmed)rio_app_task_action_unconfirmed(a.epoch,a.id,a.nonce);else rio_app_task_action_result(a.epoch,a.id,a.nonce,a.accepted);}
     if(preview&&i.online&&s->epoch==i.applied_epoch&&preview->epoch==i.local_epoch){
       if(preview->w&&preview->h)rio_app_set_preview_rgb565(preview->epoch,preview->task_id,preview->attachment_id,preview->nonce,preview->w,preview->h,
         reinterpret_cast<const uint8_t*>(preview->pixels.data()),uint32_t(preview->pixels.size()));

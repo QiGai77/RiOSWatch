@@ -68,7 +68,7 @@ void clear_schedule_retries(bool retain=false){
 }
 
 rio_review::Gate approval_review;uint32_t approval_initial_ms=0;bool approval_decision_unconfirmed=false;uint32_t conversation_id=0,next_conversation_id=0,next_chat_turn=0;
-struct Pending {uint32_t task_id=0,request_id=0,remaining=0;uint8_t op=0;bool ack=false;};
+struct Pending {uint32_t task_id=0,request_id=0,remaining=0;uint8_t op=0;bool ack=false,unconfirmed=false;};
 Pending pending[RIO_MAX_TASKS]{};
 
 uint32_t refresh_acc=0,clock_ms=0,timer_ms=0,stopwatch_ms=0,profile_sync_epoch=0;
@@ -767,7 +767,7 @@ void rio_app_tick(uint32_t elapsed_ms){
  if(m.approval_valid){uint32_t old=m.approval.expires_in_ms;m.approval.expires_in_ms=elapsed_ms>=old?0:old-elapsed_ms;
   if(!m.approval.expires_in_ms){clear_approval();local_status("Approval expired");}
   else if(old/1000!=m.approval.expires_in_ms/1000)dirty=true;}
- for(auto& p:pending)if(p.op){if(elapsed_ms>=p.remaining){uint32_t id=p.task_id;clear_pending(id);local_status("Task request timed out");}else p.remaining-=elapsed_ms;}
+ for(auto& p:pending)if(p.op){if(elapsed_ms>=p.remaining){uint32_t id=p.task_id;const bool unknown=p.unconfirmed;clear_pending(id);local_status(unknown?"Task outcome unconfirmed; check Tasks":"Task request timed out");}else p.remaining-=elapsed_ms;}
  if(alarm_snooze_ms){if(elapsed_ms>=alarm_snooze_ms){alarm_snooze_ms=0;m.alarm_ringing=true;dirty=true;}else alarm_snooze_ms-=elapsed_ms;}
  if(m.island_transfer.valid){if(elapsed_ms>=m.island_transfer.ttl_ms){m.island_transfer={};dirty=true;}else m.island_transfer.ttl_ms-=elapsed_ms;}
  if(m.island_navigation.valid){if(elapsed_ms>=m.island_navigation.ttl_ms){m.island_navigation={};dirty=true;}else m.island_navigation.ttl_ms-=elapsed_ms;}
@@ -956,7 +956,7 @@ static bool replace_tasks_impl(const RioTask*p,uint8_t count,bool remote){
   }
   if(auto* op=find_pending(fresh[i].id)){const auto st=fresh[i].state;
    const bool reached=(op->op==1&&st==RIO_TASK_RUNNING)||(op->op==2&&(st==RIO_TASK_CANCELLED||st==RIO_TASK_DONE||st==RIO_TASK_FAILED));
-   if(reached)*op={};else fresh[i].pending=op->op;}
+   if(reached){if(op->unconfirmed)local_status("Task state confirmed");*op={};}else fresh[i].pending=op->op;}
  }
  std::memcpy(m.tasks,fresh,sizeof fresh);m.task_count=count;
  for(auto& op:pending)if(op.op&&!task(op.task_id))op={};
@@ -1013,6 +1013,10 @@ uint32_t rio_app_pending_request_id(uint32_t id){auto*p=find_pending(id);return 
 bool rio_app_task_action_result(uint32_t epoch,uint32_t id,uint32_t request_id,bool accepted){
  if(!scoped(epoch)||!request_id)return false;auto*p=find_pending(id);if(!p||p->request_id!=request_id||p->ack)return false;
  if(!accepted){clear_pending(id);local_status("Task request rejected");}else{p->ack=true;local_status("Request accepted; waiting for task state");}return true;
+}
+bool rio_app_task_action_unconfirmed(uint32_t epoch,uint32_t id,uint32_t request_id){
+ if(!scoped(epoch)||!request_id)return false;auto* p=find_pending(id);if(!p||p->request_id!=request_id||p->ack)return false;
+ p->ack=p->unconfirmed=true;local_status("Task outcome unconfirmed; check state");return true;
 }
 uint32_t rio_app_preview_request_id(){return preview_wait_ms?preview_nonce:0;}
 uint8_t rio_app_preview_status(){return !preview_id?0:preview_ready?2:preview_failed?3:1;}

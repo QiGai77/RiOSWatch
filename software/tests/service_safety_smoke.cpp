@@ -68,7 +68,9 @@ int main(int argc,char**argv){
  action(RIO_ACT_SELECT_TASK,10);action(RIO_ACT_STOP,10);CHECK(calls.size()==1&&calls.back().id==10&&calls.back().request);uint32_t request=calls.back().request;
  CHECK(task(10)->state==RIO_TASK_RUNNING&&task(10)->pending==2);snapshot((dir/"pending-stop.png").string());
  action(RIO_ACT_STOP,10);CHECK(calls.size()==1);CHECK(!rio_app_task_action_result(2,10,request,true));CHECK(!rio_app_task_action_result(1,11,request,true));CHECK(!rio_app_task_action_result(1,10,request+1,true));
- CHECK(rio_app_task_action_result(1,10,request,true));CHECK(!rio_app_task_action_result(1,10,request,true));CHECK(task(10)->state==RIO_TASK_RUNNING&&task(10)->pending==2);
+ CHECK(!rio_app_task_action_unconfirmed(2,10,request)&&!rio_app_task_action_unconfirmed(1,10,request+1));
+ CHECK(rio_app_task_action_unconfirmed(1,10,request));CHECK(!rio_app_task_action_result(1,10,request,true));CHECK(task(10)->state==RIO_TASK_RUNNING&&task(10)->pending==2);
+ CHECK(!std::strcmp(rio_app_model()->status,"Task outcome unconfirmed; check state"));
  CHECK(rio_app_replace_tasks_scoped(1,2,ts,2));CHECK(task(10)->pending==2);
  ts[0].state=RIO_TASK_CANCELLED;ts[0].can_stop=false;CHECK(rio_app_replace_tasks_scoped(1,3,ts,2));CHECK(task(10)->pending==0&&task(10)->state==RIO_TASK_CANCELLED);calls.clear();
  // Paused task stop cannot be considered complete just because it remains PAUSED.

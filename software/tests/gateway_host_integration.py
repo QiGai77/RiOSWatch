@@ -14,6 +14,7 @@ import urllib.request
 import urllib.error
 import shutil
 import wave
+import socket
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -59,8 +60,12 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
     # proof of acceptance. Only explicit re-review may send another decision.
     decision_attempts=[];handler=server.RequestHandlerClass
     hold_weather=threading.Event();weather_entered=threading.Event();weather_release=threading.Event();weather_calls=[];weather_before_stop=[];priority_task=[0];weather_lock=threading.Lock()
-    image_path=[None];image_entered=threading.Event();image_release=threading.Event();bad_image_path=[None];bad_image_bytes=[b""]
+    image_path=[None];image_entered=threading.Event();image_release=threading.Event();bad_image_path=[None];bad_image_bytes=[b""];lost_stop_task=[0];lost_stop_receipts=[]
     class DecisionFault(handler):
+        def send_json(self,status,value):
+            if self.path=="/v1/actions" and status==200 and value.get("task_id")==lost_stop_task[0]:
+                lost_stop_receipts.append(value);self.close_connection=True;self.connection.shutdown(socket.SHUT_RDWR);return
+            return super().send_json(status,value)
         def route(self,method):
             if method=="GET" and self.path==bad_image_path[0]:
                 raw=bad_image_bytes[0];return self.send_payload(200,raw,"application/octet-stream",{"X-SHA256":hashlib.sha256(raw).hexdigest(),"X-Width":"160junk","X-Height":"160"})
@@ -194,6 +199,15 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
         finally:
             image_release.set();image_path[0]=None;server.gateway.delay=.35
             if process.poll() is None:process.kill();process.communicate()
+        # Gateway actually applied Stop before its HTTP receipt was lost.
+        # UI may not call this "rejected"; authoritative snapshot confirms the
+        # task's real terminal state and no automatic duplicate command.
+        server.gateway.delay=.5;lost_stop_task[0]=req("/v1/tasks",{"name":"lost-task-ack.txt","kind":"generate","steps":20,"request_id":"lost-stop-ack"},epoch=epoch)["task_id"]
+        wait(lost_stop_task[0],"running");tid=lost_stop_task[0]
+        run(["assert-online 1",f"assert-task-state {tid} RUNNING","dispatch TASKS",f"dispatch SELECT_TASK {tid}",f"dispatch STOP {tid}","gateway-sync","gateway-sync",f"assert-task-state {tid} CANCELLED",'assert-status "Task state confirmed"'],"lost-stop-ack")
+        assert state(tid)=="cancelled" and len(lost_stop_receipts)==1
+        lost_stop_task[0]=0;server.gateway.delay=.35
+        print("PASS real stop committed with lost HTTP receipt; one request and authoritative state confirmed, not rejected")
         run(["assert-online 0","assert-tasks 0","assert-state OFFLINE"],"denied",secrets.token_urlsafe(32))
         # Personal Agent task alerts from the two completed tasks are now real
         # persistent notices. Verify them and acknowledge before the independent

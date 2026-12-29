@@ -68,6 +68,7 @@ bool rio_app_approval_result(uint32_t epoch,uint32_t id,bool accepted);
 bool rio_app_revoke_approval_scoped(uint32_t epoch,uint32_t id);
 uint32_t rio_app_pending_request_id(uint32_t task_id);
 bool rio_app_task_action_result(uint32_t epoch,uint32_t task_id,uint32_t request_id,bool accepted);
+bool rio_app_task_action_unconfirmed(uint32_t epoch,uint32_t task_id,uint32_t request_id);
 /* RGB565 native endian, exact size width*height*2, max 160x160. Copied only
  * into the currently requested, authorized task+image ID; no arbitrary path. */
 uint32_t rio_app_preview_request_id(void);

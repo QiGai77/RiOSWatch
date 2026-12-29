@@ -339,6 +339,7 @@ public:
    if(t[pos].type!='n'){int64_t ms;if(!num(pos,ms)||ms<0)return false;if(w.music_selected_valid){if(ms>w.music_selected.duration_ms)return false;w.music_position_ms=ms;}else if(t[selected].type=='n')return false;}
    return true;
  }
+ bool task_rejected(){bool ok=true;char error[80]{};return parse()&&boolean(field(0,"ok"),ok)&&!ok&&string(field(0,"error"),error,sizeof error)&&error[0];}
  bool ack(uint32_t expected){bool ok;uint32_t id;return parse()&&boolean(field(0,"ok"),ok)&&ok&&u32(0,"task_id",id)&&id==expected;}
  bool approval_ack(uint32_t id,uint32_t epoch,const char* digest,bool approve){
    bool ok;uint32_t actual,e;char d[65],state[32];

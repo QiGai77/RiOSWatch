@@ -19,7 +19,7 @@
 namespace {
 struct Config {char ssid[33],password[65],origin[160],ca[4096],token[257];};
 struct Event {uint32_t remote,local,task,nonce,generation;bool resume,approval;char digest[65];RioAction action;uint32_t parent;char key[65];uint8_t volume;bool playing,paused;RioDocRequest document;};
-struct Result {enum Type:uint8_t{Lost,Snap,Ack} type;uint32_t generation;rio_wire::Snap snap;Event event;bool accepted;};
+struct Result {enum Type:uint8_t{Lost,Snap,Ack} type;uint32_t generation;rio_wire::Snap snap;Event event;bool accepted,unconfirmed;};
 Config cfg{};
 QueueHandle_t events=nullptr,results=nullptr,previews=nullptr,watches=nullptr,documents=nullptr,chatq=nullptr,chat_replies=nullptr,cancelq=nullptr,wakeq=nullptr,doc_events=nullptr,control_events=nullptr;
 struct ChatJob {uint32_t local,generation,remote,turn;char text[513];bool profile=false;uint32_t action_id=0,action_origin=0;};
@@ -300,10 +300,14 @@ void worker(void* context){
               snprintf(json,sizeof(json),"{\"request_id\":\"mcu-%08lx-%08lx-%08lx\",\"session_epoch\":%lu,\"task_id\":%lu,\"action\":\"%s\"}",
                 (unsigned long)request_tag,(unsigned long)e.local,(unsigned long)e.nonce,(unsigned long)e.remote,(unsigned long)e.task,e.resume?"resume":"cancel");
             }
-            size_t size=0;int status=0;if(http(path,json,body,size,status)){
+            size_t size=0;int status=0;bool rejected=false;
+            if(http(path,json,body,size,status,0,rio_wire::TASK_BODY,false,nullptr,0,!e.approval)){
                auto p=make_parser(body,size);
-               r.accepted=p&&(e.approval?p->approval_ack(e.task,e.remote,e.digest,e.resume):p->ack(e.task));
+               if(e.approval)r.accepted=p&&p->approval_ack(e.task,e.remote,e.digest,e.resume);
+               else if(status==200)r.accepted=p&&p->ack(e.task);
+               else if(status>=400&&status<500)rejected=p&&p->task_rejected();
             }
+            r.unconfirmed=!e.approval&&!r.accepted&&!rejected;
          }
          if(live.load()&&!push(r)){online=false;epoch=seq=0;}
       }
@@ -500,7 +504,7 @@ void rio_esp_gateway_poll(){
     // even when the same remote epoch returns after a Wi-Fi interruption.
     if(r.generation!=seen_generation){unlink_ui(r.generation==transport_generation.load());seen_generation=r.generation;if(r.generation!=generation.load())continue;}
     if(r.type==Result::Lost){unlink_ui(r.generation==transport_generation.load());continue;}
-    if(r.type==Result::Ack){if(r.event.local==local_epoch&&r.event.remote==remote_epoch){if(r.event.approval){if(r.event.task==proposal_id&&!strcmp(r.event.digest,proposal_digest))rio_app_approval_result(local_epoch,r.event.task,r.accepted);}else rio_app_task_action_result(local_epoch,r.event.task,r.event.nonce,r.accepted);}continue;}
+    if(r.type==Result::Ack){if(r.event.local==local_epoch&&r.event.remote==remote_epoch){if(r.event.approval){if(r.event.task==proposal_id&&!strcmp(r.event.digest,proposal_digest))rio_app_approval_result(local_epoch,r.event.task,r.accepted);}else if(r.unconfirmed)rio_app_task_action_unconfirmed(local_epoch,r.event.task,r.event.nonce);else rio_app_task_action_result(local_epoch,r.event.task,r.event.nonce,r.accepted);}continue;}
     if(!remote_epoch||remote_epoch!=r.snap.epoch){
        const bool retain=r.generation==transport_generation.load()&&retained_remote_epoch==r.snap.epoch;
        unlink_ui(retain);if(local_epoch==UINT32_MAX){rio_esp_gateway_stop();return;}++local_epoch;
