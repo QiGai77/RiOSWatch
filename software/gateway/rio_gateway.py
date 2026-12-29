@@ -1192,8 +1192,9 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:raise APIError(400,"watch_action_rejected") from None
                 self.send_json(200,result)
             elif method=="POST" and path=="/v1/watch/profile":
-                if self.headers.get("X-RIO-Session")!=str(gateway.epoch):
+                if self.headers.get_all("X-RIO-Session")!=[str(gateway.epoch)]:
                     raise APIError(409,"session_mismatch")
+                if self.headers.get("Origin") is not None:raise APIError(403,"browser_origin_not_allowed")
                 if __package__:
                     from .watch_profile import configure
                 else:
@@ -1201,6 +1202,7 @@ class Handler(BaseHTTPRequestHandler):
                 data=self.data()
                 try:
                     configured=configure(gateway.planner,data)
+                except APIError:raise
                 except Exception:
                     raise APIError(400,"profile_rejected") from None
                 self.send_json(200,configured)

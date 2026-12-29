@@ -121,14 +121,72 @@ class ShutdownTests(unittest.TestCase):
         until=time.monotonic()+timeout
         while tid in self.g.live_workers and time.monotonic()<until:time.sleep(.01)
         return tid not in self.g.live_workers
-    def archive_http(self,path,body=None):
+    def archive_http(self,path,body=None,extra_headers=None):
         c=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=3)
         try:
-            c.request("GET" if body is None else "POST",path,None if body is None else json.dumps(body),
-                      {"Authorization":"Bearer "+self.token,"Content-Type":"application/json","X-RIO-Session":str(self.g.epoch)})
+            headers={"Authorization":"Bearer "+self.token,"Content-Type":"application/json","X-RIO-Session":str(self.g.epoch)}
+            headers.update(extra_headers or {})
+            c.request("GET" if body is None else "POST",path,None if body is None else json.dumps(body),headers)
             r=c.getresponse();raw=r.read()
             return r.status,json.loads(raw) if r.getheader("Content-Type")=="application/json" else raw
         finally:c.close()
+
+    def profile_request(self,rid,name="Fixture",cid="watch-profile",voice="stella"):
+        return {"request_id":rid,"session_epoch":self.g.epoch,"conversation_id":cid,
+                "message":"preferences\n"+name+"\nzh\nPersonal assistant\nConcise\n"+voice}
+
+    def test_watch_profile_lost_response_does_not_restore_old_preferences(self):
+        from gateway.watch_profile import load_preferences
+        first=self.profile_request("profile-old","Old",voice="stella")
+        second=self.profile_request("profile-new","New",voice="tide")
+        original=self.archive_http("/v1/watch/profile",first)
+        self.assertEqual(original[0],200)
+        self.assertEqual(self.archive_http("/v1/watch/profile",second)[0],200)
+        self.assertEqual(self.archive_http("/v1/watch/profile",first),original)
+        self.assertEqual((self.g.planner.watch_preferences["name"],self.g.watch_voice,load_preferences(self.g.profile_dir)["name"]),
+                         ("New","tide","New"))
+
+    def test_watch_profile_same_identity_cannot_change_payload(self):
+        first=self.profile_request("profile-shared","Original")
+        self.assertEqual(self.archive_http("/v1/watch/profile",first)[0],200)
+        changed=dict(first,message=first["message"].replace("Original","Changed"))
+        code,res=self.archive_http("/v1/watch/profile",changed)
+        self.assertEqual((code,res.get("error"),self.g.planner.watch_preferences["name"]),(409,"request_conflict","Original"))
+
+    def test_watch_profile_rejects_missing_extra_identity_and_origin(self):
+        first=self.profile_request("profile-valid")
+        invalid=[({k:v for k,v in first.items() if k!="request_id"},{},400),
+                 ({**first,"extra":"unexpected"},{},400),
+                 ({**first,"request_id":"invalid id"},{},400),
+                 (first,{"Origin":"https://foreign.example"},403)]
+        for data,headers,want in invalid:
+            with self.subTest(status=want,fields=list(data)):
+                self.assertEqual(self.archive_http("/v1/watch/profile",data,headers)[0],want)
+        self.assertFalse(self.g.planner.profiles)
+        self.assertFalse(self.g.planner.watch_preferences)
+
+    def test_watch_profile_cancel_before_dispatch_does_not_apply(self):
+        body=self.profile_request("cancel-profile","Never")
+        code,cancel=self.archive_http("/v1/plan/cancel",{"request_id":body["request_id"],"session_epoch":self.g.epoch})
+        self.assertEqual((code,cancel["status"]),(200,"cancelled"))
+        code,result=self.archive_http("/v1/watch/profile",body)
+        self.assertEqual((code,result.get("error"),self.g.planner.watch_preferences),(409,"plan_cancelled",{}))
+
+    def test_watch_profile_failed_save_does_not_leak_capacity(self):
+        from unittest.mock import patch
+        from gateway import watch_profile
+        original=watch_profile.os.replace;target=self.g.profile_dir/"watch-preferences.json";calls=[]
+        def failing(source,dest,*args,**kwargs):
+            if Path(dest)==target:calls.append(1);raise OSError("synthetic settings storage unavailable")
+            return original(source,dest,*args,**kwargs)
+        with patch.object(watch_profile.os,"replace",side_effect=failing):
+            for i in range(16):
+                self.assertEqual(self.archive_http("/v1/watch/profile",self.profile_request(f"failed-profile-{i}",cid=f"watch-failed-{i}"))[0],400)
+        self.assertEqual(len(calls),16)
+        leaked=len(self.g.planner.profiles)
+        code,_=self.archive_http("/v1/watch/profile",self.profile_request("fresh-profile",cid="watch-fresh"))
+        self.assertEqual((leaked,code),(0,200))
+        self.assertEqual(self.g.planner.watch_preferences["name"],"Fixture")
 
     def _assert_task_archive_fault(self,mode):
         from unittest.mock import patch

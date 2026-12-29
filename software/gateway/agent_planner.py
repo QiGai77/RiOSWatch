@@ -361,7 +361,7 @@ class Planner:
                 prior=None if running_pi else self.requests.peek(rid)
                 if prior is not None:
                     # Never cancel unrelated decision requests or undo execution.
-                    if not prior[0].startswith(('["plan",','["connect",','["native-agent-draft",')):return {"ok":True,"status":"completed"}
+                    if not prior[0].startswith(('["plan",','["connect",','["native-agent-draft",','["profile",')):return {"ok":True,"status":"completed"}
                     if prior[1] is not None:return {"ok":True,"status":"completed"}
                 elif not running_pi and self.requests.known(rid):
                     return {"ok":True,"status":"completed"}

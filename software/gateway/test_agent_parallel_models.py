@@ -80,7 +80,7 @@ class ActualParallelAndModels(unittest.TestCase):
         t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
         def close():server.shutdown();server.server_close();t.join()
         self.addCleanup(close)
-        data={"session_epoch":self.g.epoch,"conversation_id":"watch-redirect",
+        data={"request_id":"profile-redirect","session_epoch":self.g.epoch,"conversation_id":"watch-redirect",
               "message":f"model\nhttp://127.0.0.1:{server.server_port}/v1\nfixture-custom\nfixture-secret"}
         code,reply=self.call("/v1/watch/profile",data)
         self.assertEqual(code,400,reply)
@@ -89,6 +89,76 @@ class ActualParallelAndModels(unittest.TestCase):
         self.assertTrue(all(x==("/v1/chat/completions","Bearer fixture-secret") for x in attempts))
         self.assertNotIn("watch-redirect",self.g.planner.profiles)
         self.assertNotIn("fixture-secret",json.dumps(reply))
+        count=len(attempts)
+        self.assertEqual(self.call("/v1/watch/profile",data),(code,reply))
+        self.assertEqual(len(attempts),count)
+
+    def test_compatible_old_reset_does_not_remove_new_provider(self):
+        attempts=[]
+        class Provider(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_POST(self):
+                self.rfile.read(int(self.headers["content-length"]));attempts.append(self.path)
+                self.send_response(200);self.send_header("Content-Type","text/event-stream");self.end_headers()
+                for delta,finish in [({"role":"assistant"},None),({"content":"OK"},None),({},"stop")]:
+                    chunk={"id":"profile-probe","object":"chat.completion.chunk","created":1,"model":"fixture-custom","choices":[{"index":0,"delta":delta,"finish_reason":finish}]}
+                    self.wfile.write(("data: "+json.dumps(chunk)+"\n\n").encode())
+                self.wfile.write(b"data: [DONE]\n\n")
+        server=ThreadingHTTPServer(("127.0.0.1",0),Provider)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        def close():server.shutdown();server.server_close();thread.join()
+        self.addCleanup(close)
+        reset={"request_id":"old-reset","session_epoch":self.g.epoch,"conversation_id":"watch-reset-replay","message":"reset"}
+        receipt=self.call("/v1/watch/profile",reset);self.assertEqual(receipt[0],200)
+        profile={**reset,"request_id":"new-model","message":f"model\nhttp://127.0.0.1:{server.server_port}/v1\nfixture-custom\nfixture-secret"}
+        self.assertEqual(self.call("/v1/watch/profile",profile)[0],200)
+        provider=self.g.planner.profiles[reset["conversation_id"]]["provider"];count=len(attempts)
+        self.assertEqual(self.call("/v1/watch/profile",reset),receipt)
+        self.assertIs(self.g.planner.profiles[reset["conversation_id"]].get("provider"),provider)
+        self.assertIsNone(provider.rpc.process.poll())
+        self.assertEqual(len(attempts),count)
+
+    def test_compatible_profile_cancel_and_duplicate_during_real_probe(self):
+        from unittest.mock import patch
+        from gateway import pi_bridge
+        entered=threading.Event();release=threading.Event();attempts=[];created=[]
+        original=pi_bridge.compatible_provider
+        def actual_provider(*args):
+            p=original(*args);created.append(p);return p
+        class Provider(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_POST(self):
+                self.rfile.read(int(self.headers["content-length"]));attempts.append(self.path)
+                entered.set();release.wait(10)
+                self.send_response(200);self.send_header("Content-Type","text/event-stream");self.end_headers()
+                for delta,finish in [({"role":"assistant"},None),({"content":"OK"},None),({},"stop")]:
+                    chunk={"id":"profile-probe","object":"chat.completion.chunk","created":1,"model":"fixture-custom","choices":[{"index":0,"delta":delta,"finish_reason":finish}]}
+                    self.wfile.write(("data: "+json.dumps(chunk)+"\n\n").encode())
+                self.wfile.write(b"data: [DONE]\n\n")
+        server=ThreadingHTTPServer(("127.0.0.1",0),Provider)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        def close():release.set();server.shutdown();server.server_close();thread.join()
+        self.addCleanup(close)
+        profile={"request_id":"pending-profile","session_epoch":self.g.epoch,"conversation_id":"watch-pending-profile",
+                 "message":f"model\nhttp://127.0.0.1:{server.server_port}/v1\nfixture-custom\nfixture-secret"}
+        with patch.object(pi_bridge,"compatible_provider",side_effect=actual_provider),ThreadPoolExecutor(max_workers=2) as pool:
+            future=pool.submit(self.call,"/v1/watch/profile",profile)
+            try:
+                self.assertTrue(entered.wait(5))
+                duplicate=self.call("/v1/watch/profile",profile)
+                cancelled=self.call("/v1/plan/cancel",{"request_id":profile["request_id"],"session_epoch":self.g.epoch})
+                self.assertEqual(self.call("/v1/snapshot")[0],200)
+                self.assertFalse(future.done())
+            finally:release.set()
+            outcome=future.result(timeout=12)
+        self.assertEqual((duplicate[0],duplicate[1].get("error"),cancelled[1]["status"],outcome[0],outcome[1].get("error"),
+                          profile["conversation_id"] in self.g.planner.profiles),
+                         (409,"request_in_progress","cancelled",409,"plan_cancelled",False))
+        self.assertEqual(len(attempts),1)
+        self.assertEqual(len(created),1)
+        self.assertIsNotNone(created[0].rpc.process.poll())
+        self.assertEqual(self.call("/v1/watch/profile",profile)[0],409)
+        self.assertEqual(len(attempts),1)
 
     def test_compatible_real_sdk_stream_review_and_reset(self):
         captured=[]
@@ -115,7 +185,7 @@ class ActualParallelAndModels(unittest.TestCase):
         def close():server.shutdown();server.server_close();t.join()
         self.addCleanup(close)
         cid="watch-custom"
-        profile={"session_epoch":self.g.epoch,"conversation_id":cid,
+        profile={"request_id":"profile-custom","session_epoch":self.g.epoch,"conversation_id":cid,
             "message":f"model\nhttp://127.0.0.1:{server.server_port}/v1\nfixture-custom\nfixture-secret"}
         code,response=self.call("/v1/watch/profile",profile)
         self.assertEqual(code,200,response)
@@ -137,9 +207,18 @@ class ActualParallelAndModels(unittest.TestCase):
         self.assertEqual(self.g.planner.pi_runs["custom-action"]["state"],"completed")
         self.assertTrue(all(path=="/v1/chat/completions" and auth=="Bearer fixture-secret" and d["model"]=="fixture-custom" for path,d,auth in captured))
         self.assertTrue(any(d.get("tools") and d["stream"] for _,d,_ in captured))
-        self.assertEqual(self.call("/v1/watch/profile",{**profile,"message":"reset"})[0],200)
+        self.assertEqual(self.call("/v1/watch/profile",{**profile,"request_id":"profile-reset","message":"reset"})[0],200)
         self.assertIsNotNone(provider.rpc.process.poll())
         self.assertEqual(self.plan("back-default","hello",cid)[1]["model_provider"],"fixture")
         self.assertEqual(self.g.planner.histories[cid][0]["content"],"hello")
+        attempts=len(captured)
+        self.assertEqual(self.call("/v1/watch/profile",profile),(200,response))
+        self.assertNotIn("provider",self.g.planner.profiles[cid])
+        self.assertEqual(len(captured),attempts)
+        self.assertEqual(self.call("/v1/watch/profile",{**profile,"message":profile["message"].replace("fixture-secret","different-key")})[0],409)
+        self.assertEqual(len(captured),attempts)
+        entry=self.g.planner.requests.peek(profile["request_id"])
+        self.assertNotIn("fixture-secret",repr(entry))
+        self.assertNotIn(b"fixture-secret",self.g.planner.requests.path.read_bytes())
 
 if __name__=="__main__":unittest.main()
