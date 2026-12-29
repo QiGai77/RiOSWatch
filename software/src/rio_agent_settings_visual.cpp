@@ -27,8 +27,8 @@ struct Binding {View* v; int screen; RioAction action; uint32_t value; lv_obj_t*
 struct View {
  lv_obj_t* root=nullptr; lv_obj_t* clock=nullptr; RioCallbacks cb{}; RioModel data{};
  Screen page=Dashboard; Screen stack[8]{}; unsigned depth=0; Binding bindings[72]{}; unsigned used=0; unsigned selected=0,offset=0; bool crown_focus=false;rio_svg_native::View* svg_scene=nullptr;int schedule_min=480,schedule_title=0;uint8_t schedule_days=127;int quiet_start=1320,quiet_end=420;bool quiet_enabled=false,quiet_dirty=false,schedule_dirty=false;
- bool quiet_submitted=false,quiet_acked=false,quiet_sent_enabled=false;int quiet_sent_start=0,quiet_sent_end=0;uint32_t quiet_sent_epoch=0;
- bool schedule_submitted=false;int schedule_sent_min=0,schedule_sent_title=0;uint8_t schedule_sent_days=0;uint32_t schedule_sent_epoch=0;
+ bool quiet_submitted=false,quiet_acked=false,quiet_sent_enabled=false;int quiet_sent_start=0,quiet_sent_end=0,quiet_sent_offset=0;uint32_t quiet_sent_epoch=0;
+ bool schedule_submitted=false;int schedule_sent_min=0,schedule_sent_title=0,schedule_sent_offset=0;uint8_t schedule_sent_days=0;uint32_t schedule_sent_epoch=0;
 };
 void draw(View*);
 void edit(View*,unsigned);
@@ -190,11 +190,18 @@ void approvals(View* v){if(source_permissions(v))return;char policy[64];snprintf
  button(v,v->root,v->data.approval_valid?"Review pending":"Open tasks",111,351,244,46,v->data.approval_valid?GOLD:BLUE,-1,v->data.approval_valid?RIO_ACT_APPROVAL_VIEW:RIO_ACT_TASKS,v->data.approval_valid?v->data.approval.id:0);}
 void memory(View*v){auto&a=v->data.watch_services.agent;if(!source_chrome(v,"2-agent-settings/07-memory-privacy",edge_art)){ring(v,190,260,0x9C87B3);ring(v,285,353,0x6FAD86);ring(v,10,85,0x7AC29D);ring(v,100,172,0xA96A61);}h(v,"Memory & privacy");char b[48];if(a.memory_available)snprintf(b,sizeof b,"%u",a.memory_count);else strcpy(b,"--");label(v->root,b,123,115,220,42);label(v->root,a.memory_available?"things stored on gateway":"Memory not reported",74,174,318,14,MUTE);auto*card=box(v->root,89,219,288,58);label(card,a.memory_rows?a.memory[0].key:"Memory lives on the gateway",8,10,272,16,TXT);label(card,a.memory_rows?a.memory[0].kind:"Tap to inspect metadata",8,34,272,14,MUTE);bind(v,card,Memories);button(v,v->root,"Learn",80,303,96,44,CARD,Learn);button(v,v->root,"Chats",185,303,96,44,CARD,History);button(v,v->root,"Privacy",290,303,96,44,CARD,Remember);footer(v,"Raw memory values stay on gateway");}
 void usage(View*v){const auto&a=v->data.watch_services.agent;if(!source_chrome(v,"2-agent-settings/08-usage",edge_art)){ring(v,285,350,0x7699C6);ring(v,10,80,0x73A892);ring(v,100,172,0xA56560);ring(v,190,260,0xAD95CA);}h(v,"Usage");char b[48];if(a.available)snprintf(b,sizeof b,"%u",a.provider_calls);else strcpy(b,"--");label(v->root,b,112,126,242,42);label(v->root,"Provider calls · gateway session",75,183,316,16,MUTE);auto*o=box(v->root,95,228,276,91);snprintf(b,sizeof b,"%u",a.local_calls);label(o,a.available?b:"--",0,10,134,20,GREEN);label(o,"Local calls",0,36,134,14,MUTE);snprintf(b,sizeof b,"%u",a.reported_tokens);label(o,a.token_reports?b:"--",138,10,137,20,BLUE);label(o,"Reported tokens",138,36,137,14,MUTE);snprintf(b,sizeof b,"%u provider responses with usage",a.token_reports);label(o,a.available?b:"No data",4,65,268,14,DIM);footer(v,"No price or budget invented");}
-void alerts(View*v){h(v,"RIO alerts");const auto&a=v->data.watch_services.agent;if(!v->quiet_dirty){v->quiet_enabled=a.quiet_available&&a.quiet_enabled;v->quiet_start=a.quiet_available?a.quiet_start:1320;v->quiet_end=a.quiet_available?a.quiet_end:420;}arc(v->root,439,10,200,340,0x484051);char b[60];snprintf(b,sizeof b,"%02d:%02d – %02d:%02d",v->quiet_start/60,v->quiet_start%60,v->quiet_end/60,v->quiet_end%60);auto*card=box(v->root,83,110,300,76);label(card,v->quiet_enabled?"Quiet hours · On":"Quiet hours · Off",9,9,282,16,BLUE);label(card,b,8,36,284,20,TXT);bind(v,card,-3,RIO_ACT_HOME,1);
+int local_minute(int minute,int from,int to){return ((minute+to-from)%1440+1440)%1440;}
+void alerts(View*v){h(v,"RIO alerts");const auto&a=v->data.watch_services.agent;if(!v->quiet_dirty){
+ v->quiet_enabled=a.quiet_available&&a.quiet_enabled;v->quiet_start=a.quiet_available?a.quiet_start:1320;v->quiet_end=a.quiet_available?a.quiet_end:420;
+ // Stored quiet hours carry their own UTC offset. The watch displays local
+ // time, just as the schedule list does; toggling must not shift the window.
+ if(a.quiet_available&&a.quiet_enabled&&v->data.civil_time_valid){v->quiet_start=local_minute(a.quiet_start,a.quiet_offset,v->data.utc_offset_minutes);v->quiet_end=local_minute(a.quiet_end,a.quiet_offset,v->data.utc_offset_minutes);}
+}arc(v->root,439,10,200,340,0x484051);char b[60];snprintf(b,sizeof b,"%02d:%02d – %02d:%02d",v->quiet_start/60,v->quiet_start%60,v->quiet_end/60,v->quiet_end%60);auto*card=box(v->root,83,110,300,76);label(card,v->quiet_enabled?"Quiet hours · On":"Quiet hours · Off",9,9,282,16,BLUE);label(card,b,8,36,284,20,TXT);bind(v,card,-3,RIO_ACT_HOME,1);
  button(v,v->root,"Start +30m",84,196,144,42,CARD,-3,RIO_ACT_HOME,2);button(v,v->root,"End +30m",238,196,144,42,CARD,-3,RIO_ACT_HOME,3);
- button(v,v->root,"Save quiet hours",88,248,290,46,BLUE,-3,RIO_ACT_HOME,4);
+ const bool can_save=v->data.online&&v->data.civil_time_valid&&!v->data.profile_busy;
+ button(v,v->root,"Save quiet hours",88,248,290,46,can_save?BLUE:CARD,can_save?-3:-2,RIO_ACT_HOME,4);
  button(v,v->root,v->data.dnd?"DND: On":"DND: Off",123,310,220,44,v->data.dnd?GREEN:CARD,-1,RIO_ACT_TOGGLE_DND);
- footer(v,v->data.profile_busy?"Saving…":v->data.chat_status[0]?v->data.chat_status:"DND local · quiet hours gateway");}
+ footer(v,!v->data.civil_time_valid?"Clock unavailable":!v->data.online?"Connect RIO gateway":v->data.profile_busy?"Saving…":v->data.chat_status[0]?v->data.chat_status:"DND local · quiet hours gateway");}
 void personalization(View* v){if(!source_chrome(v,"2-agent-settings/10-personalize-dial",edge_art)){ring(v,280,351,BLUE);ring(v,10,80,0x554562);ring(v,100,170,0x466F64);ring(v,190,260,0x505054);}h(v,"Personalization");auto* center=box(v->root,119,105,228,225,CARD,112);border(center,LINE);seed(center,65,19,100);label(center,v->data.chat_style[0]?v->data.chat_style:"Default",16,126,196,26);button(v,center,"Change in chat",39,172,150,41,BLUE,-1,RIO_ACT_CHAT);
  button(v,v->root,"Voice",77,330,96,42,CARD,Voice);button(v,v->root,"Island",185,351,96,42,CARD,-1,RIO_ACT_ISLAND_SETTINGS);button(v,v->root,"Accent",293,330,96,42,CARD,-1,(RioAction)151);button(v,v->root,"Run setup",157,402,152,34,CARD,-1,(RioAction)162);}
 void remember(View* v){h(v,"Memory privacy");symbol(v->root,LV_SYMBOL_WARNING,139,116,52,PURPLE);seed(v->root,274,103,76);label(v->root,"Remember my chats",60,187,346,26);label(v->root,"Memory permissions are managed on the gateway. No access has been granted here.",79,227,308,16,MUTE,LV_TEXT_ALIGN_CENTER,true);button(v,v->root,"Open chat",132,328,202,44,BLUE,-1,RIO_ACT_CHAT);footer(v,"No permission changes made");}
@@ -214,8 +221,9 @@ void new_schedule(View*v){h(v,"New reminder");if(!v->schedule_dirty){v->schedule
  label(v->root,v->schedule_days==127?"Every day":v->schedule_days?"Selected weekdays":"Choose at least one day",80,319,306,14,MUTE);
  button(v,v->root,"Cancel",93,350,135,45,CARD,-3,RIO_ACT_HOME,27);
  const bool saving=v->schedule_submitted||v->data.profile_busy;
- button(v,v->root,saving?"Saving…":v->schedule_days==127?"Save daily":"Save",238,350,135,45,v->schedule_days&&!saving?BLUE:CARD,v->schedule_days&&!saving?-3:-2,RIO_ACT_HOME,13);
- label(v->root,v->data.profile_busy?"Saving…":v->data.chat_status[0]?v->data.chat_status:"Reminder on the island",90,407,286,14,DIM);
+ const bool can_save=v->schedule_days&&!saving&&v->data.online&&v->data.civil_time_valid;
+ button(v,v->root,saving?"Saving…":v->schedule_days==127?"Save daily":"Save",238,350,135,45,can_save?BLUE:CARD,can_save?-3:-2,RIO_ACT_HOME,13);
+ label(v->root,!v->data.civil_time_valid?"Clock unavailable":!v->data.online?"Connect RIO gateway":v->data.profile_busy?"Saving…":v->data.chat_status[0]?v->data.chat_status:"Reminder on the island",90,407,286,14,DIM);
 }
 
 void history(View* v){h(v,"History","Current watch conversation only");const auto& m=v->data;if(!m.chat_count){empty(v,"No messages","Previous sessions are not available on the watch.","Open chat",-1,RIO_ACT_CHAT);return;}unsigned n=std::min<unsigned>(m.chat_count,4);for(unsigned i=0;i<n;i++){const auto& msg=m.chat[m.chat_count-1-i];row(v,msg.role==RIO_CHAT_USER?LV_SYMBOL_EDIT:LV_SYMBOL_DIRECTORY,msg.role==RIO_CHAT_USER?"You":"RIO",msg.text,"",110+60*i,msg.role==RIO_CHAT_USER?BLUE:TEAL,Recap);}footer(v,"Open the current session for full messages");}
@@ -226,21 +234,21 @@ void edit(View*v,unsigned op){char wire[180];switch(op){
  case 1:v->quiet_enabled=!v->quiet_enabled;v->quiet_dirty=true;break;
  case 2:v->quiet_start=(v->quiet_start+30)%1440;v->quiet_dirty=true;break;
  case 3:v->quiet_end=(v->quiet_end+30)%1440;v->quiet_dirty=true;break;
- case 4:snprintf(wire,sizeof wire,"action\nquiet\n%d\n%d\n%d\n%d\nconfirm",int(v->quiet_enabled),v->quiet_start,v->quiet_end,int(v->data.utc_offset_minutes));
+ case 4:if(!v->data.online||!v->data.civil_time_valid||v->data.profile_busy)return;snprintf(wire,sizeof wire,"action\nquiet\n%d\n%d\n%d\n%d\nconfirm",int(v->quiet_enabled),v->quiet_start,v->quiet_end,int(v->data.utc_offset_minutes));
   if(rio_app_profile(wire)){
    // Keep the edited draft visible until the actual gateway receipt and
    // authoritative snapshot agree. A failed save or newer edit must survive.
    v->quiet_dirty=true;v->quiet_submitted=rio_app_model()->profile_busy;v->quiet_acked=false;
-   v->quiet_sent_enabled=v->quiet_enabled;v->quiet_sent_start=v->quiet_start;v->quiet_sent_end=v->quiet_end;v->quiet_sent_epoch=v->data.service_epoch;
+   v->quiet_sent_enabled=v->quiet_enabled;v->quiet_sent_start=v->quiet_start;v->quiet_sent_end=v->quiet_end;v->quiet_sent_offset=v->data.utc_offset_minutes;v->quiet_sent_epoch=v->data.service_epoch;
   }break;
  case 10:v->schedule_min=(v->schedule_min+1435)%1440;v->schedule_dirty=true;break;
  case 11:v->schedule_min=(v->schedule_min+5)%1440;v->schedule_dirty=true;break;
  case 12:v->schedule_min=(v->schedule_min+60)%1440;v->schedule_dirty=true;break;
  case 14:v->schedule_title=(v->schedule_title+1)%3;v->schedule_dirty=true;break;
- case 13:{const char*titles[]={"Daily reminder","Morning reminder","Study reminder"};if(!v->schedule_days||v->schedule_submitted)return;if(v->schedule_days==127)snprintf(wire,sizeof wire,"action\ndaily_reminder\n%d\n%d\n%s\nconfirm",v->schedule_min,int(v->data.utc_offset_minutes),titles[v->schedule_title]);else snprintf(wire,sizeof wire,"action\nweekly_reminder\n%d\n%d\n%s\n%u\nconfirm",v->schedule_min,int(v->data.utc_offset_minutes),titles[v->schedule_title],v->schedule_days);
+ case 13:{const char*titles[]={"Daily reminder","Morning reminder","Study reminder"};if(!v->schedule_days||v->schedule_submitted||!v->data.online||!v->data.civil_time_valid||v->data.profile_busy)return;if(v->schedule_days==127)snprintf(wire,sizeof wire,"action\ndaily_reminder\n%d\n%d\n%s\nconfirm",v->schedule_min,int(v->data.utc_offset_minutes),titles[v->schedule_title]);else snprintf(wire,sizeof wire,"action\nweekly_reminder\n%d\n%d\n%s\n%u\nconfirm",v->schedule_min,int(v->data.utc_offset_minutes),titles[v->schedule_title],v->schedule_days);
   if(rio_app_profile(wire)){
    v->schedule_dirty=true;v->schedule_submitted=rio_app_model()->profile_busy;
-   v->schedule_sent_min=v->schedule_min;v->schedule_sent_title=v->schedule_title;v->schedule_sent_days=v->schedule_days;v->schedule_sent_epoch=v->data.service_epoch;
+   v->schedule_sent_min=v->schedule_min;v->schedule_sent_title=v->schedule_title;v->schedule_sent_days=v->schedule_days;v->schedule_sent_offset=v->data.utc_offset_minutes;v->schedule_sent_epoch=v->data.service_epoch;
   }break;}
  case 20:case 21:case 22:case 23:case 24:case 25:case 26:v->schedule_days^=uint8_t(1u<<(op-20));v->schedule_dirty=true;break;
  case 28:if(v->offset>=5)v->offset-=5;break;case 29:if(v->offset+5<v->data.watch_services.skills.count)v->offset+=5;break;
@@ -260,7 +268,7 @@ void reconcile_quiet(View* v,const RioModel& m){
   v->quiet_acked=true;
  }
  const auto& a=m.watch_services.agent;
- if(a.quiet_available&&a.quiet_enabled==v->quiet_sent_enabled&&a.quiet_start==v->quiet_sent_start&&a.quiet_end==v->quiet_sent_end){
+ if(a.quiet_available&&a.quiet_enabled==v->quiet_sent_enabled&&a.quiet_start==v->quiet_sent_start&&a.quiet_end==v->quiet_sent_end&&a.quiet_offset==v->quiet_sent_offset){
   if(v->quiet_enabled==v->quiet_sent_enabled&&v->quiet_start==v->quiet_sent_start&&v->quiet_end==v->quiet_sent_end)v->quiet_dirty=false;
   v->quiet_submitted=v->quiet_acked=false;
  }
@@ -274,13 +282,13 @@ bool reconcile_schedule(View* v,const RioModel& m){
  // Leave the unchanged form after success so an accidental second tap cannot
  // send a fresh request ID. Preserve edits made while the first save was busy.
  if(v->page==NewSchedule&&!strcmp(m.chat_status,"Saved on gateway")&&
-    v->schedule_min==v->schedule_sent_min&&v->schedule_title==v->schedule_sent_title&&v->schedule_days==v->schedule_sent_days){
+    v->schedule_min==v->schedule_sent_min&&v->schedule_title==v->schedule_sent_title&&v->schedule_days==v->schedule_sent_days&&m.civil_time_valid&&m.utc_offset_minutes==v->schedule_sent_offset){
   v->page=v->depth?v->stack[--v->depth]:Scheduled;v->offset=0;v->schedule_dirty=false;
  }
  return true;
 }
 bool changes(const RioModel& a,const RioModel& b){
- return a.online!=b.online||a.dnd!=b.dnd||a.demo!=b.demo||a.approval_valid!=b.approval_valid||a.approval.id!=b.approval.id||
+ return a.online!=b.online||a.civil_time_valid!=b.civil_time_valid||a.utc_offset_minutes!=b.utc_offset_minutes||a.dnd!=b.dnd||a.demo!=b.demo||a.approval_valid!=b.approval_valid||a.approval.id!=b.approval.id||
  a.chat_count!=b.chat_count||a.chat_turn!=b.chat_turn||a.profile_busy!=b.profile_busy||strcmp(a.chat_status,b.chat_status)||a.task_count!=b.task_count||strcmp(a.chat_model,b.chat_model)||strcmp(a.chat_style,b.chat_style)||strcmp(a.chat_base,b.chat_base)||a.watch_services_seq!=b.watch_services_seq;
 }
 }

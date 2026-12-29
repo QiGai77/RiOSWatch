@@ -343,5 +343,23 @@ int main(int argc,char**argv){
  CHECK(rio_app_chat_reply_scoped(7,schedule_turn,true,"action\ndaily_reminder","RIO"));
  CHECK(rio_app_profile(reminder)&&rio_app_model()->profile_action_request_id!=stable&&rio_app_chat_started_scoped(7,&schedule_turn));
  CHECK(rio_app_chat_reply_scoped(7,schedule_turn,true,"action\ndaily_reminder","RIO"));
+ // A 412 owner watch can have a different offset from stored gateway quiet
+ // hours. Render local times and never submit a guessed UTC offset at boot.
+ rio_app_init_profile(false,RIO_PROFILE_WAVESHARE_146);CHECK(rio_app_set_service_session(hook,nullptr,true,1));CHECK(rio_app_set_utc_time(1798280640,480));
+ RioWatchServices zoned{};zoned.music_volume=255;zoned.music_position_ms=-1;zoned.agent.available=true;zoned.agent.quiet_available=true;zoned.agent.quiet_enabled=true;zoned.agent.quiet_start=1320;zoned.agent.quiet_end=420;zoned.agent.quiet_offset=0;zoned.automations={true,0,0,0,120};
+ CHECK(rio_app_set_watch_services_scoped(1,1,&zoned));action(RIO_ACT_AGENT_SETTINGS);tap(233,353,tick);tap(233,184,tick);
+ CHECK(find_label(lv_screen_active(),"06:00 – 15:00"));
+ auto count=profile_requests.size();rio_app_set_clock(nullptr,nullptr);advance(60,tick);tap(233,270,tick);
+ CHECK(profile_requests.size()==count&&!rio_app_model()->profile_busy&&find_label(lv_screen_active(),"Clock unavailable"));
+ CHECK(rio_app_set_utc_time(1798280640,480));advance(60,tick);CHECK(find_label(lv_screen_active(),"06:00 – 15:00"));
+ tap(150,218,tick);tap(233,270,tick);CHECK(profile_requests.back()=="action\nquiet\n1\n390\n900\n480\nconfirm");uint32_t zone_turn=0;CHECK(rio_app_chat_started_scoped(1,&zone_turn));
+ CHECK(rio_app_chat_reply_scoped(1,zone_turn,true,"action\nquiet","RIO"));zoned.agent.quiet_start=390;zoned.agent.quiet_end=900;
+ CHECK(rio_app_set_watch_services_scoped(1,2,&zoned));advance(60,tick);CHECK(find_label(lv_screen_active(),"06:30 – 15:00")); // mismatched offset must not acknowledge
+ zoned.agent.quiet_offset=480;CHECK(rio_app_set_watch_services_scoped(1,3,&zoned));advance(60,tick);
+ zoned.agent.quiet_start=400;CHECK(rio_app_set_watch_services_scoped(1,4,&zoned));advance(60,tick);CHECK(find_label(lv_screen_active(),"06:40 – 15:00"));
+ action(RIO_ACT_APPS);action(RIO_ACT_DETAIL,27);tap(233,360,tick);CHECK(find_label(lv_screen_active(),"New reminder"));
+ count=profile_requests.size();rio_app_set_clock(nullptr,nullptr);advance(60,tick);tap(300,372,tick);CHECK(profile_requests.size()==count&&!rio_app_model()->profile_busy&&find_label(lv_screen_active(),"Clock unavailable"));
+ CHECK(rio_app_set_utc_time(1798280640,480));advance(60,tick);tap(300,372,tick);CHECK(profile_requests.size()==count+1&&profile_requests.back().find("\n480\nDaily reminder\n")!=std::string::npos);
+ CHECK(rio_app_chat_started_scoped(1,&zone_turn));CHECK(rio_app_chat_reply_scoped(1,zone_turn,true,"action\ndaily_reminder","RIO"));advance(60,tick);
  std::cout<<"PASS scoped service isolation, captured IDs, pending receipts, exact approval/reject/expiry/replay, attachment pagination, real RGB565 payload, disconnect and reappearance\n";shutdown();return 0;
 }
