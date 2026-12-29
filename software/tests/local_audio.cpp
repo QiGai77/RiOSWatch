@@ -47,6 +47,22 @@ int main(int argc,char**argv){
  cmd(1);CHECK(rio_local_view().state==RioPlayState::Playing);
  rio_local_command(2);rio_local_poll(true);
  CHECK(rio_local_view().index==0&&rio_local_view().state==RioPlayState::Ready);
+ // Two ordinary track taps can arrive before the audio worker polls.
+ // Both must be delivered in order, without opening a track while paused.
+ const auto rapid_starts=starts;
+ rio_local_command(3);rio_local_command(3);rio_local_poll(false);rio_local_poll(false);
+ CHECK(rio_local_view().index==2&&rio_local_view().state==RioPlayState::Ready&&starts==rapid_starts);
+ // Full queue may drop excess normal taps but owner Stop supersedes
+ // all eight entries. A subsequent toggle before Stop is consumed
+ // cannot become an unintended resume.
+ for(int i=0;i<16;++i)rio_local_command(2);
+ rio_local_command(4);rio_local_command(1);for(int i=0;i<10;++i)rio_local_poll(false);
+ CHECK(rio_local_view().index==2&&rio_local_view().state==RioPlayState::Ready&&starts==rapid_starts);
+ // Queued play behind navigation must not survive a preemption, but
+ // navigation itself is applied in order even without speaker access.
+ rio_local_command(2);rio_local_command(1);rio_local_command(2);
+ rio_local_poll(true);rio_local_poll(false);rio_local_poll(false);
+ CHECK(rio_local_view().index==0&&rio_local_view().state==RioPlayState::Ready&&starts==rapid_starts);
  rio_local_shutdown();
  puts("PASS PCM file streaming, timed text, preemption, resume, next, corrupt input, sink failure and stop");
 }
