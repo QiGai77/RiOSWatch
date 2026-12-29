@@ -17,11 +17,20 @@ class DocumentRoutes:
         self.resources=PreviewStore(self.epoch);self.tasks=PreviewStore(self.epoch)
         self.opens=ResourceOpenCache(self.explorer,self.resources) if self.explorer else None
     def close(self):
-        self.resources.close();self.tasks.close()
+        try:self.resources.close();self.tasks.close()
+        finally:
+            if self.opens:self.opens.explorer.close()
+            if self.explorer:self.explorer.close()
+    def _authorized_explorer(self):
+        # A disabled/replaced resource scope may still have cached previews.
+        # Those opaque IDs cannot independently authorize access.
+        if not self.explorer or not self.opens or self.opens.explorer is not self.explorer:
+            raise PreviewError("explorer_not_configured",503)
+        return self.explorer
     def manifest(self,store,tid,aid):
         m=store.manifest(self.epoch,tid,aid);m["display_name"]=display(m["name"]);return m
     def resource_open(self,data):
-        if not self.explorer:raise PreviewError("explorer_not_configured",503)
+        self._authorized_explorer()
         m=self.opens.open(data);m["display_name"]=display(m["name"])
         return m
     def task_manifest(self,tid,aid):
@@ -45,18 +54,19 @@ class DocumentRoutes:
             return int(v)
         with self.lock:
             if method=="GET" and p=="/v1/documents/root" and not q:
-                if not self.explorer:raise PreviewError("explorer_not_configured",503)
-                return {"session_epoch":self.epoch,"root_id":self.explorer.root_id},None
+                explorer=self._authorized_explorer()
+                return {"session_epoch":self.epoch,"root_id":explorer.root_id},None
             if method=="GET" and (m:=re.fullmatch(r"/v1/documents/directory/([a-f0-9]{32})",p)):
-                if not self.explorer:raise PreviewError("explorer_not_configured",503)
+                explorer=self._authorized_explorer()
                 if set(q)-{"page","limit"}:raise PreviewError("bad_query")
-                r=self.explorer.list(self.epoch,m[1],num("page",0),num("limit",4));r["session_epoch"]=self.epoch
+                r=explorer.list(self.epoch,m[1],num("page",0),num("limit",4));r["session_epoch"]=self.epoch
                 for entry in r["entries"]:entry["display_name"]=display(entry["name"])
                 return r,None
             if method=="POST" and p=="/v1/documents/open" and not q:return self.resource_open(data),None
             if method=="GET" and (m:=re.fullmatch(r"/v1/documents/(task|resource)/([0-9]{1,10})/([0-9]{1,10})/(manifest|page|summary)",p)):
                 kind,tid,aid,op=m[1],int(m[2]),int(m[3]),m[4]
                 if not 0<tid<=0xffffffff or not 0<aid<=0xffffffff:raise PreviewError("invalid_id")
+                if kind=="resource":self._authorized_explorer()
                 store=self.tasks if kind=="task" else self.resources
                 manifest=self.task_manifest(tid,aid) if kind=="task" else self.manifest(store,tid,aid)
                 if op=="manifest":
