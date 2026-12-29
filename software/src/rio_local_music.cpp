@@ -65,16 +65,18 @@ void rio_local_poll(bool preempt){
  if(!total)return;
  unsigned op=command.exchange(0);
  if(op==4){close_stream(true);cursor=0;position=0;state=RioPlayState::Ready;return;}
- if(preempt||(op==1&&active)){
-  if(active){close_stream(true);state=RioPlayState::Paused;}
-  return;
- }
+ // Navigation is safe even while voice or a local alert owns the speaker.
+ // Apply it without opening the DAC or deferring a playback command.
  if(op==2||op==3){
-  bool resume=active;close_stream(true);cursor=0;position=duration=0;
+  bool resume=active&&!preempt;close_stream(true);cursor=0;position=duration=0;
   selected=(selected+(op==3?1:total-1))%total;
   index_now=selected;state=RioPlayState::Ready;
   if(!resume)return;
   op=1;
+ }
+ if(preempt||(op==1&&active)){
+  if(active){close_stream(true);state=RioPlayState::Paused;}
+  return;
  }
  if(op==1&&!open_stream()){fail();return;}
  if(!active)return;
