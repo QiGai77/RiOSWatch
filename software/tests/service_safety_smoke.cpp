@@ -236,12 +236,16 @@ int main(int argc,char**argv){
  CHECK(rio_app_model()->offline_ringing&&find_label(lv_screen_active(),"Offline reminder")&&!find_label(lv_screen_active(),"Private live title"));
  CHECK(snapshot((dir/"offline-cue.png").string()));tap(233,315,tick);CHECK(!rio_app_model()->offline_ringing);
  CHECK(rio_app_set_service_session_transport(hook,nullptr,true,6));
- ws.offline_cues.count=0;ws.notification_count=0;ws.unread=0;
+ // The first recovered Watch snapshot can have no usable offline plan.
+ // It must not forget the previously delivered generic cue's key before its
+ // corresponding live notification reappears.
+ ws.offline_cues={};ws.notification_count=0;ws.unread=0;
  CHECK(rio_app_set_watch_services_scoped(6,1,&ws));advance(30,tick);
  ws.notification_count=1;ws.unread=1;strcpy(ws.notifications[0].offline_key,cue_key);
  CHECK(rio_app_set_watch_services_scoped(6,2,&ws));advance(30,tick);
  CHECK(rio_app_model()->watch_services.unread==1&&!rio_app_model()->offline_ringing&&!find_label(lv_screen_active(),"New notification"));
  // Explicit sign-out must remove the local plan, distinct from a transport loss.
+ ws.offline_cues.available=true;ws.offline_cues.issued_at=due_base;ws.offline_cues.valid_until=due_base+600;
  ws.offline_cues.count=1;strcpy(ws.offline_cues.items[0].key,"abcdef0123456789abcdef0123456789");ws.offline_cues.items[0].due_at=due_base+5;
  CHECK(rio_app_set_watch_services_scoped(6,3,&ws)&&rio_app_model()->offline_cue_count==1);
  CHECK(rio_app_set_service_session(nullptr,nullptr,false,6));

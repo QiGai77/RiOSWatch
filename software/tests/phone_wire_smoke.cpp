@@ -42,6 +42,14 @@ int main(){
  assert(cache.count()==0&&cache.fired("0123456789abcdef0123456789abcdef"));
  assert(!cache.tick(1000,true,1798280643,true,false));
  assert(cache.replace(cue.offline_cues,true,1798280641)&&cache.count()==0); // fired revision cannot repeat
+ // A temporarily unavailable plan clears pending authority, not the bounded
+ // fired-key deduplication after the same authenticated transport recovers.
+ assert(!cache.replace({},true,1798280641));assert(!cache.count());
+ assert(cache.fired(cue.offline_cues.items[0].key));
+ assert(cache.replace(cue.offline_cues,true,1798280641)&&cache.count()==0);
+ assert(!cache.replace({},true,1798280641));
+ assert(!cache.tick(uint32_t(RIO_OFFLINE_CUE_HORIZON*1000),true,1798280642,true,false));
+ assert(!cache.fired(cue.offline_cues.items[0].key));
  cache.clear();assert(cache.replace(cue.offline_cues,true,1798280640));assert(!cache.tick(1000,true,1798280642,true,true));
  assert(!cache.fired("0123456789abcdef0123456789abcdef"));
  cache.clear();assert(cache.replace(cue.offline_cues,true,1798280640));assert(!cache.tick(60000,true,1798280642,true,false)); // monotonic lease expires despite frozen wall clock

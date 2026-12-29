@@ -37,6 +37,7 @@ class Cache {
     struct Fired {char key[33];uint32_t remaining_ms;};
     Fired fired_[8]{};
     unsigned fired_next_=0;
+    void discard_plan(){plan_={};remaining_ms_=0;}
     void remove(unsigned i){
         for(unsigned j=i+1;j<plan_.count;++j)plan_.items[j-1]=plan_.items[j];
         plan_.items[--plan_.count]={};
@@ -47,7 +48,7 @@ class Cache {
     }
 public:
     // Generic cues deliberately contain no title, account data, tool, or write authority.
-    void clear(){plan_={};remaining_ms_=0;memset(fired_,0,sizeof fired_);fired_next_=0;}
+    void clear(){discard_plan();memset(fired_,0,sizeof fired_);fired_next_=0;}
     uint8_t count()const{return plan_.count;}
     bool fired(const char* key)const{
         if(!rio_offline_key_valid(key))return false;
@@ -55,7 +56,13 @@ public:
         return false;
     }
     bool replace(const RioOfflinePlan& p,bool trusted,int64_t now){
-        if(!trusted||!rio_offline_plan_valid(&p)||now<p.issued_at-10||now>p.issued_at+120||now>=p.valid_until){clear();return false;}
+        if(!trusted){clear();return false;}
+        // Missing/invalid plans revoke pending local cues immediately. Keep
+        // only short-lived fired-key tombstones in this authenticated scope:
+        // they convey no authority, and prevent duplicate live notifications
+        // after a temporary service snapshot failure. Sign-out/clock loss
+        // still calls clear() and removes both the plan and its tombstones.
+        if(!rio_offline_plan_valid(&p)||now<p.issued_at-10||now>p.issued_at+120||now>=p.valid_until){discard_plan();return false;}
         plan_=p;remaining_ms_=uint32_t((p.valid_until-now>RIO_OFFLINE_CUE_HORIZON?RIO_OFFLINE_CUE_HORIZON:p.valid_until-now)*1000);
         for(unsigned i=0;i<plan_.count;)if(plan_.items[i].due_at<=now||fired(plan_.items[i].key))remove(i);else ++i;
         return true;
@@ -65,7 +72,7 @@ public:
         for(auto& f:fired_)f.remaining_ms=elapsed>=f.remaining_ms?0:f.remaining_ms-elapsed;
         if(!trusted){clear();return false;}
         if(!plan_.available)return false;
-        if(elapsed>=remaining_ms_||now>=plan_.valid_until||now<plan_.issued_at-10){plan_={};remaining_ms_=0;return false;}
+        if(elapsed>=remaining_ms_||now>=plan_.valid_until||now<plan_.issued_at-10){discard_plan();return false;}
         remaining_ms_-=elapsed;
         bool ring=false;
         for(unsigned i=0;i<plan_.count;){
