@@ -420,7 +420,7 @@ void hook(RioAction action,uint32_t id,void*){
     auto* model=rio_app_model();const auto& p=model->watch_services.phone;
     if(id!=model->watch_services_seq||!(action==RIO_ACT_PHONE_ANSWER?rio_phone_can_answer(&p):rio_phone_can_hangup(&p)))return;
     Event e{};e.remote=remote_epoch;e.local=local_epoch;e.generation=seen_generation;e.action=action;e.nonce=++phone_nonce;
-    if(copy(e.key,p.target_id))(void)enqueue_event(e);
+    if(!copy(e.key,p.target_id)||enqueue_event(e,true)!=pdPASS)rio_app_feedback_scoped(local_epoch,RIO_IDLE,"Watch link busy","",false);
  }else if(action==RIO_ACT_OPEN_ATTACHMENT||action==RIO_ACT_NOTIFICATION_READ||action==RIO_ACT_TRACK_SELECT||
     action==RIO_ACT_PLAY_PAUSE||action==RIO_ACT_TRACK_NEXT||action==RIO_ACT_TRACK_PREV||action==RIO_ACT_VOLUME_UP||action==RIO_ACT_VOLUME_DOWN){
     if(!remote_epoch||!live.load()||seen_generation!=generation.load())return;

@@ -37,9 +37,9 @@ std::atomic<uint32_t> remote_epoch{77},snapshots{0},watch_polls{0};
 std::atomic<unsigned> cancel_calls{0};
 std::atomic<unsigned> document_calls{0},document_results{0},document_returned{0};
 std::atomic<bool> release_document{false};
-bool slow_document_mode=false,priority_mode=false,schedule_mode=false,plan_unknown_mode=false;
+bool slow_document_mode=false,priority_mode=false,schedule_mode=false,plan_unknown_mode=false,phone_priority_mode=false;
 std::atomic<bool> watch_blocked{false},release_watch{false};
-std::atomic<unsigned> stop_http_calls{0},approval_http_calls{0},approval_receipts{0},weather_calls{0},weather_before_controls{0};
+std::atomic<unsigned> stop_http_calls{0},approval_http_calls{0},approval_receipts{0},weather_calls{0},weather_before_controls{0},phone_http_calls{0},weather_before_phone{0};
 std::atomic<bool> gateway_up{true},manual_request{false},malformed_snapshot_mime{false};
 std::mutex failed_lock;std::vector<uint32_t> failed_snapshots;
 std::mutex request_lock;std::condition_variable request_cv;
@@ -78,7 +78,7 @@ FixtureReply fixture_request(const std::string& url,const std::string& method,co
  }
  if(path=="/v1/watch/snapshot"){
    ++watch_polls;
-   if(priority_mode&&!release_watch.load()){
+   if((priority_mode||phone_priority_mode)&&!release_watch.load()){
     std::unique_lock<std::mutex> lock(request_lock);watch_blocked=true;
     request_cv.wait_for(lock,std::chrono::seconds(2),[]{return release_watch.load();});
    }
@@ -92,7 +92,13 @@ FixtureReply fixture_request(const std::string& url,const std::string& method,co
    return json(R"({"session_epoch":77,"root_id":"0123456789abcdef0123456789abcdef"})");
  }
  if(path=="/v1/watch/weather/refresh"){
-   assert(priority_mode&&method=="POST");++weather_calls;if(!stop_http_calls.load()||!approval_http_calls.load())++weather_before_controls;return json(R"({"ok":true})");
+   assert((priority_mode||phone_priority_mode)&&method=="POST");++weather_calls;
+   if(phone_priority_mode){if(!phone_http_calls.load())++weather_before_phone;}
+   else if(!stop_http_calls.load()||!approval_http_calls.load())++weather_before_controls;
+   return json(R"({"ok":true})");
+ }
+ if(path=="/v1/phone/watch/request"){
+   assert(phone_priority_mode&&method=="POST"&&json_str(body,"action")=="call.hangup"&&json_str(body,"target_id")=="fixture-call");++phone_http_calls;return json(R"({"ok":true})");
  }
  if(path=="/v1/proposals/91/decision"){
    assert(priority_mode&&method=="POST"&&json_str(body,"decision")=="reject");++approval_http_calls;
@@ -226,6 +232,14 @@ int main(int argc,char** argv){
   {std::lock_guard<std::mutex> lock(request_lock);assert(schedule_requests.size()==3&&schedule_requests[0].id==schedule_requests[1].id&&schedule_requests[2].id!=schedule_requests[1].id&&schedule_requests[0].conversation==schedule_requests[1].conversation&&schedule_requests[0].remote==77);}
   rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
   puts("PASS MCU reminder retry reuses action identity, not chat turn; new owner create gets new identity");return 0;
+ }
+ if(argc==2&&!strcmp(argv[1],"phone_priority")){
+  phone_priority_mode=true;assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq&&watch_blocked.load();});
+  model.watch_services_seq=1;model.watch_services.phone.connected=true;model.watch_services.phone.control=true;model.watch_services.phone.state=RIO_CALL_ACTIVE;model.watch_services.phone.link_state=RIO_PHONE_LINK_CONNECTED;model.watch_services.phone.lease_seconds=300;std::strcpy(model.watch_services.phone.target_id,"fixture-call");
+  for(unsigned i=0;i<4;i++)ui_hook(RIO_ACT_APP_ACTION,(uint32_t(RIO_APP_WEATHER)<<16)|1,ui_context);
+  ui_hook(RIO_ACT_PHONE_HANGUP,1,ui_context);release_watch=true;request_cv.notify_all();
+  until([]{return phone_http_calls==1&&weather_calls==4;},1500);assert(weather_before_phone==0);
+  rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());puts("PASS exact MCU call control prioritized ahead of auxiliary requests (fixture)");return 0;
  }
  if(argc==2&&!strcmp(argv[1],"control_priority")){
   priority_mode=true;assert(rio_esp_gateway_start(cfg));

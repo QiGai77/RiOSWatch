@@ -573,9 +573,12 @@ void RioGatewayHost::enqueue(RioAction a,uint32_t id,void* ctx){
     if(!service_action&&(a!=RIO_ACT_CONTINUE&&a!=RIO_ACT_STOP&&a!=RIO_ACT_OPEN_ATTACHMENT||!id))return;
     std::lock_guard lk(i.mutex);
     const bool task_control=!service_action&&a!=RIO_ACT_OPEN_ATTACHMENT;
-    auto& queue=task_control?i.control_events:i.events;
-    if(i.result!=Impl::Result::Online||queue.size()>=(task_control?4:12)){
+    const bool phone_control=a==RIO_ACT_PHONE_ANSWER||a==RIO_ACT_PHONE_HANGUP;
+    const bool priority=task_control||phone_control;
+    auto& queue=priority?i.control_events:i.events;
+    if(i.result!=Impl::Result::Online||queue.size()>=(priority?4:12)){
       if(task_control)rio_app_task_action_result(i.local_epoch,id,rio_app_pending_request_id(id),false);
+      else if(phone_control)rio_app_feedback_scoped(i.local_epoch,RIO_IDLE,"Watch link busy","",false);
       return;
     }
     if(service_action){
@@ -588,7 +591,7 @@ void RioGatewayHost::enqueue(RioAction a,uint32_t id,void* ctx){
       if((a==RIO_ACT_NOTIFICATION_READ||a==RIO_ACT_TRACK_SELECT)&&remote.empty())return;
       int volume=model->watch_services.music_volume;if(volume>100)volume=model->volume;
       volume=std::max(0,std::min(100,volume+(a==RIO_ACT_VOLUME_UP?5:a==RIO_ACT_VOLUME_DOWN?-5:0)));
-      i.events.push_back({a,id,i.applied_epoch,i.local_epoch,0,0,i.nonce+"-"+std::to_string(++i.requests),remote,volume,model->watch_services.music_playing,i.watch_paused});i.cv.notify_all();return;
+      queue.push_back({a,id,i.applied_epoch,i.local_epoch,0,0,i.nonce+"-"+std::to_string(++i.requests),remote,volume,model->watch_services.music_playing,i.watch_paused});i.cv.notify_all();return;
     }
     auto nonce=a==RIO_ACT_OPEN_ATTACHMENT?0:rio_app_pending_request_id(id);
     if(a!=RIO_ACT_OPEN_ATTACHMENT&&!nonce)return;
