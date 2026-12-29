@@ -956,19 +956,19 @@ class Gateway:
             except Exception as exc:
                 with self.cv:
                     try:
-                        self.requests[rid]=(signature,APIError(exc.status,exc.code) if isinstance(exc,APIError) else APIError(502,"provider_error"))
+                        self.requests.finish_reserved(rid,signature,APIError(exc.status,exc.code) if isinstance(exc,APIError) else APIError(502,"provider_error"))
                     except Exception:
                         pass
                 if isinstance(exc,APIError): raise
                 raise APIError(502,"provider_error") from None
             with self.cv:
+                self.requests.finish_reserved(rid,signature,"voice_done")
                 while self.voice_cache and self.voice_cache_bytes+size>VOICE_CACHE_MAX:
                     oldest=next(iter(self.voice_cache))
                     value=self.voice_cache.pop(oldest)
                     self.voice_cache_bytes-=len(value) if isinstance(value,bytes) else context_size(value)
                 self.voice_cache[rid]=result
                 self.voice_cache_bytes+=size
-                self.requests[rid]=(signature,"voice_done")
             return result
         finally:
             with self.cv:

@@ -1,6 +1,7 @@
 import hashlib
 import http.client
 import socket
+import sqlite3
 import io
 import wave
 import subprocess
@@ -442,10 +443,10 @@ class GatewayTest(unittest.TestCase):
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]));state["calls"].append(self.path)
                 mode=state["mode"]
-                if mode=="asr-block":
+                if mode in ("asr-block","asr-block-surrogate"):
                     state["entered"].set();state["release"].wait(5)
                 if self.path.endswith("/asr"):
-                    transcripts={"asr-surrogate":"\ud800","asr-nul":"first\x00second","asr-overlong":"测"*1365+"ab",
+                    transcripts={"asr-surrogate":"\ud800","asr-block-surrogate":"\ud800","asr-nul":"first\x00second","asr-overlong":"测"*1365+"ab",
                                  "asr-limit":"测"*1365+"a","asr-chinese":"你好，完整的中文语音"}
                     if mode=="asr-duplicate":
                         payload=b'{"request_id":"synthetic","text":"first","text":"second","duration_ms":200}'
@@ -586,6 +587,61 @@ class GatewayTest(unittest.TestCase):
             while self.s.gateway.voice_active and time.monotonic()<until:time.sleep(.01)
             code,result=self.voice_asr_raw("drop-client")
             self.assertEqual((code,result["text"],state["calls"]),(200,"fixture speech",["/v1/tools/asr"]))
+
+    def _voice_terminal_receipt_under_sqlite_lock(self,mode,expected):
+        with self.local_voice_peer(mode) as state:
+            conn=http.client.HTTPConnection("127.0.0.1",self.s.server_port,timeout=12)
+            db=sqlite3.connect(self.s.gateway.requests.path,timeout=2)
+            try:
+                self.voice_asr_raw("locked-finish",conn)
+                self.assertTrue(state["entered"].wait(3))
+                db.execute("BEGIN EXCLUSIVE")
+                state["release"].set()
+                try:
+                    r=conn.getresponse();first=(r.status,json.loads(r.read()))
+                except http.client.RemoteDisconnected:first=(0,{"error":"remote_disconnected"})
+            finally:
+                db.rollback();db.close();state["release"].set();conn.close()
+            replay=self.voice_asr_raw("locked-finish")
+            self.assertEqual((first,replay,len(state["calls"])),(expected,expected,1))
+            state["mode"]="valid"
+            self.assertEqual(self.voice_asr_raw("locked-fresh")[0],200)
+            self.assertEqual(len(state["calls"]),2)
+
+    def test_real_voice_success_receipt_survives_transient_sqlite_lock(self):
+        self._voice_terminal_receipt_under_sqlite_lock("asr-block",(200,{"ok":True,"text":"fixture speech","duration_ms":200}))
+
+    def test_real_voice_error_receipt_survives_transient_sqlite_lock(self):
+        self._voice_terminal_receipt_under_sqlite_lock("asr-block-surrogate",(502,{"ok":False,"error":"provider_error"}))
+
+    def test_reserved_finish_never_overwrites_conflicting_or_cancelled_identity(self):
+        g=self.s.gateway
+        ledger=g.requests
+        with g.cv:
+            ledger["same"]=("original",None)
+            ledger["cancelled"]=("original",None)
+            ledger.cancel("cancelled")
+            db=sqlite3.connect(ledger.path,timeout=2)
+            try:
+                db.execute("BEGIN EXCLUSIVE")
+                with self.assertRaises(APIError) as caught:
+                    ledger.finish_reserved("same","different","invalid")
+                self.assertEqual(caught.exception.code,"request_conflict")
+                self.assertEqual(ledger.peek("same"),("original",None))
+                ledger.finish_reserved("same","original","terminal")
+                with self.assertRaises(APIError) as caught:
+                    ledger.finish_reserved("same","original","replacement")
+                self.assertEqual(caught.exception.code,"request_not_reserved")
+            finally:db.rollback();db.close()
+            for rid,code in (("cancelled","plan_cancelled"),("missing","request_not_reserved")):
+                with self.assertRaises(APIError) as caught:
+                    ledger.finish_reserved(rid,"original","invalid")
+                self.assertEqual(caught.exception.code,code)
+                self.assertIsNone(ledger.peek(rid))
+            with self.assertRaises(APIError) as caught:
+                ledger.lookup("cancelled","original")
+            self.assertEqual(caught.exception.code,"plan_cancelled")
+            self.assertEqual(ledger.lookup("same","original"),("original","terminal"))
 
     def test_real_voice_shutdown_fences_new_partial_http_request(self):
         import rio_gateway
