@@ -183,7 +183,7 @@ public:
        ||!string(field(p,"state"),str,sizeof(str))||strcmp(str,"pending"))return false;
       uint32_t epoch;if(!u32(p,"session_epoch",epoch)||epoch!=s.epoch)return false;
       for(unsigned i=0;i<64;i++)if(!(digit(s.digest[i])||(s.digest[i]>='a'&&s.digest[i]<='f')))return false;
-      int tid=field(p,"task_id");if(tid>=0&&!u32(p,"task_id",s.proposal.task_id))return false;
+      int tid=field(p,"task_id");if(tid==-2||(tid>=0&&!u32(p,"task_id",s.proposal.task_id)))return false;
       if(s.proposal.task_id){bool found=false;for(unsigned i=0;i<s.count;i++)found|=s.tasks[i].id==s.proposal.task_id;if(!found)return false;}
       int step=field(p,"agent_step");
       if(step==-2)return false;

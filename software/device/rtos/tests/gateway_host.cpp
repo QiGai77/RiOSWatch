@@ -197,6 +197,17 @@ int main(){
   assert(parsed.attachment_count==2);
   const std::string dup=R"({"session_epoch":1,"seq":1,"service":"online","tasks":[{"id":7,"state":"completed","kind":"files","progress":100,"title":"t","subtitle":"s","shots":1,"files":1,"can_resume":false,"can_stop":false}],"attachments":[{"id":1,"task_id":7,"is_image":true,"name":"a.png","size":10,"mime":"image/png"},{"id":1,"task_id":7,"is_image":false,"name":"b.txt","size":10,"mime":"text/plain"}],"proposal":null})";
   assert(!rio_wire::Parser(dup.c_str(),dup.size()).snapshot(parsed));
+  // Optional proposal task_id is security-sensitive: the parser returns -2
+  // for duplicate keys, which must never be treated like an omitted ID.
+  auto with_proposal=[&](const std::string& binding){
+    std::string value=multi;auto pos=value.find("\"proposal\":null");assert(pos!=std::string::npos);
+    value.replace(pos,15,std::string(R"("proposal":{"id":13,"expires_in_ms":90000,"scope":"Review exact file","action":"generate","digest":")")+std::string(64,'a')+R"(","state":"pending","session_epoch":1)"+binding+"}");
+    return value;
+  };
+  const auto absent=with_proposal("");assert(rio_wire::Parser(absent.c_str(),absent.size()).snapshot(parsed)&&parsed.has_proposal&&parsed.proposal.task_id==0);
+  const auto bound=with_proposal(R"(,"task_id":7)");assert(rio_wire::Parser(bound.c_str(),bound.size()).snapshot(parsed)&&parsed.proposal.task_id==7);
+  const auto ambiguous=with_proposal(R"(,"task_id":7,"task_id":0)");assert(!rio_wire::Parser(ambiguous.c_str(),ambiguous.size()).snapshot(parsed));
+  const auto escaped=with_proposal(R"(,"task_id":7,"task_\u0069d":0)");assert(!rio_wire::Parser(escaped.c_str(),escaped.size()).snapshot(parsed));
  }
  std::puts("PASS exact MCU gateway workers: blocked chat vs snapshot/task controls, cancel endpoint + stale reply fence, 20 typed turns in one context, reconnect identity isolation, clean cooperative shutdown");
 }
