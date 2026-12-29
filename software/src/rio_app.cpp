@@ -916,7 +916,14 @@ bool rio_app_approval_result(uint32_t epoch,uint32_t id,bool accepted){
  if(!scoped(epoch)||!m.approval_valid||!m.approval_decision_pending||id!=m.approval.id)return false;
  clear_approval();local_status(accepted?"Decision received":"Decision not accepted");return true;
 }
-bool rio_app_revoke_approval_scoped(uint32_t epoch,uint32_t id){if(!scoped(epoch)||!m.approval_valid||id!=m.approval.id||m.approval_decision_pending)return false;clear_approval();local_status("Proposal no longer pending");return true;}
+bool rio_app_revoke_approval_scoped(uint32_t epoch,uint32_t id){
+ if(!scoped(epoch)||!m.approval_valid||id!=m.approval.id)return false;
+ // Current authenticated state is authoritative even if our decision request
+ // was in flight. Retire the old card, but do not infer that our decision
+ // succeeded: another client may have resolved it, or it may have expired.
+ const bool unconfirmed=m.approval_decision_pending;
+ clear_approval();local_status(unconfirmed?"Proposal closed; decision unconfirmed":"Proposal no longer pending");return true;
+}
 uint32_t rio_app_pending_request_id(uint32_t id){auto*p=find_pending(id);return p?p->request_id:0;}
 bool rio_app_task_action_result(uint32_t epoch,uint32_t id,uint32_t request_id,bool accepted){
  if(!scoped(epoch)||!request_id)return false;auto*p=find_pending(id);if(!p||p->request_id!=request_id||p->ack)return false;

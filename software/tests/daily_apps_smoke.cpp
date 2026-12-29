@@ -93,6 +93,18 @@ int main(int argc,char** argv){
  info=label_prefix(lv_screen_active(),"RiOS Agent");CHECK(info&&std::strstr(lv_label_get_text(info),"12-26 10:24 UTC"));
  std::strcpy(n.received_at,"999999999999999999999999999999");CHECK(rio_app_set_watch_services_scoped(1,3,&notices));advance(30,tick);
  info=label_prefix(lv_screen_active(),"RiOS Agent");CHECK(info&&std::strstr(lv_label_get_text(info),"Arrival time unavailable"));
+ // Native 412 profile: an external resolution during the local decision
+ // must remove the waiting card while keeping the authenticated link alive.
+ RioApproval pending{};pending.id=1;pending.expires_in_ms=15000;
+ std::strcpy(pending.action,"Read report");std::strcpy(pending.scope,"Gateway inbox: report.txt");
+ act(RIO_ACT_TASKS);CHECK(rio_app_set_approval_scoped(1,&pending));advance(30,tick);
+ CHECK(rio_app_model()->page==RIO_APPROVAL_DETAIL);
+ act(RIO_ACT_REJECT,1);CHECK(rio_app_model()->approval_decision_pending);
+ CHECK(rio_app_revoke_approval_scoped(1,1));advance(30,tick);
+ CHECK(!rio_app_model()->approval_valid&&rio_app_model()->online);
+ CHECK(!rio_app_approval_result(1,1,true));
+ pending.id=2;CHECK(rio_app_set_approval_scoped(1,&pending));advance(30,tick);
+ CHECK(rio_app_model()->approval.id==2&&!rio_app_model()->approval_decision_pending);
  CHECK(flush_count()>0);shutdown();
  std::puts("PASS native daily apps touch, calc, flashlight exit, controls, sensor fixture+expiry, agenda, weather dispatch, prefs CRC/alarm replay guard");return 0;
 }

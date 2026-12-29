@@ -139,6 +139,20 @@ int main(int argc,char**argv){
  touch_approve();CHECK(calls.size()==1&&calls.back().action==RIO_ACT_APPROVE&&calls.back().id==10);
  CHECK(rio_app_approval_result(1,10,true));calls.clear();
  if(assets){p=proposal(11,11);std::snprintf(p.action,sizeof p.action,"mcp.call");std::snprintf(p.scope,sizeof p.scope,"Tool: fixture.read; resource local report");CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,11);CHECK(find_label(lv_screen_active(),p.scope));CHECK(snapshot((dir/"approval-mcp.png").string()));tap(233,320,tick);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_REJECT&&calls.back().id==11);CHECK(rio_app_approval_result(1,11,true));calls.clear();}
+ // A newer authenticated snapshot may revoke a proposal while its decision
+ // is still in flight (e.g. approved/rejected elsewhere). Never retain a
+ // stale Waiting-for-gateway card or suppress the replacement proposal.
+ p=proposal(12,11);CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,12);
+ touch_approve();CHECK(calls.size()==1&&calls.back().id==12&&rio_app_model()->approval_decision_pending);
+ CHECK(!rio_app_revoke_approval_scoped(2,12)&&!rio_app_revoke_approval_scoped(1,13));
+ CHECK(rio_app_revoke_approval_scoped(1,12));advance(30,tick);
+ CHECK(!rio_app_model()->approval_valid&&!rio_app_model()->approval_decision_pending&&rio_app_model()->online);
+ CHECK(!std::strcmp(rio_app_model()->status,"Proposal closed; decision unconfirmed"));
+ CHECK(!rio_app_approval_result(1,12,true));CHECK(!rio_app_set_approval_scoped(1,&p));
+ p=proposal(13,11);CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,13);
+ CHECK(rio_app_model()->approval_valid&&rio_app_model()->approval.id==13&&!rio_app_model()->approval_decision_pending);
+ CHECK(!rio_app_approval_result(1,12,true)&&calls.size()==1);
+ CHECK(rio_app_revoke_approval_scoped(1,13));calls.clear();
  if(assets){rio_svg_bridge::configure(nullptr,nullptr);std::fclose(assets);}
  // Real metadata: 4 image entries and one file entry, explicit current task/id only.
  RioAttachment entries[5]{};for(unsigned i=0;i<5;++i){entries[i].id=100+i;entries[i].task_id=11;entries[i].is_image=i<4;entries[i].size_bytes=12800;std::snprintf(entries[i].name,sizeof entries[i].name,"fixture-%u.%s",i,i<4?"png":"pdf");std::snprintf(entries[i].mime,sizeof entries[i].mime,"%s",i<4?"image/png":"application/pdf");}
