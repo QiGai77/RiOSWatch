@@ -231,9 +231,13 @@ void app_action(uint32_t value){
   break;
  case RIO_APP_ALARM:
   if(op==1){m.alarm_enabled=!m.alarm_enabled;if(!m.alarm_enabled){m.alarm_ringing=false;alarm_snooze_ms=0;}}
-  else if(op==2){m.alarm_minutes=420;m.alarm_enabled=false;m.alarm_ringing=false;alarm_snooze_ms=0;}
-  else if(op==3){m.alarm_minutes=(m.alarm_minutes+5)%1440;}
-  else if(op==4){m.alarm_minutes=(m.alarm_minutes+1435)%1440;}
+  else if(op==2){m.alarm_minutes=420;m.alarm_enabled=false;m.alarm_ringing=false;alarm_snooze_ms=0;last_alarm_day=INT64_MIN;}
+  else if(op==3||op==4){
+   // A new schedule may be due later today. The persisted replay guard belongs
+   // to the old schedule, not every alarm the owner might set that day.
+   m.alarm_minutes=(m.alarm_minutes+(op==3?5:1435))%1440;
+   last_alarm_day=INT64_MIN;m.alarm_ringing=false;alarm_snooze_ms=0;
+  }
   else if(op==5)m.alarm_ringing=false;
   break;
  case RIO_APP_SETTINGS:
