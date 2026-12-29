@@ -721,23 +721,30 @@ class Gateway:
         part = taskdir / ".partial"
         filename = name if kind in ("generate","image") else name + ".sha256"
         # hash report extension may exceed the user name limit only internally.
+        info=None;expected=hashlib.sha256();expected_size=0
+        def write(out,chunk):
+            nonlocal expected_size
+            if out.write(chunk)!=len(chunk):raise OSError("incomplete local artifact write")
+            expected.update(chunk);expected_size+=len(chunk)
         try:
             if not self._ready(task_id):
                 return
             digest=hashlib.sha256()
             if kind=="generate":
                 with part.open("xb") as out:
+                    info=os.fstat(out.fileno())
                     for step in range(steps):
                         if not self._ready(task_id):
                             return
                         chunk = (f"RiOS task {task_id:08d} block {step:02d}\n".encode()*2048)[:BLOCK]
-                        out.write(chunk)
+                        write(out,chunk)
                         self._advance(task_id,step+1,steps)
                         time.sleep(self.delay)
             elif kind=="image":
                 fp,length=safe_open(self.inbox,name)
                 processed=0
                 with fp,part.open("xb") as out:
+                    info=os.fstat(out.fileno())
                     while True:
                         if not self._ready(task_id):
                             return
@@ -747,10 +754,9 @@ class Gateway:
                         processed += len(chunk)
                         if processed > MAX_FILE:
                             raise APIError(400,"invalid_file")
-                        out.write(chunk)
+                        write(out,chunk)
                         self._advance(task_id,processed,length)
                         time.sleep(self.delay)
-                validate_png(part.read_bytes())
             else:
                 fp,length = safe_open(self.inbox,name)
                 processed=0
@@ -768,18 +774,33 @@ class Gateway:
                         self._advance(task_id,processed,length)
                         time.sleep(self.delay)
                 with part.open("xb") as out:
-                    out.write(f"{digest.hexdigest()}  {name}\n".encode())
-            raw=part.read_bytes()
+                    info=os.fstat(out.fileno())
+                    write(out,f"{digest.hexdigest()}  {name}\n".encode())
+            # Compare the actual on-disk bytes to the intended output, not
+            # just a checksum newly computed from possibly damaged bytes.
+            with part.open("rb") as f:
+                if not _same_artifact(info,os.fstat(f.fileno())):raise OSError("local artifact changed")
+                raw=f.read(MAX_FILE+1)
+            intended_sha=expected.hexdigest()
+            if len(raw)!=expected_size or len(raw)>MAX_FILE or hashlib.sha256(raw).hexdigest()!=intended_sha:
+                raise OSError("local artifact write verification failed")
+            if kind=="image":validate_png(raw)
             with self.cv:
                 t=self.tasks[task_id]
                 while t["state"]=="paused":
                     self.cv.wait()
                 if t["state"] not in STATES:
                     return
-                part.rename(taskdir / filename)
+                if not _same_artifact(info,part.lstat()):raise OSError("local artifact changed")
+                final=taskdir/filename
+                os.link(part,final)
+                try:part.unlink()
+                except BaseException:
+                    discard_owned_artifact(final,info)
+                    raise
                 aid=task_id # one attachment per task, stable and unique in the process
                 self.attachments[aid]={"id":aid,"task_id":task_id,"is_image":kind=="image","name":filename,
-                    "size":len(raw),"sha256":hashlib.sha256(raw).hexdigest()}
+                    "size":expected_size,"sha256":intended_sha}
                 t.update(state="completed",progress=100,subtitle="Verified file ready",shots=int(kind=="image"),files=int(kind!="image"))
                 self.bump()
         except (OSError,APIError):
@@ -789,7 +810,7 @@ class Gateway:
                     t.update(state="failed",subtitle="File operation failed")
                     self.bump()
         finally:
-            part.unlink(missing_ok=True)
+            discard_owned_artifact(part,info)
 
     def attachment(self,task_id,aid):
         with self.cv:

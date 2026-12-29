@@ -79,6 +79,79 @@ class ShutdownTests(unittest.TestCase):
         until=time.monotonic()+timeout
         while tid in self.g.live_workers and time.monotonic()<until:time.sleep(.01)
         return tid not in self.g.live_workers
+    def _assert_local_file_hazard(self,kind,mode):
+        import hashlib,io
+        from PIL import Image
+        from unittest.mock import patch
+        name="audit.png" if kind=="image" else "audit.txt"
+        if kind=="image":
+            def png(color):
+                out=io.BytesIO();Image.new("RGB",(8,8),color).save(out,format="PNG");return out.getvalue()
+            source=png((20,0,0));replacement=png((40,0,0))
+            self.assertEqual(len(source),len(replacement));self.assertNotEqual(source,replacement)
+            (self.g.inbox/name).write_bytes(source)
+        elif kind=="hash":
+            source=b"synthetic local source"*4000;(self.g.inbox/name).write_bytes(source)
+        tid=self.g.next_id;taskdir=self.g.run/str(tid);part=taskdir/".partial"
+        final=taskdir/(name+".sha256" if kind=="hash" else name)
+        seen=[];original=Path.open
+        def opened(path,*args,**kwargs):
+            if path!=part or not args or args[0]!="xb":return original(path,*args,**kwargs)
+            seen.append(path)
+            if mode=="part":
+                with original(part,"xb") as f:f.write(b"existing stage")
+            elif mode=="final":
+                with original(final,"xb") as f:f.write(b"existing result")
+            f=original(path,*args,**kwargs)
+            if mode not in ("short","raise","corrupt","image"):return f
+            class BrokenWriter:
+                def __enter__(self):return self
+                def __exit__(self,*exc):return f.__exit__(*exc)
+                def fileno(self):return f.fileno()
+                def write(self,raw):
+                    if mode=="image":
+                        self_outer.assertEqual(raw,source);return f.write(replacement)
+                    if mode=="corrupt":return f.write(b"X"*len(raw))
+                    n=f.write(raw[:3])
+                    if mode=="raise":raise OSError("synthetic disk full")
+                    return n
+            return BrokenWriter()
+        self_outer=self
+        manager=self.g.personal.automations
+        for state in ("completed","failed"):
+            manager.put({"id":"local-"+state,"title":"Local output known","kind":"hook","event":state,"match":"audit","confirm":True})
+        payload={"request_id":"hazard-"+kind+"-"+mode,"kind":kind,"name":name,"steps":2}
+        with patch.object(Path,"open",opened):
+            self.assertEqual(self.post("/v1/tasks",payload)["task_id"],tid)
+            self.assertTrue(self.wait_exit(tid))
+        self.assertEqual(len(seen),1)
+        c=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=3)
+        try:
+            c.request("GET",f"/v1/tasks/{tid}/attachments/{tid}",headers={"Authorization":"Bearer "+self.token,"X-RIO-Session":str(self.g.epoch)})
+            response=c.getresponse();raw=response.read();status=response.status
+            valid=response.getheader("X-SHA256")==hashlib.sha256(raw).hexdigest()
+        finally:c.close()
+        task=self.g.task_record(tid)
+        contents={p.name:(p.stat().st_size,hashlib.sha256(p.read_bytes()).hexdigest()) for p in taskdir.iterdir()}
+        existing={part.name:b"existing stage"} if mode=="part" else {final.name:b"existing result"} if mode=="final" else {}
+        expected={k:(len(v),hashlib.sha256(v).hexdigest()) for k,v in existing.items()}
+        actual=(task["state"],task.get("outcome_unconfirmed",False),status,valid,
+                contents,[r["rule_id"] for r in manager.list()["recent"]])
+        self.assertEqual(actual,("failed",False,404,False,expected,["local-failed"]))
+        self.assertIsNone(self.g.attachment_record(tid))
+        self.assertEqual(self.post("/v1/tasks",payload)["task_id"],tid)
+        self.assertEqual(len(seen),1)
+
+    def test_local_generate_short_write_rejected(self):self._assert_local_file_hazard("generate","short")
+    def test_local_generate_corrupt_write_rejected(self):self._assert_local_file_hazard("generate","corrupt")
+    def test_local_generate_disk_full_cleaned(self):self._assert_local_file_hazard("generate","raise")
+    def test_local_hash_short_report_rejected(self):self._assert_local_file_hazard("hash","short")
+    def test_local_hash_corrupt_report_rejected(self):self._assert_local_file_hazard("hash","corrupt")
+    def test_local_image_replaced_valid_png_rejected(self):self._assert_local_file_hazard("image","image")
+    def test_local_image_partial_write_rejected(self):self._assert_local_file_hazard("image","short")
+    def test_local_generated_existing_stage_preserved(self):self._assert_local_file_hazard("generate","part")
+    def test_local_generated_existing_result_preserved(self):self._assert_local_file_hazard("generate","final")
+
     def test_paused_local_worker_stops_on_server_close(self):
         tid=self.submit("paused-close")
         self.post("/v1/actions",{"request_id":"pause","session_epoch":self.g.epoch,"task_id":tid,"action":"pause"})
