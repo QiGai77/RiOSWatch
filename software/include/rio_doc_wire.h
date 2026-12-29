@@ -51,6 +51,18 @@ class Parser {
          unsigned char bytes[4];size_t len=0;if(code<128)bytes[len++]=code;else if(code<2048){bytes[len++]=0xc0|(code>>6);bytes[len++]=0x80|(code&63);}else if(code<65536){bytes[len++]=0xe0|(code>>12);bytes[len++]=0x80|((code>>6)&63);bytes[len++]=0x80|(code&63);}else{bytes[len++]=0xf0|(code>>18);bytes[len++]=0x80|((code>>12)&63);bytes[len++]=0x80|((code>>6)&63);bytes[len++]=0x80|(code&63);}
          if(sanitize&&(code==9||code==10||code==13)){bytes[0]=' ';len=1;code=32;}if(code<32||code==127||k+len>=cap)return false;for(size_t j=0;j<len;j++)out[k++]=bytes[j];continue;
       }else if(sanitize&&(c=='n'||c=='t'||c=='r'))c=' ';else if(c!='"'&&c!='\\'&&c!='/')return false;
+      }else if(c>=0x80){
+         // The gateway sends raw UTF-8 as well as escaped Unicode. Validate
+         // complete scalars before copying bytes to the native LVGL label.
+         const size_t first=a-1;unsigned more;uint32_t min;
+         if((code&0xe0)==0xc0){code&=31;more=1;min=0x80;}
+         else if((code&0xf0)==0xe0){code&=15;more=2;min=0x800;}
+         else if((code&0xf8)==0xf0){code&=7;more=3;min=0x10000;}
+         else return false;
+         if(a+more>b)return false;
+         while(more--){unsigned char tail=p[a++];if((tail&0xc0)!=0x80)return false;code=(code<<6)|(tail&63);}
+         if(code<min||code>0x10ffff||(code>=0xd800&&code<=0xdfff))return false;
+         const size_t len=a-first;if(k+len>=cap)return false;memcpy(out+k,p+first,len);k+=len;continue;
       }
       if(c<32||c==127||k+1>=cap)return false;out[k++]=c;
    }

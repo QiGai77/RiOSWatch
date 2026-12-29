@@ -2,6 +2,7 @@
 // No real Wi-Fi, ESP32 stack measurements, or model invocation.
 #include "rio_esp_gateway.h"
 #include "rio_wire.h"
+#include "rio_doc_wire.h"
 #include "rio_app.h"
 #include "rio_documents.h"
 #include "freertos/task.h"
@@ -208,6 +209,16 @@ int main(){
   const auto bound=with_proposal(R"(,"task_id":7)");assert(rio_wire::Parser(bound.c_str(),bound.size()).snapshot(parsed)&&parsed.proposal.task_id==7);
   const auto ambiguous=with_proposal(R"(,"task_id":7,"task_id":0)");assert(!rio_wire::Parser(ambiguous.c_str(),ambiguous.size()).snapshot(parsed));
   const auto escaped=with_proposal(R"(,"task_id":7,"task_\u0069d":0)");assert(!rio_wire::Parser(escaped.c_str(),escaped.size()).snapshot(parsed));
+  // Document wire strings must not pass malformed UTF-8 to the native labels.
+  auto manifest=[&](const std::string& name){return std::string(R"({"session_epoch":1,"task_id":7,"attachment_id":2,"pages":1,"display_name":")")+name+R"(","kind":"pdf","sha256":")"+std::string(64,'a')+"\"}";};
+  RioDocManifest dm{};
+  const auto chinese=manifest("报告.pdf");assert(rio_doc_wire::Parser(chinese.c_str(),chinese.size()).manifest(1,dm)&&!strcmp(dm.name,"报告.pdf"));
+  const auto escaped_name=manifest(R"(\u62a5\u544a.pdf)");assert(rio_doc_wire::Parser(escaped_name.c_str(),escaped_name.size()).manifest(1,dm)&&!strcmp(dm.name,"报告.pdf"));
+  const auto emoji=manifest(R"(\ud83d\ude00.pdf)");assert(rio_doc_wire::Parser(emoji.c_str(),emoji.size()).manifest(1,dm)&&!strcmp(dm.name,"😀.pdf"));
+  const auto invalid_surrogate=manifest(R"(\ud800.pdf)");assert(!rio_doc_wire::Parser(invalid_surrogate.c_str(),invalid_surrogate.size()).manifest(1,dm));
+  for(const auto& invalid:{std::string("\xc0\xaf"),std::string("\x80"),std::string("\xed\xa0\x80"),std::string("\xf4\x90\x80\x80"),std::string("\xe2\x82")}){
+    const auto malformed=manifest(invalid+".pdf");assert(!rio_doc_wire::Parser(malformed.c_str(),malformed.size()).manifest(1,dm));
+  }
  }
  std::puts("PASS exact MCU gateway workers: blocked chat vs snapshot/task controls, cancel endpoint + stale reply fence, 20 typed turns in one context, reconnect identity isolation, clean cooperative shutdown");
 }
