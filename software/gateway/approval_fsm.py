@@ -22,6 +22,7 @@ from gateway.http_utils import (
     APIError,
     checked_id,
     publish_json_archive,
+    read_json_archive,
     replace_verified_json_settings,
 )
 
@@ -240,8 +241,20 @@ class ProposalStore:
         proposal = self.proposals.get(pid)
         if not proposal:
             try:
-                with self._archive_path(pid).open(encoding="utf-8") as f:
-                    return json.load(f)
+                item = read_json_archive(self._archive_path(pid), 128 * 1024)
+                if (type(item) is not dict or type(item.get("id")) is not int or item["id"] != pid or
+                        item.get("state") not in ("submitted", "failed", "rejected", "cancelled", "expired") or
+                        type(item.get("expires_in_ms")) is not int or item["expires_in_ms"] != 0 or
+                        type(item.get("session_epoch")) is not int or not 0 < item["session_epoch"] <= 0xFFFFFFFF or
+                        type(item.get("expires_at")) is not int or type(item.get("params")) is not dict or
+                        not all(isinstance(item.get(k), str) for k in ("target", "action", "scope", "digest")) or
+                        not DIGEST_RE.fullmatch(item["digest"])):
+                    raise ValueError("invalid archived proposal")
+                expected = compute_proposal_digest(pid, item["session_epoch"], item["target"], item["action"],
+                                                   item["scope"], item["params"], item["expires_at"])
+                if not hmac.compare_digest(expected, item["digest"]):
+                    raise ValueError("archived proposal digest mismatch")
+                return item
             except FileNotFoundError:
                 raise APIError(404, "proposal_not_found") from None
             except (OSError, ValueError):

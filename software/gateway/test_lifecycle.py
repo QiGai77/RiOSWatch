@@ -372,6 +372,83 @@ class ShutdownTests(unittest.TestCase):
     def test_task_archive_existing_stage_preserved(self):self._assert_task_archive_fault("part")
     def test_task_archive_existing_final_preserved(self):self._assert_task_archive_fault("final")
 
+    def test_archived_attachment_never_resolves_outside_task(self):
+        import hashlib
+        from unittest.mock import patch
+        from gateway import rio_gateway
+        first=self.submit("archive-scope",steps=1);self.assertTrue(self.wait_exit(first))
+        original=self.g.attachment(first,first)[1]
+        with patch.object(rio_gateway,"MAX_TASKS",1):
+            second=self.submit("archive-scope-next",steps=1);self.assertTrue(self.wait_exit(second))
+        self.assertNotIn(first,self.g.tasks)
+        archive=self.g.run/str(first)/".task-archive.json"
+        saved=archive.read_text()
+        fixture=b"synthetic outside-task fixture"
+        (self.g.run/"fixture.txt").write_bytes(fixture)
+        changed=json.loads(saved)
+        changed["attachment"].update(name="../fixture.txt",size=len(fixture),sha256=hashlib.sha256(fixture).hexdigest())
+        archive.write_text(json.dumps(changed))
+        status,data=self.archive_http(f"/v1/tasks/{first}/attachments/{first}")
+        self.assertEqual((status,data.get("error") if isinstance(data,dict) else None),
+                         (503,"task_archive_failed"))
+        for invalid in (
+            json.dumps({"task":{}}),
+            json.dumps({**json.loads(saved),"attachment":{**json.loads(saved)["attachment"],"task_id":first+1}}),
+            json.dumps({**json.loads(saved),"task":{**json.loads(saved)["task"],"state":"running"}}),
+            '{"task":{},"task":{},"attachment":null}',
+            " "*(128*1024+1),
+        ):
+            with self.subTest(invalid=invalid[:70]):
+                archive.write_text(invalid)
+                status,data=self.archive_http(f"/v1/tasks/{first}/attachments/{first}")
+                self.assertEqual((status,data.get("error")),(503,"task_archive_failed"))
+        archive.write_text(saved)
+        self.assertEqual(self.archive_http(f"/v1/tasks/{first}/attachments/{first}"),(200,original))
+
+    def test_archived_long_hash_filename_remains_downloadable(self):
+        from unittest.mock import patch
+        from gateway import rio_gateway
+        name="a"*36+".txt"
+        (self.g.inbox/name).write_bytes(b"synthetic file")
+        tid=self.post("/v1/tasks",{"request_id":"long-hash","kind":"hash","name":name,"steps":1})["task_id"]
+        self.assertTrue(self.wait_exit(tid))
+        metadata,original=self.g.attachment(tid,tid)
+        self.assertEqual(metadata["name"],name+".sha256")
+        with patch.object(rio_gateway,"MAX_TASKS",1):
+            second=self.submit("long-hash-next",steps=1);self.assertTrue(self.wait_exit(second))
+        self.assertNotIn(tid,self.g.tasks)
+        self.assertEqual(self.archive_http(f"/v1/tasks/{tid}/attachments/{tid}"),(200,original))
+
+    def test_archived_proposal_cannot_display_pending_state(self):
+        from unittest.mock import patch
+        from gateway import agent_planner
+        self.g.planner.provider=Fixture({"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}})
+        epoch=self.g.epoch
+        payload={"request_id":"proposal-old","session_epoch":epoch,"message":"Generate audit.txt","conversation_id":"archive"}
+        first=self.post("/v1/plan",payload)["proposal"]
+        pid=first["id"]
+        self.post(f"/v1/proposals/{pid}/decision",{"request_id":"proposal-reject","session_epoch":epoch,"digest":first["digest"],"decision":"reject"})
+        with patch.object(agent_planner,"MAX_PROPOSALS",1):
+            self.post("/v1/plan",dict(payload,request_id="proposal-new"))
+        archive=self.g.run/"planner-history"/f"{pid}.json"
+        saved=archive.read_text()
+        changed=json.loads(saved);changed["state"]="pending"
+        archive.write_text(json.dumps(changed))
+        status,data=self.archive_http(f"/v1/proposals/{pid}")
+        self.assertEqual((status,data.get("error")),(503,"proposal_archive_failed"))
+        for invalid in (
+            json.dumps({**json.loads(saved),"id":pid+1}),
+            json.dumps({**json.loads(saved),"params":{"name":"different.txt"}}),
+            json.dumps({**json.loads(saved),"expires_in_ms":123}),
+            '{"id":1,"id":2}',
+        ):
+            with self.subTest(invalid=invalid[:70]):
+                archive.write_text(invalid)
+                status,data=self.archive_http(f"/v1/proposals/{pid}")
+                self.assertEqual((status,data.get("error")),(503,"proposal_archive_failed"))
+        archive.write_text(saved)
+        self.assertEqual(self.archive_http(f"/v1/proposals/{pid}")[1]["proposal"]["state"],"rejected")
+
     def test_planner_archive_corrupt_write_retains_rejected_receipt(self):
         from unittest.mock import patch
         from gateway import agent_planner

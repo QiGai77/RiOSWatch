@@ -254,6 +254,33 @@ def strict_provider_json(raw):
     return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=invalid_constant)
 
 
+def read_json_archive(path, max_bytes):
+    """Bounded strict JSON for immutable gateway history, never a symlink."""
+    path = Path(path)
+    if path.parent.is_symlink():
+        raise ValueError("invalid archive directory")
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= max_bytes:
+        raise ValueError("invalid archive file")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        opened = os.fstat(fd)
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_size != before.st_size or
+                (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)):
+            raise ValueError("archive changed during open")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            raw = stream.read(max_bytes + 1)
+        if len(raw) != opened.st_size:
+            raise ValueError("archive changed during read")
+    finally:
+        os.close(fd)
+    try:
+        return strict_provider_json(raw)
+    except RecursionError as exc:
+        raise ValueError("invalid archive nesting") from exc
+
+
 def wav_from_pcm(raw):
     if not raw or len(raw) % 2 or len(raw) > MAX_TTS:
         raise APIError(502, "provider_error")

@@ -6,10 +6,11 @@ not tool calls. No implicit network traffic, shell, or provider-side file upload
 """
 from __future__ import annotations
 import copy, hashlib, hmac, html, io, json, os, re, secrets, sqlite3, threading, time, urllib.request, urllib.parse
-import urllib.error, zipfile, http.client, math, stat
+import urllib.error, zipfile, http.client, math
 from pathlib import Path
 from xml.sax.saxutils import escape
 from ..rio_gateway import APIError, MAX_TASKS, MAX_ACTIVE, STATES, checked_name, checked_id, safe_open, NoRedirect, publish_verified_artifact, publish_json_archive, provider_response_length
+from ..http_utils import read_json_archive
 from ..lifecycle import RequestLedger
 from ..personal_memory import Memory, MEMORY_ID
 
@@ -74,23 +75,7 @@ def strict_object(pairs):
     return out
 
 def read_archive(path):
-    """Read only a bounded, regular private archive; corruption fails closed."""
-    before=path.lstat()
-    if not stat.S_ISREG(before.st_mode) or not 0<before.st_size<=MAX_ARCHIVE_BYTES:
-        raise ValueError("invalid archive file")
-    flags=os.O_RDONLY|getattr(os,"O_BINARY",0)|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0)
-    fd=os.open(path,flags)
-    try:
-        opened=os.fstat(fd)
-        if (not stat.S_ISREG(opened.st_mode) or opened.st_size!=before.st_size or
-                (opened.st_dev,opened.st_ino)!=(before.st_dev,before.st_ino)):
-            raise ValueError("archive changed during open")
-        with os.fdopen(fd,"rb",closefd=False) as f:
-            raw=f.read(MAX_ARCHIVE_BYTES+1)
-        if len(raw)!=opened.st_size:raise ValueError("archive changed during read")
-    finally:os.close(fd)
-    def reject_constant(_value):raise ValueError("invalid archive number")
-    return json.loads(raw.decode("utf-8"),object_pairs_hook=strict_object,parse_constant=reject_constant)
+    return read_json_archive(path, MAX_ARCHIVE_BYTES)
 
 
 def fitted(value,max_bytes):
