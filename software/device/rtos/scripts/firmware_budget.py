@@ -7,6 +7,7 @@ from pathlib import Path
 BASE = {"program": 3867682, "image": 3867824, "static_ram": 215752, "assets": 6555899}
 GROWTH = {"program": 8192, "image": 8192, "static_ram": 2048}
 RAM = 327680
+STATIC_RAM_LIMIT = 192 * 1024
 APP_PERCENT = 70
 ASSETS = 0x7C0000
 
@@ -34,6 +35,8 @@ def measure(log, image, assets, slot):
         limit = min(capacity, BASE[name] + GROWTH.get(name, capacity))
         if name in ("program", "image"):
             limit = min(limit, slot * APP_PERCENT // 100)
+        elif name == "static_ram":
+            limit = min(limit, STATIC_RAM_LIMIT)
         rows[name] = dict(used=size, capacity=capacity, remaining=capacity-size,
                           delta=size-BASE[name], limit=limit, passed=size <= limit)
     return rows

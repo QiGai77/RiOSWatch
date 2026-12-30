@@ -7,6 +7,7 @@
 #include "rio_launcher.h"
 #include "rio_theme.h"
 #include "rio_app.h"
+#include "rio_preview_pixels.h"
 #include "rio_smart_island.h"
 #include "rio_agent_settings_visual.h"
 #include "rio_onboarding_visual.h"
@@ -79,7 +80,7 @@ struct TaskState {
     uint8_t attachment_page = 0;
     uint32_t preview_id = 0, preview_task_id = 0, preview_nonce = 0, next_preview_nonce = 0,
              preview_wait_ms = 0;
-    alignas(4) uint8_t preview_pixels[160 * 160 * 2]{};
+    PreviewPixels preview_pixels;
     lv_image_dsc_t preview_dsc{};
     bool preview_ready = false, preview_failed = false;
     uint32_t task_seq = 0, attachment_seq = 0, last_approval_id = 0, next_request_id = 0;

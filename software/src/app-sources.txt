@@ -20,6 +20,7 @@ src/app/rio_app_chat_state.cpp
 src/app/rio_app_daily_state.cpp
 src/app/rio_app_internal.h
 src/app/rio_app_state.h
+src/app/rio_preview_pixels.h
 src/app/views/rio_app_render.cpp
 src/app/views/rio_app_view_approval.cpp
 src/app/views/rio_app_view_attachments.cpp

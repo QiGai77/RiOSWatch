@@ -1,7 +1,28 @@
 // Task-bound attachment metadata and RGB565 preview results. UI owner only.
 // Preview completion must match epoch, task, attachment and nonce. Bounds are checked
-// before copying into the fixed UI-owned buffer; stale replies do not alter it.
+// before copying into the bounded UI-owned buffer; stale replies do not alter it.
 #include "rio_app_remote_contract.h"
+#include <cstdlib>
+#if defined(ARDUINO_ARCH_ESP32)
+#include <esp_heap_caps.h>
+#endif
+
+namespace {
+void* allocate_preview(size_t size) {
+#if defined(ARDUINO_ARCH_ESP32)
+    return heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    return std::malloc(size);
+#endif
+}
+void release_preview(void* pixels) {
+#if defined(ARDUINO_ARCH_ESP32)
+    heap_caps_free(pixels);
+#else
+    std::free(pixels);
+#endif
+}
+} // namespace
 
 using namespace rio_app_detail;
 extern "C" {
@@ -85,8 +106,13 @@ bool rio_app_set_preview_rgb565(uint32_t epoch, uint32_t tid, uint32_t aid, uint
     auto *f = attachment(tid, aid);
     if (!f || !f->is_image)
         return false;
-    std::memset(app_state.tasks.preview_pixels, 0, sizeof app_state.tasks.preview_pixels);
-    std::memcpy(app_state.tasks.preview_pixels, bytes, size);
+    // The target transport already uses PSRAM for the received image. Keep
+    // a separate UI-owned copy there, never consuming scarce internal heap.
+    // Allocation failure is an explicit retryable preview error, not a timeout.
+    if (!app_state.tasks.preview_pixels.copy(bytes, size, allocate_preview, release_preview)) {
+        rio_app_preview_failed(epoch, tid, aid, nonce);
+        return false;
+    }
     app_state.tasks.preview_dsc = {};
     app_state.tasks.preview_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     app_state.tasks.preview_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
@@ -94,7 +120,7 @@ bool rio_app_set_preview_rgb565(uint32_t epoch, uint32_t tid, uint32_t aid, uint
     app_state.tasks.preview_dsc.header.h = h;
     app_state.tasks.preview_dsc.header.stride = w * 2;
     app_state.tasks.preview_dsc.data_size = size;
-    app_state.tasks.preview_dsc.data = app_state.tasks.preview_pixels;
+    app_state.tasks.preview_dsc.data = app_state.tasks.preview_pixels.data();
     app_state.tasks.preview_ready = true;
     app_state.tasks.preview_wait_ms = 0;
     app_state.tasks.preview_failed = false;
