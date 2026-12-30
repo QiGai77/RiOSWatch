@@ -15,6 +15,17 @@ constexpr bool inside_panel(int x,int y){
  return dx*dx+dy*dy<=physical*physical;
 }
 constexpr int touch_coord(int p) { return (p*(logical-1)+(physical-1)/2)/(physical-1); }
+// SPD2010 QSPI requires 4-pixel column alignment in physical 412px coordinates.
+inline void align_logical_x(int32_t& x1, int32_t& x2){
+ if(x1<0)x1=0; if(x2>=logical)x2=logical-1; if(x1>x2)return;
+ const int l4=edge(x1)&~3;
+ const int cand_l=sample(l4);
+ if(cand_l<x1)x1=cand_l;
+ int r4=(edge(x2+1)+3)&~3;
+ if(r4>physical)r4=physical;
+ const int cand_r=sample(r4)-1;
+ if(cand_r>x2)x2=cand_r;
+}
 inline bool raster(int x1,int y1,int x2,int y2,const uint8_t* src,size_t stride,uint8_t* out,size_t cap){
  if(!src||!out||x1<0||y1<0||x2>=logical||y2>=logical||x1>x2||y1>y2||stride<size_t(x2-x1+1)*2)return false;
  int left=edge(x1),right=edge(x2+1),top=edge(y1),bottom=edge(y2+1);

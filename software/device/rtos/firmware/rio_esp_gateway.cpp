@@ -255,7 +255,11 @@ void worker(void* context){
  uint32_t last_wifi=0,epoch=0,seq=0,last_active=0,transport_epoch=0;bool online=false,had_activity=false;
  uint32_t retry_ms=900;
  if(body){
-    WiFi.persistent(false);WiFi.mode(WIFI_STA);WiFi.begin(cfg.ssid,cfg.password);last_wifi=millis();
+    WiFi.persistent(false);WiFi.mode(WIFI_STA);
+#ifdef ARDUINO_ARCH_ESP32
+    WiFi.setSleep(true);
+#endif
+    WiFi.begin(cfg.ssid,cfg.password);last_wifi=millis();
     while(live.load()){
       if(WiFi.status()!=WL_CONNECTED){retry_ms=900;manual_retry.store(false);if(online){transport_epoch=epoch;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(true);if(!push(r))transport_epoch=0;reset_events();}
          if(millis()-last_wifi>=10000){WiFi.begin(cfg.ssid,cfg.password);last_wifi=millis();}
