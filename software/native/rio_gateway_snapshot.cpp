@@ -65,8 +65,10 @@ Snap decode(const json& j){
     }
     for(const auto& a:attachments){
         RioAttachment k{};k.id=u32(a.at("id"));k.task_id=u32(a.at("task_id"));k.is_image=a.at("is_image").get<bool>();
-        k.size_bytes=a.contains("size")?u32(a.at("size")):0; if(a.contains("mime")&&!text_field(k.mime,a.at("mime")))throw std::runtime_error("attachment MIME bounds");
-        if(!k.id||!text_field(k.name,a.at("name")))throw std::runtime_error("attachment bounds");
+        k.size_bytes=a.contains("size")?u32(a.at("size")):0;
+        if(k.size_bytes>8*1024*1024)throw std::runtime_error("attachment size bounds");
+        if(a.contains("mime")&&!text_field(k.mime,a.at("mime")))throw std::runtime_error("attachment MIME bounds");
+        if(!k.id||!text_field(k.name,a.at("name"))||!k.name[0])throw std::runtime_error("attachment bounds");
         bool known=false;for(auto& t:s.tasks)if(t.id==k.task_id)known=true;
         if(!known)throw std::runtime_error("unknown attachment owner");
         for(auto& prior:s.attachments)if(prior.id==k.id)throw std::runtime_error("duplicate attachment ID");
@@ -79,10 +81,13 @@ Snap decode(const json& j){
         if(p.contains("task_id"))wire.model.task_id=u32(p.at("task_id"));
         if(wire.model.task_id&&!std::any_of(s.tasks.begin(),s.tasks.end(),[&](const RioTask& task){return task.id==wire.model.task_id;}))throw std::runtime_error("unknown proposal task");
         wire.digest=p.at("digest").get<std::string>();
-        if(!wire.model.id||!wire.model.expires_in_ms||wire.model.expires_in_ms>300000||wire.digest.size()!=64||wire.digest.find_first_not_of("0123456789abcdef")!=std::string::npos||p.at("state")!="pending"||
-           !text_field(wire.model.action,p.at("action"))||!text_field(wire.model.scope,p.at("scope")))throw std::runtime_error("invalid proposal");
+        if(!wire.model.id||wire.model.expires_in_ms>300000||wire.digest.size()!=64||wire.digest.find_first_not_of("0123456789abcdef")!=std::string::npos||p.at("state")!="pending"||
+           !text_field(wire.model.action,p.at("action"))||!wire.model.action[0]||
+           !text_field(wire.model.scope,p.at("scope"))||!wire.model.scope[0])throw std::runtime_error("invalid proposal");
         if(p.contains("agent_step")){auto step=u32(p.at("agent_step"));if(step<1||step>2)throw std::runtime_error("invalid agent step");wire.model.agent_step=uint8_t(step);}
-        s.proposal=wire;
+        // A pending proposal rounded down to zero has expired for UI purposes.
+        // Keep the authenticated task snapshot usable, just omit that approval.
+        if(wire.model.expires_in_ms)s.proposal=wire;
     }
     return s;
 }

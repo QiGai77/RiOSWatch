@@ -50,7 +50,9 @@ software/
     pi_agent/   固定 Pi SDK sidecar 与独立测试
     connectors/ 只读连接器
     lifecycle.py       SQLite replay/tombstone 合同
-    personal_* / owner_* / phone_link.py / mcp_stdio.py
+    connect_v2.py / connect_contract.py / connect_artifacts.py / connect_jobs.py
+    phone_link.py / phone_contract.py / phone_events.py / phone_http.py
+    personal_* / owner_* / mcp_stdio.py
     rio_gateway.py / agent_planner.py    状态协调及兼容公开入口
   companion/     PC 与 Android 授权桥，不继承 Gateway token
   services/      gateway 服务与文档转换
@@ -71,6 +73,8 @@ software/
 | agent_planner.py | Planner 状态协调、模型选择与兼容入口。 |
 | planner_async.py | 有界异步计划、通知回执及取消后的状态投影。 |
 | pi_orchestrator.py | 多步骤 Pi 任务与结果回传、审批后的续进。 |
+| connect_contract.py / connect_artifacts.py / connect_jobs.py | Connect 请求契约、独立附件验证及任务执行；状态仍归 ConnectGateway。 |
+| phone_contract.py / phone_events.py / phone_http.py | 手机链路协议、事件校验与投影、HTTP 路由；PhoneLink 保持唯一会话状态和锁。 |
 
 保留 PR #9 的后端模块及兼容别名；不再引入另一套 runtime/planning 实现。原始入口 `python software/rios.py`、`python software/gateway/rio_gateway.py --help` 与既有类/函数导入保持。修改底层模块时需同时验证真实入口、兼容 import 和版本检查。后端保留原有 monkeypatch 与故障注入测试契约，不因目录迁移降低测试要求。
 
@@ -122,3 +126,11 @@ Host 的 HTTP 和解析单元不调用 AppState 或 LVGL；MCU 独立保留其�
 ## 进一步演进
 
 保持公开协议与状态机测试稳定，再逐步缩小模块私有状态接口、统一 Host/MCU 的更多协议测试向量、控制固件尺寸。不要在同一次重构中合并未验证的模型、驱动或电源功能。PR #8 的硬件工作应独立核验，合并后重跑同一 Host/目标全套测试；在实体板通过前不发布可烧录正式固件。
+
+## 固件体积与视觉资源
+
+ESP32-S3 固件构建采用 GCC 的 `-Oz` 体积优化，并关闭项目和原生测试未使用的 LVGL 控件（保留实际使用的控件、日历及键盘依赖）。不扩大两个 4 MiB OTA 分区，不修改 SVG 资源分区及原始素材。
+
+`device/rtos/scripts/compact_visual_assets.py` 只改写经过校验的临时 staging 源码：将 60 组字体位图、图像与光环索引合成四字节对齐的无损 zlib 资源块，原始字形指标、颜色、像素、布局与 LVGL 描述符语义不变；光环跨度表的整数值也保持不变。`rio_compact_visual_init()` 由 BSP 在任何 LVGL 初始化前调用；一次分配 PSRAM，ROM 解码后先检查长度与 SHA-256，再绑定资源。417 个 SVG 字体描述符保持 flash 中的只读数据，仅在取 glyph bitmap 时在 UI 线程栈上复制当前描述符并使用同一资源指针，避免常驻约 10 KiB 内部 RAM。分配或完整性失败时退出启动，不发布半解码资源。无 CPU/GPU 每帧解压；该缓冲随固件生命周期保留。
+
+这会用约 1.43 MiB PSRAM 换取应用分区空间，不把编译/宿主校验当作真机的启动耗时、功耗或运行时内存验证。构建证据 `compact-visual-evidence.json` 记录每段原始资源哈希、偏移和压缩大小，原始第三方 LVGL 固定提交不被直接修改。`check_firmware_budget.py` 核对实际镜像 SHA-256 与长度，目标 CI 强制应用镜像不超过 4 MiB 的 70%。

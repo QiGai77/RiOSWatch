@@ -9,6 +9,15 @@ class ParseTest(unittest.TestCase):
         self.base.update({k:0 for k in COUNTERS})
     def packet(self,**items):
         return PREFIX+json.dumps({**self.base,**items}).encode()+b"\n"
+    def test_optional_performance_snapshot(self):
+        from waveshare_selftest import PERF_FIELDS
+        self.assertNotIn("perf", parse_line(self.packet()))
+        perf = dict.fromkeys(PERF_FIELDS, 42)
+        self.assertEqual(parse_line(self.packet(perf={**perf, "extra": 1}))["perf"], perf)
+        for bad in (False, -1, 2**32, None, "0", 1.5):
+            self.assertIsNone(parse_line(self.packet(perf={**perf, "ui_stack": bad})))
+        self.assertIsNone(parse_line(self.packet(perf={})))
+
     def test_real_protocol(self):
         valid=parse_line(self.packet(runtime_ready=True,display_flushes=42,battery_mv=3800,sd_mounted_at_boot=True,sd_bytes_at_boot=16000000000,wav_tracks=2,imu_checked=True,imu_initialized=True,imu_valid=True))
         self.assertEqual(valid["display_flushes"],42)

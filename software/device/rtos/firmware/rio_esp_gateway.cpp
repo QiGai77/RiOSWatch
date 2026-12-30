@@ -211,7 +211,7 @@ void run_doc_job(const Event& e){
  auto* d=(DocReply*)heap_caps_calloc(1,sizeof(DocReply),MALLOC_CAP_8BIT);
  if(!d)return;
  d->generation=e.generation;d->remote=e.remote;d->info.request=e.document;
- char path[192],json[180],key[80];
+ char path[192],json[180],key[81]; // request_path accepts up to 80 bytes plus NUL.
  snprintf(key,sizeof key,"mcu-doc-%08lx-%08lx-%08lx",(unsigned long)request_tag,(unsigned long)e.local,(unsigned long)e.document.nonce);
  if(rio_doc_wire::request_path(e.document,key,path,sizeof path,json,sizeof json)){
   size_t got=0;int code=0;

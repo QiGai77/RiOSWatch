@@ -1,3 +1,4 @@
+#include "rio_compact_visual.h"
 #include "rio_waveshare_146.h"
 #include "rio_waveshare_scale.h"
 #include "rio_waveshare_touch.h"
@@ -315,13 +316,26 @@ void poll_diagnostics(){
  d.sd_mounted_at_boot=sd_mounted_at_boot;d.sd_bytes_at_boot=sd_bytes_at_boot;d.wav_tracks=uint8_t(track_count);
  d.audio_configured=sound!=nullptr;d.alert_configured=r.alert_available;
  d.gateway_worker_started=r.gateway_started;d.voice_configured=r.voice_available;
- char msg[768];if(diagnostic_json(d,msg,sizeof msg)){Serial.print("RIO_SELFTEST ");Serial.println(msg);}
+ d.ui_overruns=r.ui_overruns;
+ d.dropped_inputs=r.dropped_inputs;
+ d.ui_stack=r.ui_stack_free_bytes;
+ d.voice_stack=r.voice_stack_free_bytes;
+ d.sensor_stack=r.sensor_stack_free_bytes;
+ multi_heap_info_t info{};
+ heap_caps_get_info(&info,MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+ d.internal_free=info.total_free_bytes;
+ d.internal_min=info.minimum_free_bytes;
+ d.internal_largest=info.largest_free_block;
+ d.psram_free=heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+ char msg[diagnostic_capacity];if(diagnostic_json(d,msg,sizeof msg)){Serial.print("RIO_SELFTEST ");Serial.println(msg);}
 }
 }
 bool rio_waveshare_start(){
  static_assert(RIO_W==rio_ws146::logical&&RIO_H==rio_ws146::logical);
  // Vendor power latch only while its physical power key is held at startup.
  pinMode(power_key,INPUT);pinMode(power_hold,OUTPUT);digitalWrite(power_hold,digitalRead(power_key)==LOW?HIGH:LOW);
+ // Preserve the physical latch before the bounded visual-arena bootstrap.
+ if(!rio_compact_visual_init())return false;
  pinMode(boot,INPUT_PULLUP);pinMode(touch_int,INPUT_PULLUP);
  analogReadResolution(12);
  if(!Wire.begin(i2c_sda,i2c_scl,100000))return false;Wire.setTimeOut(40);

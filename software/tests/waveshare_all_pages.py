@@ -1,10 +1,14 @@
 """Actual LVGL host panel snapshots and app-routing, no device or network."""
 import hashlib
+import json
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import zlib
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.evidence_identity import snapshot
 
 APPS = [
     (7,"SETTINGS","AGENT_SETTINGS"), (25,"CONNECTORS","APP_DETAIL"),
@@ -35,6 +39,9 @@ def check_png(path):
     return hashlib.sha256(raw).hexdigest()
 def main():
     exe=Path(sys.argv[1]).resolve();dest=Path(sys.argv[2]).resolve();dest.mkdir(parents=True,exist_ok=True)
+    identity=snapshot()
+    # A failed run must not leave usable evidence from a previous run.
+    for name in ("frames.json", "frames-meta.json"):(dest/name).unlink(missing_ok=True)
     script=["assert-page HOME","assert-state OFFLINE","snapshot 00-home.png"]
     files=["00-home.png"]
     for i,(app,name,page) in enumerate(APPS,1):
@@ -46,13 +53,31 @@ def main():
     script+=["crown","assert-page HOME","dispatch APPS"]
     for hidden in (12,18,20,21,22,24):
         script += [f"dispatch DETAIL {hidden}","assert-page APPS"]
-    script+=["quit"]
+    script += ["crown", "dispatch DETAIL 8", "assert-app BATTERY",
+               "panel-sample 3890 0 0 1", "assert-panel-sample 3890 1",
+               "snapshot battery-fresh.png", "panel-sample 4401 0 0 1",
+               "assert-panel-sample 0 1", "snapshot battery-invalid.png",
+               "crown", "dispatch DETAIL 11", "assert-app LEVEL",
+               "panel-sample 3900 0.2 0 0.98", "assert-panel-sample 3900 1",
+               "snapshot level-fresh.png", "panel-sample 3900 17 0 0",
+               "assert-panel-sample 3900 0", "panel-sample 3900 0 0 1",
+               "wait 5100", "assert-panel-sample 0 0", "snapshot level-stale.png",
+               "panel-sample 3750 0 0 1", "assert-panel-sample 3750 1",
+               "crown", "assert-page HOME", "quit"]
     path=dest/"all-pages.txt";path.write_text("\n".join(script)+"\n")
     subprocess.run([str(exe),"--panel-pixels","--script",str(path)],cwd=dest,check=True,timeout=90)
-    hashes={check_png(dest/f) for f in files}
+    captures = files + ["battery-fresh.png", "battery-invalid.png", "level-fresh.png", "level-stale.png"]
+    fingerprints = {name: check_png(dest/name) for name in captures}
+    hashes={fingerprints[f] for f in files}
     assert len(hashes)>=20, "Unexpected duplicate or stale page renders"
     corner=dest/"reject-corner.txt";corner.write_text("tap 0 0\nquit\n")
     run=subprocess.run([str(exe),"--panel-pixels","--script",str(corner)],cwd=dest,capture_output=True,text=True,timeout=15)
     assert run.returncode!=0 and "touch outside circular panel" in run.stderr+run.stdout,run
-    print(f"PASS {len(files)} native 412x412 renders; all 22 supported apps, hidden app gates, circular touch rejection")
+    if snapshot()!=identity:raise RuntimeError("Source revision changed during panel regression")
+    manifest=dest/"frames.json"
+    manifest.write_text(json.dumps(fingerprints,indent=2))
+    meta=dict(**identity, scope="native host panel", frames_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
+              host_binary_sha256=hashlib.sha256(exe.read_bytes()).hexdigest())
+    (dest/"frames-meta.json").write_text(json.dumps(meta,indent=2))
+    print(f"PASS {len(captures)} native 412x412 renders; all 22 supported apps, hidden app gates, circular touch rejection")
 if __name__=="__main__":main()

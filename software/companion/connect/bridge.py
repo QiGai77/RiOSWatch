@@ -488,7 +488,7 @@ class Bridge:
 
 WEB=pathlib.Path(__file__).resolve().parent/"web"
 class HTTP(http.server.BaseHTTPRequestHandler):
-    server_version="RiOSConnect/0.2.0";sys_version=""
+    server_version="RiOSConnect/0.3.0";sys_version=""
     def setup(self):
         self.request.settimeout(12);super().setup()
     def log_message(self,*a):pass

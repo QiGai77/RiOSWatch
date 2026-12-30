@@ -237,7 +237,7 @@ def _validate_pi_workspace_list(gateway, target, messages):
         raise APIError(502, "unprovided_workspace")
     connect = getattr(gateway, "connect_client", None)
     if connect is not None:
-        from gateway.connect_v2 import validate_direct
+        from gateway.connect_contract import validate_direct
         if "workspace.list" not in connect.capabilities():
             raise APIError(503, "connect_capability_unavailable")
         params = {"path": "." if root_alias else target}

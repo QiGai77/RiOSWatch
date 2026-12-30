@@ -22,7 +22,10 @@ g++ -std=c++17 -O2 -Ifirmware tests/voice_http_host.cpp -o "$out/voice_http"
 g++ -std=c++17 -O2 -Ifirmware firmware/rio_board_bsp.cpp tests/board_host.cpp -o "$out/board"
 "$out/board"
 g++ -std=c++17 -O2 -Ifirmware firmware/rio_ota.cpp tests/ota_host.cpp -lcrypto -o "$out/ota"
-"$out/ota"
+truncate -s 2800000 "$out/fixture.bin"
+python3 scripts/ota_manifest.py --board RIO-S3-TEST --build 101 --secure-version 3 \
+  --image "$out/fixture.bin" --out "$out/manifest.bin"
+"$out/ota" "$out/manifest.bin"
 g++ -std=c++17 -O2 -Ifirmware firmware/rio_power.cpp tests/power_host.cpp -o "$out/power"
 "$out/power"
 g++ -std=c++17 -O2 tests/wake_candidate_host.cpp -o "$out/wake_candidate"
@@ -59,4 +62,6 @@ g++ -std=c++17 -O2 tests/waveshare_scale_host.cpp -o "$out/waveshare_scale"
 g++ -std=c++17 -O2 tests/waveshare_peripherals_host.cpp -o "$out/ws146_peripherals"
 "$out/ws146_peripherals"
 python3 scripts/test_target_manifest.py
+python3 scripts/test_firmware_budget.py
+python3 scripts/test_compact_visual_assets.py
 python3 scripts/test_waveshare_selftest.py

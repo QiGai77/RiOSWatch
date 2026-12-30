@@ -13,9 +13,9 @@ import re
 import stat
 from pathlib import Path
 
-from gateway.rio_gateway import APIError
-from gateway.agent_planner import unique_dict
-from gateway.connect_v2 import validate_direct, plain
+from gateway.http_utils import APIError
+from gateway.tool_executor import unique_dict
+from gateway.connect_contract import validate_direct, plain
 from companion.connect.gateway_client import CompanionClientError, ConnectClient
 
 PROFILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,23}/[A-Za-z0-9][A-Za-z0-9_.-]{0,23}\Z")

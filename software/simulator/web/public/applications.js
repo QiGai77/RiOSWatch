@@ -159,7 +159,7 @@ function render(page,params,Rio){
  case "level":html=level(Rio);break;
  case "noise":html=noise(Rio);break;
  case "camera":html=head+body(label("Phone not paired"),note("Remote camera shutter requires a connected phone. No camera accessed."));break;
- default:html=head+body(label("RiOS Watch 0.2.0"),note("466 × 466 browser simulator"),note("Local interactions work. Hardware and remote task previews are explicitly simulated."));break;
+ default:html=head+body(label("RiOS Watch 0.3.0"),note("466 × 466 browser simulator"),note("Local interactions work. Hardware and remote task previews are explicitly simulated."));break;
  }
  Rio.view.innerHTML=html;updateLive(Rio);return true;
 }

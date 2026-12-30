@@ -57,11 +57,11 @@ void rio_miniapps_refresh(lv_obj_t* root){if(!root||root!=view||!dirty)return;lv
  if(mode==Mode::List){
   label(root,"Mini apps",83,41,300,&lv_font_montserrat_28,0xEDF0FC);std::snprintf(buf,sizeof buf,"%u / %u installed",registry.count(),RIO_MINI_MAX);label(root,buf,83,80,300,&lv_font_montserrat_16,0xA9B3CD);
   if(!registry.ready()){
-   label(root,LV_SYMBOL_LIST,187,149,92,&lv_font_montserrat_40,0xA2D9D1);
+   label(root,LV_SYMBOL_LIST,187,149,92,rio_ui_fonts::text(42),0xA2D9D1);
    label(root,"Setup required",80,217,306,&lv_font_montserrat_28,0xF6F3F8);
    label(root,"Configure trusted key and storage",80,259,306,&lv_font_montserrat_20,0xA5A2AA,true);
   }else if(!registry.count()){
-   label(root,LV_SYMBOL_LIST,187,149,92,&lv_font_montserrat_40,0xA2D9D1);
+   label(root,LV_SYMBOL_LIST,187,149,92,rio_ui_fonts::text(42),0xA2D9D1);
    label(root,"No installed apps",80,217,306,&lv_font_montserrat_24,0xF6F3F8);
    label(root,"Import an owner-signed app",80,254,306,&lv_font_montserrat_18,0xA5A2AA,true);
   }
@@ -69,7 +69,7 @@ void rio_miniapps_refresh(lv_obj_t* root){if(!root||root!=view||!dirty)return;lv
    unsigned idx=list_page*3+i;auto*r=registry.at(idx);auto*b=button(root,"",74,111+63*i,318,56,0x283246,100+idx);
    auto*l=lv_obj_get_child(b,0);lv_label_set_text(l,r->manifest.title);lv_obj_set_style_text_align(l,LV_TEXT_ALIGN_LEFT,0);lv_obj_set_pos(l,58,8);lv_obj_set_width(l,244);
    label(b,r->manifest.kind==RioMiniKind::Counter?"01":r->manifest.kind==RioMiniKind::Card?"02":"03",9,19,44,&lv_font_montserrat_16,0xAAC6FF);
-   auto*k=label(b,kind(r->manifest.kind),58,32,230,&lv_font_montserrat_12,0xB6BED2);lv_obj_set_style_text_align(k,LV_TEXT_ALIGN_LEFT,0);
+   auto*k=label(b,kind(r->manifest.kind),58,32,230,rio_ui_fonts::text(14),0xB6BED2);lv_obj_set_style_text_align(k,LV_TEXT_ALIGN_LEFT,0);
   }
   if(registry.offer())button(root,"Review import",116,313,234,50,0x465B89,1);
   if(list_page)button(root,LV_SYMBOL_LEFT,74,368,52,40,0x2B374D,7);
@@ -88,12 +88,12 @@ void rio_miniapps_refresh(lv_obj_t* root){if(!root||root!=view||!dirty)return;lv
   if(mode==Mode::Remove){label(root,"Uninstall this app?",78,147,310,&lv_font_montserrat_24,0xE9C5C5);label(root,"Local app data will be removed.",79,201,308,&lv_font_montserrat_16,0xA9B3CD,true);
    button(root,"Cancel",82,346,142,48,0x3A3846,6);button(root,"Remove",242,346,142,48,0x79434D,5);
   }else{
-   if(r->manifest.kind==RioMiniKind::Counter){std::snprintf(buf,sizeof buf,"%u",r->state);label(root,buf,83,128,300,&lv_font_montserrat_48,0xC7D9FF);
+   if(r->manifest.kind==RioMiniKind::Counter){std::snprintf(buf,sizeof buf,"%u",r->state);label(root,buf,83,128,300,rio_ui_fonts::text(42),0xC7D9FF);
     button(root,"−",79,215,86,58,0x324263,11);button(root,"+",301,215,86,58,0x4A638F,10);button(root,"Reset",169,287,128,44,0x303A50,12);label(root,"Saved locally",83,190,300,&lv_font_montserrat_14,0xA9B3CD);
    }else if(r->manifest.kind==RioMiniKind::Card){label(root,r->manifest.body,82,130,302,&lv_font_montserrat_24,0xDCE5FA,true);label(root,"Offline card",83,304,300,&lv_font_montserrat_14,0xA9B3CD);
    }else{const char* sym[]={"+","−","×","÷"};std::snprintf(buf,sizeof buf,"%d %s %d",lhs,sym[op],rhs);label(root,buf,80,110,306,&lv_font_montserrat_28,0xC7D9FF);
     if(op==3&&!rhs)std::snprintf(buf,sizeof buf,"Undefined");else std::snprintf(buf,sizeof buf,"%d",op==0?lhs+rhs:op==1?lhs-rhs:op==2?lhs*rhs:lhs/rhs);
-    label(root,buf,80,166,306,&lv_font_montserrat_32,0xEDF0FC);button(root,"A−",80,228,75,46,0x33435D,21);button(root,"A+",163,228,75,46,0x33435D,20);button(root,"B−",246,228,66,46,0x33435D,23);button(root,"B+",318,228,66,46,0x33435D,22);button(root,"Operation",151,286,164,44,0x465B89,24);
+    label(root,buf,80,166,306,rio_ui_fonts::text(26,true),0xEDF0FC);button(root,"A−",80,228,75,46,0x33435D,21);button(root,"A+",163,228,75,46,0x33435D,20);button(root,"B−",246,228,66,46,0x33435D,23);button(root,"B+",318,228,66,46,0x33435D,22);button(root,"Operation",151,286,164,44,0x465B89,24);
    }
    button(root,"Uninstall",160,354,146,43,0x483846,4);
   }

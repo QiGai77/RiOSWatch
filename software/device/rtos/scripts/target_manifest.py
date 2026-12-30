@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from compact_visual_assets import compact
 
 LVGL_PIN = "c016f72d4c125098287be5e83c0f1abed4706ee5"
 OTA_BYTES = 4 * 1024 * 1024
@@ -66,7 +67,8 @@ def native_app_sources(root):
 
 def source_paths(root):
     for name in ("device/rtos/build-rtos.sh", "scripts/build_esp32s3.ps1", PROFILE,
-                 "device/rtos/scripts/target_manifest.py",
+                 "device/rtos/scripts/target_manifest.py", "device/rtos/scripts/firmware_budget.py",
+                 "device/rtos/scripts/compact_visual_assets.py",
                  "device/rtos/waveshare_146/waveshare_146.ino",
                  "device/rtos/waveshare_146/partitions.csv", "device/rio_device_port.cpp",
                  "lv_conf.h"):
@@ -152,6 +154,7 @@ def stage(root, run, lvgl):
     for name in ("library.properties", "lvgl.h", "lvgl_private.h", "lv_version.h", "LICENCE.txt"):
         shutil.copyfile(lvgl / name, lib / name)
     shutil.copyfile(root / "lv_conf.h", lib / "src/lv_conf.h")
+    compact(app, assets, lib / "src/font", run)
     if manifest != fingerprint(root, source_paths(root)):
         raise ValueError("Source changed while staging; repeat the build.")
     write_json(run / "target-source-hashes.json", manifest)
@@ -173,7 +176,11 @@ def certify(root, run, fqbn, cli_version, core_version):
     elf = run / "out/waveshare_146.ino.elf"
     if not 0 < binary.stat().st_size <= OTA_BYTES or elf.stat().st_size <= 0:
         raise ValueError("Missing/invalid executable or image exceeds the 4 MiB OTA slot.")
+    from firmware_budget import enforce
+    resources = enforce(run, binary.stat().st_size,
+                        (root / "assets/svg_design/rio_svg_assets.bin").stat().st_size, OTA_BYTES)
     write_json(run / "target-build-evidence.json", {
+        "resources": resources,
         "scope": "compile-only; NOT flashed or hardware tested",
         "target_id": "esp32s3_rtos_compile_only", "flashable": False,
         "board_id": profile["board_id"], "board_release": profile["release"],
@@ -181,6 +188,7 @@ def certify(root, run, fqbn, cli_version, core_version):
         "lvgl_commit": LVGL_PIN, "arduino_cli": cli_version, "esp32_core": core_version,
         "fqbn": fqbn, "ota_slot_bytes": OTA_BYTES, "image_bytes": binary.stat().st_size,
         "source_manifest_sha256": sha(run / "target-source-hashes.json"),
+        "compact_visual": json.loads((run / "compact-visual-evidence.json").read_text()),
         "staged_manifest_sha256": sha(run / "staged-source-hashes.json"),
         "owner_config_partition": {"offset":"0xfe0000","bytes":65536},
         "asset_pack": {"offset":"0x820000","size":(root / "assets/svg_design/rio_svg_assets.bin").stat().st_size,"sha256":sha(root / "assets/svg_design/rio_svg_assets.bin")},
@@ -209,7 +217,8 @@ def build(root, output, lvgl, cli, config, jobs):
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run.", dir=output))
     stage(root, run, lvgl)
-    command += ["compile", "--build-property", f"upload.maximum_size={OTA_BYTES}", "--jobs", str(jobs),
+    command += ["compile", "--no-color", "--build-property", f"upload.maximum_size={OTA_BYTES}",
+                "--build-property", "compiler.optimization_flags=-Oz", "--jobs", str(jobs),
                 "--libraries", str(run / "libraries"), "--fqbn", FQBN,
                 "--build-path", str(run / "out"), str(run / "waveshare_146")]
     with (run / "compile.log").open("w", encoding="utf-8") as log:

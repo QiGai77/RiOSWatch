@@ -667,6 +667,93 @@ class TestRealHTTP(unittest.TestCase):
         self.assertEqual(reloaded.memory.select(["two"])[0]["text"],"Not shared")
         self.c.decide(result["proposal"]["proposal_id"],result["proposal"]["digest"],"reject")
         self.assertFalse(self.c.request("/v1/snapshot")["tasks"])
+    def test_locked_ledger_after_dispatch_preserves_exact_receipt(self):
+        proposal = self.propose([{"op":"text","text":"minutes"},
+                                 {"op":"emit","input":0,"name":"minutes.md"}])
+        body = dict(request_id="minutes-approval",session_epoch=self.c.epoch,
+                    proposal_id=proposal["proposal_id"],digest=proposal["digest"],decision="approve")
+        ledger = self.engine.requests
+        original = ledger.finish_reserved
+        busy = sqlite3.OperationalError("database is busy")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        def finish(*args):
+            with patch.object(ledger, "_row", side_effect=busy):
+                original(*args)
+        with patch.object(ledger, "finish_reserved", side_effect=finish) as complete:
+            result = self.c.request("/v2/agent/approve", body)
+            complete.assert_called_once()
+        self.assertEqual(result, self.c.request("/v2/agent/approve", body))
+        self.assertEqual(self.wait(result["job_id"])["task"]["state"], "completed")
+        self.assertEqual(len(self.engine.jobs), 1)
+
+    def test_changed_archived_prefix_cannot_resume(self):
+        self.model.fail = True
+        tid = self.approve(self.propose([{"op":"text","text":"approved input"},
+            {"op":"compose","prompt":"Summarize","inputs":[0]},
+            {"op":"emit","input":1,"name":"summary.md"}]))
+        self.assertEqual(self.wait(tid)["task"]["state"], "failed")
+        self.model.fail = False
+        with self.engine.g.cv:
+            self.engine._archive_job(tid)
+        p = self.c.post("/v2/agent/retry", job_id=tid)["proposal"]
+        path = self.engine._job_path(tid)
+        record = json.loads(path.read_text())
+        record["results"] = ["changed input"]
+        path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "retry_prefix_changed"):
+            self.approve(p)
+        self.assertFalse(self.engine._retry_marker(tid).exists())
+        self.assertEqual(len(self.model.calls), 1)
+
+    def test_archived_terminal_approval_cannot_be_revived_by_corrupt_state(self):
+        from . import engine
+        steps=[{"op":"text","text":"approved once"},{"op":"emit","input":0,"name":"once.txt"}]
+        with patch.object(engine,"MAX_PROPOSALS",1):
+            first=self.propose(steps);tid=self.approve(first)
+            self.assertEqual(self.wait(tid)["task"]["state"],"completed")
+            self.propose(steps)  # capacity archives the terminal approval
+            archive=self.engine.g.run/"agent-v2-history"/(first["proposal_id"]+".json")
+            saved=json.loads(archive.read_text())
+            self.assertEqual(saved["state"],"approved")
+            saved["state"]="pending"  # valid JSON; original approval digest is unchanged
+            archive.write_text(json.dumps(saved))
+            with self.assertRaisesRegex(ValueError,"HTTP 503: proposal_archive_failed"):
+                self.approve(first)
+            self.assertEqual(len(self.engine.jobs),1)
+            self.assertEqual(self.engine.g.next_id,tid+1)
+
+    def test_valid_json_corrupt_archived_job_fails_closed_and_records_receipt(self):
+        self.model.fail=True
+        tid=self.approve(self.propose([{"op":"text","text":"approved prefix"},
+                                     {"op":"compose","prompt":"Summarize","inputs":[0]},
+                                     {"op":"emit","input":1,"name":"summary.md"}]))
+        self.assertEqual(self.wait(tid)["task"]["state"],"failed")
+        with self.engine.g.cv:self.engine._archive_job(tid)
+        path=self.engine._job_path(tid)
+        saved=json.loads(path.read_text());del saved["results"]
+        path.write_text(json.dumps(saved))
+        request={"request_id":"malformed-archive-retry","session_epoch":self.c.epoch,"job_id":tid}
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError,"HTTP 503: job_archive_failed"):
+                self.c.request("/v2/agent/retry",request)
+        self.assertEqual(len(self.model.calls),1)
+        self.assertFalse(self.engine._retry_marker(tid).exists())
+
+    def test_archived_job_rejects_duplicate_and_oversized_json(self):
+        from . import engine
+        tid=self.approve(self.propose([{"op":"text","text":"valid result"},
+                                     {"op":"emit","input":0,"name":"safe.txt"}]))
+        self.assertEqual(self.wait(tid)["task"]["state"],"completed")
+        with self.engine.g.cv:self.engine._archive_job(tid)
+        path=self.engine._job_path(tid);saved=path.read_bytes()
+        self.assertEqual(self.c.job(tid)["completed_step_count"],1)
+        for invalid in (b'{"results":[],"results":[]}',b' '* (engine.MAX_ARCHIVE_BYTES+1),b'{"results":[NaN]}'):
+            path.write_bytes(invalid)
+            with self.assertRaisesRegex(ValueError,"HTTP 503: job_archive_failed"):
+                self.c.job(tid)
+        path.write_bytes(saved)
+        self.assertEqual(self.c.job(tid)["task"]["state"],"completed")
+
     def test_fail_retry_uses_completed_prefix_no_research(self):
         p=self.propose([{"op":"search","query":"public","count":1},{"op":"compose","prompt":"Draft","inputs":[0]},{"op":"emit","input":1,"name":"draft.md"}])
         self.model.fail=True

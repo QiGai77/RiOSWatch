@@ -103,6 +103,24 @@ class RequestLedger:
         self.cache.move_to_end(rid)
         self._trim(self.capacity)
 
+    def update_finished(self, rid, signature, result):
+        """Refresh only a live terminal receipt under the owner's lock.
+
+        Cancellation and LRU eviction remove the cache entry. An update must
+        never recreate that entry or reserve a new durable request. SQLite
+        records only identity, so refreshing the cached result requires no I/O.
+        """
+        prior = self.cache.get(rid)
+        if prior is None:
+            return False
+        if not hmac.compare_digest(self._hash(prior[0]), self._hash(signature)):
+            raise self.error(409, "request_conflict")
+        if prior[1] is None or result is None:
+            raise self.error(409, "request_not_finished")
+        self.cache[rid] = (signature, result)
+        self.cache.move_to_end(rid)
+        return True
+
     def _trim(self, limit):
         for key, (_, result) in list(self.cache.items()):
             if len(self.cache) <= limit:

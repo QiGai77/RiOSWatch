@@ -88,6 +88,77 @@ class TieredTrustAndFastPathTests(unittest.TestCase):
                    if row["title"]=="检查锁恢复"]
         self.assertEqual(len(reminders),1)
 
+    def test_terminal_receipt_refresh_never_revives_cancelled_or_evicted_request(self):
+        from gateway.lifecycle import RequestLedger
+        from gateway.rio_gateway import APIError
+        ledger=RequestLedger(Path(self.tmp.name),"refresh-fixture",1,APIError)
+        ledger["first"]=("signature",None)
+        with self.assertRaises(APIError):
+            ledger.update_finished("first","signature",{"wrong":"unfinished"})
+        ledger.finish_reserved("first","signature",{"original":True})
+        with self.assertRaises(APIError):
+            ledger.update_finished("first","different",{"wrong":"identity"})
+        self.assertTrue(ledger.update_finished("first","signature",{"refreshed":True}))
+        self.assertEqual(ledger.lookup("first","signature")[1],{"refreshed":True})
+        ledger["second"]=("second-signature",None)
+        self.assertFalse(ledger.update_finished("first","signature",{"wrong":"evicted"}))
+        with self.assertRaises(APIError) as expired:
+            ledger.lookup("first","signature")
+        self.assertEqual(expired.exception.code,"replay_expired")
+        ledger.finish_reserved("second","second-signature",{"original":True})
+        ledger.cancel("second")
+        self.assertFalse(ledger.update_finished("second","second-signature",{"wrong":"cancelled"}))
+        with self.assertRaises(APIError) as cancelled:
+            ledger.lookup("second","second-signature")
+        self.assertEqual(cancelled.exception.code,"plan_cancelled")
+
+    def test_auto_approval_accepts_maximum_length_request_id(self):
+        planner=self.srv.gateway.planner
+        planner.set_trust_policy({"actions":["hash"],"confirm":True})
+        (Path(self.tmp.name)/"inbox"/"notes.txt").write_bytes(b"fixture")
+        body={"request_id":"r"*80,"session_epoch":self.srv.gateway.epoch,"message":"hash notes.txt"}
+        code,first=self.req("/v1/plan",body)
+        self.assertEqual(code,200,first)
+        self.assertTrue(first["auto_approved"])
+        code,replay=self.req("/v1/plan",body)
+        self.assertEqual(code,200,replay)
+        self.assertEqual(replay["proposal"]["task_id"],first["proposal"]["task_id"])
+        self.assertEqual(len(self.srv.gateway.tasks),1)
+
+    def test_auto_approval_is_not_blocked_by_external_prefixed_request_id(self):
+        planner=self.srv.gateway.planner
+        planner.set_trust_policy({"actions":["hash"],"confirm":True})
+        (Path(self.tmp.name)/"inbox"/"notes.txt").write_bytes(b"fixture")
+        epoch=self.srv.gateway.epoch
+        self.assertEqual(self.req("/v1/plan",{"request_id":"auto-fixture","session_epoch":epoch,"message":"现在几点？"})[0],200)
+        code,plan=self.req("/v1/plan",{"request_id":"fixture","session_epoch":epoch,"message":"hash notes.txt"})
+        self.assertEqual(code,200,plan)
+        self.assertTrue(plan["auto_approved"])
+        self.assertEqual(len(self.srv.gateway.tasks),1)
+
+    def test_auto_approval_receipt_does_not_fail_after_dispatch_on_busy_ledger(self):
+        planner=self.srv.gateway.planner
+        planner.set_trust_policy({"actions":["hash"],"confirm":True})
+        (Path(self.tmp.name)/"inbox"/"notes.txt").write_bytes(b"fixture")
+        body={"request_id":"auto-receipt-busy","session_epoch":self.srv.gateway.epoch,"message":"hash notes.txt"}
+        ledger=planner.requests
+        original=ledger._row
+        def read(rid):
+            # Once the actual read-only task exists, storage cannot prevent
+            # updating the already committed, owner-lock-protected plan receipt.
+            if rid==body["request_id"] and any(state=="submitted" for state in planner.states.values()):
+                error=sqlite3.OperationalError("synthetic busy updating terminal auto receipt")
+                error.sqlite_errorcode=sqlite3.SQLITE_BUSY
+                raise error
+            return original(rid)
+        with patch.object(ledger,"_row",side_effect=read):
+            first=planner.plan(body)
+        self.assertTrue(first["auto_approved"])
+        replay=planner.plan(body)
+        self.assertTrue(replay["auto_approved"])
+        self.assertEqual(replay["proposal"]["task_id"],first["proposal"]["task_id"])
+        self.assertEqual(len(self.srv.gateway.tasks),1)
+
     def test_trust_policy_validation_and_readonly_auto_approve(self):
         code, res = self.req("/v1/policy/trust")
         self.assertEqual(code, 200, res)

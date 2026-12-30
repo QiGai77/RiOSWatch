@@ -22,12 +22,11 @@ inline const lv_font_t* text(unsigned size,bool bold=false){
 inline const lv_font_t* mono(){static lv_font_t m=rio_roboto_mono_14;m.fallback=&rio_font_cjk;return &m;}
 inline const lv_font_t* legacy_size(const lv_font_t*f){
  if(!f)return text(16);
- if(f==&lv_font_montserrat_12||f==&lv_font_montserrat_14)return text(14);
+ if(f==&lv_font_montserrat_14)return text(14);
  if(f==&lv_font_montserrat_16)return text(16);
  if(f==&lv_font_montserrat_18)return text(18);
- if(f==&lv_font_montserrat_20||f==&lv_font_montserrat_22)return text(20);
- if(f==&lv_font_montserrat_24||f==&lv_font_montserrat_28||f==&lv_font_montserrat_32)return text(26,true);
- if(f==&lv_font_montserrat_40||f==&lv_font_montserrat_48)return text(42);
+ if(f==&lv_font_montserrat_20)return text(20);
+ if(f==&lv_font_montserrat_24||f==&lv_font_montserrat_28)return text(26,true);
  return f;
 }
 }

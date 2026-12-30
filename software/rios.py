@@ -17,6 +17,9 @@ def read_version() -> str:
 
 def cli(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args in (["demo"], ["doctor"], ["benchmark"]):
+        from reliability import run
+        return run(args[0], read_version())
     if args == ["--version"]:
         print("RiOS Watch", read_version())
         return 0

@@ -9,7 +9,7 @@ n=a.image.stat().st_size
 if not 4096<=n<=4194304: p.error("image exceeds fixed 4MiB OTA slot")
 raw=a.image.read_bytes()
 if len(raw)!=n: p.error("image changed while reading")
-manifest=b"RIOOTA3\\0"+a.board.encode().ljust(32,b"\\0")+struct.pack("<III",a.build,n,a.secure_version)+hashlib.sha256(raw).digest()+bytes(12)
+manifest=b"RIOOTA3\0"+a.board.encode().ljust(32,b"\0")+struct.pack("<III",a.build,n,a.secure_version)+hashlib.sha256(raw).digest()+bytes(12)
 assert len(manifest)==96
 with a.out.open("xb") as o:o.write(manifest)
 print("Canonical manifest:",a.out,"SHA256:",hashlib.sha256(raw).hexdigest())

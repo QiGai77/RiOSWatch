@@ -173,6 +173,192 @@ class ShutdownTests(unittest.TestCase):
             return r.status,json.loads(raw) if r.getheader("Content-Type")=="application/json" else raw
         finally:c.close()
 
+    @contextmanager
+    def _busy_receipt_read(self, ledger, attempt=3):
+        """Simulate a transient SQLite read lock after a durable reservation."""
+        import sqlite3
+        from unittest.mock import patch
+        original=ledger._row
+        calls=0
+        def read(rid):
+            nonlocal calls
+            calls+=1
+            if calls==attempt:
+                error=sqlite3.OperationalError("synthetic busy during receipt publication")
+                error.sqlite_errorcode=sqlite3.SQLITE_BUSY
+                raise error
+            return original(rid)
+        with patch.object(ledger,"_row",side_effect=read):
+            yield
+        self.assertGreaterEqual(calls,attempt)
+
+    def test_submit_receipt_survives_busy_ledger_after_task_created(self):
+        body={"request_id":"submit-busy-receipt","kind":"generate","name":"audit.txt","steps":1}
+        with self._busy_receipt_read(self.g.requests):
+            first=self.g.submit(body)
+        self.assertEqual(self.g.submit(body),first)
+        self.assertEqual(len(self.g.tasks),1)
+        self.assertTrue(self.wait_exit(first["task_id"]))
+        self.assertEqual(self.g.task_record(first["task_id"])["state"],"completed")
+
+    def test_planner_decision_receipt_survives_busy_ledger_after_dispatch(self):
+        self.g.planner.provider=Fixture({"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}})
+        epoch=self.g.epoch
+        proposal=self.post("/v1/plan",{"request_id":"decision-busy-plan","session_epoch":epoch,"message":"Generate audit.txt","conversation_id":"fixture"})["proposal"]
+        body={"request_id":"decision-busy-receipt","session_epoch":epoch,"digest":proposal["digest"],"decision":"approve"}
+        with self._busy_receipt_read(self.g.planner.requests):
+            first=self.g.planner.decide(proposal["id"],body)
+        replay=self.g.planner.decide(proposal["id"],body)
+        # Planner reprojects remaining expiry time while retaining task and digest.
+        expected={k:v for k,v in first["proposal"].items() if k!="expires_in_ms"}
+        self.assertEqual({k:v for k,v in replay["proposal"].items() if k!="expires_in_ms"},expected)
+        self.assertEqual(len(self.g.tasks),1)
+        self.assertTrue(self.wait_exit(first["proposal"]["task_id"]))
+        self.assertEqual(self.g.task_record(first["proposal"]["task_id"])["state"],"completed")
+
+    def test_planner_failed_dispatch_receipt_survives_busy_ledger(self):
+        from unittest.mock import patch
+        from gateway import agent_planner
+        self.g.planner.provider=Fixture({"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}})
+        epoch=self.g.epoch
+        proposal=self.post("/v1/plan",{"request_id":"decision-busy-failure-plan","session_epoch":epoch,"message":"Generate audit.txt","conversation_id":"fixture"})["proposal"]
+        body={"request_id":"decision-busy-failure","session_epoch":epoch,"digest":proposal["digest"],"decision":"approve"}
+        with patch.object(agent_planner,"execute_approved_proposal",side_effect=APIError(503,"fixture_dispatch_failure")) as dispatch:
+            with self._busy_receipt_read(self.g.planner.requests):
+                with self.assertRaises(APIError) as first:
+                    self.g.planner.decide(proposal["id"],body)
+            with self.assertRaises(APIError) as replay:
+                self.g.planner.decide(proposal["id"],body)
+            self.assertEqual(dispatch.call_count,1)
+        self.assertEqual((first.exception.status,first.exception.code),(503,"fixture_dispatch_failure"))
+        self.assertEqual((replay.exception.status,replay.exception.code),(503,"fixture_dispatch_failure"))
+        self.assertFalse(self.g.tasks)
+
+    def test_planner_text_receipt_survives_busy_ledger_after_model_result(self):
+        provider=Fixture({"text":"fixture answer"})
+        self.g.planner.provider=provider
+        body={"request_id":"text-busy","session_epoch":self.g.epoch,"message":"Explain fixtures","conversation_id":"fixture"}
+        # Third read is the post-provider cancellation fence for a text turn.
+        with self._busy_receipt_read(self.g.planner.requests):
+            first=self.g.planner.plan(body)
+        self.assertEqual(first["text"],"fixture answer")
+        self.assertEqual(self.g.planner.plan(body),first)
+        self.assertEqual(provider.calls,1)
+        self.assertEqual([m["role"] for m in self.g.planner.histories["fixture"]],["user","assistant"])
+
+    def test_planner_proposal_receipt_survives_busy_ledger_after_creation(self):
+        provider=Fixture({"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}})
+        self.g.planner.provider=provider
+        body={"request_id":"proposal-busy","session_epoch":self.g.epoch,"message":"Generate audit.txt","conversation_id":"fixture"}
+        # The proposal creation fence is the third read; the next publishes its receipt.
+        with self._busy_receipt_read(self.g.planner.requests,attempt=4):
+            first=self.g.planner.plan(body)
+        replay=self.g.planner.plan(body)
+        self.assertEqual(first["proposal"]["id"],replay["proposal"]["id"])
+        self.assertEqual(first["proposal"]["digest"],replay["proposal"]["digest"])
+        self.assertEqual(len(self.g.planner.proposals),1)
+        self.assertEqual(first["proposal"]["state"],"pending")
+        self.assertFalse(self.g.tasks)
+        self.assertEqual(provider.calls,1)
+
+    def test_cancelled_model_text_never_enters_history(self):
+        from unittest.mock import patch
+        provider=Fixture({"text":"late cancelled answer"})
+        entered=threading.Event();release=threading.Event()
+        original=provider.choose
+        def choose(messages):
+            entered.set()
+            if not release.wait(2):raise AssertionError("fixture release timed out")
+            return original(messages)
+        self.g.planner.provider=provider
+        body={"request_id":"late-text","session_epoch":self.g.epoch,"message":"Explain fixtures","conversation_id":"fixture"}
+        result=[]
+        with patch.object(provider,"choose",side_effect=choose):
+            worker=threading.Thread(target=lambda:result.append(self.archive_http("/v1/plan",body)),daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(1))
+                code,cancel=self.archive_http("/v1/plan/cancel",{"request_id":body["request_id"],"session_epoch":self.g.epoch})
+                self.assertEqual((code,cancel["status"]),(200,"cancelled"))
+            finally:
+                release.set();worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual((result[0][0],result[0][1].get("error")),(409,"plan_cancelled"))
+        self.assertEqual(self.g.planner.histories["fixture"],[])
+        self.assertEqual(self.archive_http("/v1/plan",body),result[0])
+
+    def test_planner_invalid_model_receipt_survives_busy_ledger(self):
+        provider=Fixture({"unexpected":"fixture"})
+        self.g.planner.provider=provider
+        body={"request_id":"model-busy-error","session_epoch":self.g.epoch,"message":"Explain fixtures","conversation_id":"fixture"}
+        with self._busy_receipt_read(self.g.planner.requests):
+            with self.assertRaises(APIError) as first:
+                self.g.planner.plan(body)
+        with self.assertRaises(APIError) as replay:
+            self.g.planner.plan(body)
+        self.assertEqual((first.exception.status,first.exception.code),(502,"invalid_tool_plan"))
+        self.assertEqual((replay.exception.status,replay.exception.code),(502,"invalid_tool_plan"))
+        self.assertEqual(provider.calls,1)
+        self.assertFalse(self.g.planner.busy)
+
+    def test_watch_profile_failed_save_receipt_survives_busy_ledger(self):
+        import sqlite3
+        from unittest.mock import patch
+        from gateway import watch_profile
+        body=self.profile_request("profile-busy-error","Never saved")
+        ledger=self.g.planner.requests
+        original=ledger._row
+        failed=False
+        injected=False
+        def fail_save(*args,**kwargs):
+            nonlocal failed
+            failed=True
+            raise OSError("synthetic settings disk failure")
+        def read(rid):
+            nonlocal injected
+            if failed and not injected:
+                injected=True
+                error=sqlite3.OperationalError("synthetic busy after preferences save failure")
+                error.sqlite_errorcode=sqlite3.SQLITE_BUSY
+                raise error
+            return original(rid)
+        with patch.object(watch_profile,"save_preferences",side_effect=fail_save) as save,patch.object(ledger,"_row",side_effect=read):
+            first=self.archive_http("/v1/watch/profile",body)
+            self.assertEqual(self.archive_http("/v1/watch/profile",body),first)
+            self.assertEqual(save.call_count,1)
+        self.assertTrue(injected)
+        self.assertEqual((first[0],first[1].get("error")),(400,"profile_rejected"))
+        self.assertFalse(self.g.planner.watch_preferences)
+
+    def test_watch_preferences_receipt_survives_busy_ledger_after_save(self):
+        import sqlite3
+        from unittest.mock import patch
+        from gateway import watch_profile
+        body=self.profile_request("profile-busy-receipt","Committed")
+        ledger=self.g.planner.requests
+        original=ledger._row
+        save=watch_profile.save_preferences
+        saved=False
+        injected=False
+        def save_then_busy(*args,**kwargs):
+            nonlocal saved
+            save(*args,**kwargs)
+            saved=True
+        def read(rid):
+            nonlocal injected
+            if saved and not injected:
+                injected=True
+                error=sqlite3.OperationalError("synthetic busy after preferences saved")
+                error.sqlite_errorcode=sqlite3.SQLITE_BUSY
+                raise error
+            return original(rid)
+        with patch.object(watch_profile,"save_preferences",side_effect=save_then_busy),patch.object(ledger,"_row",side_effect=read):
+            first=self.archive_http("/v1/watch/profile",body)
+        self.assertTrue(injected)
+        self.assertEqual(first[0],200,first)
+        self.assertEqual(self.archive_http("/v1/watch/profile",body),first)
+        self.assertEqual(self.g.planner.watch_preferences["name"],"Committed")
+
     def profile_request(self,rid,name="Fixture",cid="watch-profile",voice="stella"):
         return {"request_id":rid,"session_epoch":self.g.epoch,"conversation_id":cid,
                 "message":"preferences\n"+name+"\nzh\nPersonal assistant\nConcise\n"+voice}
@@ -371,6 +557,83 @@ class ShutdownTests(unittest.TestCase):
     def test_task_archive_failed_write_is_retryable(self):self._assert_task_archive_fault("raise")
     def test_task_archive_existing_stage_preserved(self):self._assert_task_archive_fault("part")
     def test_task_archive_existing_final_preserved(self):self._assert_task_archive_fault("final")
+
+    def test_archived_attachment_never_resolves_outside_task(self):
+        import hashlib
+        from unittest.mock import patch
+        from gateway import rio_gateway
+        first=self.submit("archive-scope",steps=1);self.assertTrue(self.wait_exit(first))
+        original=self.g.attachment(first,first)[1]
+        with patch.object(rio_gateway,"MAX_TASKS",1):
+            second=self.submit("archive-scope-next",steps=1);self.assertTrue(self.wait_exit(second))
+        self.assertNotIn(first,self.g.tasks)
+        archive=self.g.run/str(first)/".task-archive.json"
+        saved=archive.read_text()
+        fixture=b"synthetic outside-task fixture"
+        (self.g.run/"fixture.txt").write_bytes(fixture)
+        changed=json.loads(saved)
+        changed["attachment"].update(name="../fixture.txt",size=len(fixture),sha256=hashlib.sha256(fixture).hexdigest())
+        archive.write_text(json.dumps(changed))
+        status,data=self.archive_http(f"/v1/tasks/{first}/attachments/{first}")
+        self.assertEqual((status,data.get("error") if isinstance(data,dict) else None),
+                         (503,"task_archive_failed"))
+        for invalid in (
+            json.dumps({"task":{}}),
+            json.dumps({**json.loads(saved),"attachment":{**json.loads(saved)["attachment"],"task_id":first+1}}),
+            json.dumps({**json.loads(saved),"task":{**json.loads(saved)["task"],"state":"running"}}),
+            '{"task":{},"task":{},"attachment":null}',
+            " "*(128*1024+1),
+        ):
+            with self.subTest(invalid=invalid[:70]):
+                archive.write_text(invalid)
+                status,data=self.archive_http(f"/v1/tasks/{first}/attachments/{first}")
+                self.assertEqual((status,data.get("error")),(503,"task_archive_failed"))
+        archive.write_text(saved)
+        self.assertEqual(self.archive_http(f"/v1/tasks/{first}/attachments/{first}"),(200,original))
+
+    def test_archived_long_hash_filename_remains_downloadable(self):
+        from unittest.mock import patch
+        from gateway import rio_gateway
+        name="a"*36+".txt"
+        (self.g.inbox/name).write_bytes(b"synthetic file")
+        tid=self.post("/v1/tasks",{"request_id":"long-hash","kind":"hash","name":name,"steps":1})["task_id"]
+        self.assertTrue(self.wait_exit(tid))
+        metadata,original=self.g.attachment(tid,tid)
+        self.assertEqual(metadata["name"],name+".sha256")
+        with patch.object(rio_gateway,"MAX_TASKS",1):
+            second=self.submit("long-hash-next",steps=1);self.assertTrue(self.wait_exit(second))
+        self.assertNotIn(tid,self.g.tasks)
+        self.assertEqual(self.archive_http(f"/v1/tasks/{tid}/attachments/{tid}"),(200,original))
+
+    def test_archived_proposal_cannot_display_pending_state(self):
+        from unittest.mock import patch
+        from gateway import agent_planner
+        self.g.planner.provider=Fixture({"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}})
+        epoch=self.g.epoch
+        payload={"request_id":"proposal-old","session_epoch":epoch,"message":"Generate audit.txt","conversation_id":"archive"}
+        first=self.post("/v1/plan",payload)["proposal"]
+        pid=first["id"]
+        self.post(f"/v1/proposals/{pid}/decision",{"request_id":"proposal-reject","session_epoch":epoch,"digest":first["digest"],"decision":"reject"})
+        with patch.object(agent_planner,"MAX_PROPOSALS",1):
+            self.post("/v1/plan",dict(payload,request_id="proposal-new"))
+        archive=self.g.run/"planner-history"/f"{pid}.json"
+        saved=archive.read_text()
+        changed=json.loads(saved);changed["state"]="pending"
+        archive.write_text(json.dumps(changed))
+        status,data=self.archive_http(f"/v1/proposals/{pid}")
+        self.assertEqual((status,data.get("error")),(503,"proposal_archive_failed"))
+        for invalid in (
+            json.dumps({**json.loads(saved),"id":pid+1}),
+            json.dumps({**json.loads(saved),"params":{"name":"different.txt"}}),
+            json.dumps({**json.loads(saved),"expires_in_ms":123}),
+            '{"id":1,"id":2}',
+        ):
+            with self.subTest(invalid=invalid[:70]):
+                archive.write_text(invalid)
+                status,data=self.archive_http(f"/v1/proposals/{pid}")
+                self.assertEqual((status,data.get("error")),(503,"proposal_archive_failed"))
+        archive.write_text(saved)
+        self.assertEqual(self.archive_http(f"/v1/proposals/{pid}")[1]["proposal"]["state"],"rejected")
 
     def test_planner_archive_corrupt_write_retains_rejected_receipt(self):
         from unittest.mock import patch

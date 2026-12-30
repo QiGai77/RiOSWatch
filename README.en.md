@@ -51,6 +51,10 @@
 
 </div>
 
+## 0.3.0 offline checks
+
+Run `python rios.py demo` from `software` to exercise rejection, approval, file export and verified download without API keys. See the [acceptance guide](software/docs/RELIABILITY.md).
+
 ## Build RiOS
 
 ```bash
@@ -68,7 +72,7 @@ The Linux / WSL host preview needs no model keys.
 <br>
 
 <p align="center">
-  <a href="software/VERSION"><img src="https://img.shields.io/badge/version-0.2.0-1d1d1f?style=flat-square" alt="Version 0.2.0"></a>
+  <a href="software/VERSION"><img src="https://img.shields.io/badge/version-0.3.0-1d1d1f?style=flat-square" alt="Version 0.3.0"></a>
   <a href="https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml"><img src="https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml/badge.svg" alt="Host regression"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-1d1d1f?style=flat-square" alt="MIT License"></a>
 </p>

@@ -12,6 +12,8 @@
 
 ## 验证
 
+- [0.3.0 软件可靠性与复现命令](RELIABILITY.md)
+
 - [当前 CI](https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml)
 - [0.1.0 首轮验证](0.1.0/VERIFICATION.md) · [实际多步 Pi 测试](0.1.0/MULTISTEP.md) · [语音延迟](0.1.0/VOICE-LATENCY.md) · [腕上响应](0.1.0/WATCH-LATENCY.md)
 - 可执行回归保留在 [tests](../tests/) 和相关模块中。使用 `bash scripts/verify-ci.sh` 重新运行。实体手表、真实账户、目标固件的最新验收与硬件生产另有独立门槛。

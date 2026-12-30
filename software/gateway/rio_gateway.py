@@ -51,6 +51,7 @@ from gateway.http_utils import (
     publish_json_archive,
     publish_verified_artifact,
     read_request_payload,
+    read_json_archive,
     register_gateway_module,
     replace_verified_json_settings,
     safe_open,
@@ -130,10 +131,15 @@ class Gateway:
             companion=companion if companion is not None else CompanionClient.from_env(),
         )
         try:
+            from gateway.task_recovery import TaskRecovery
+            self.task_recovery = TaskRecovery(root, self.run)
             personal_cls = _import_sibling("personal_context", "PersonalContext")
             self.personal = personal_cls(self, root)
             self.watch.notifications.personal = self.personal.reminders
+            self.task_recovery.recover(self.personal.reminders, force=True)
         except BaseException:
+            if hasattr(self, "task_recovery"):
+                self.task_recovery.close()
             self.voice_provider.close()
             self.watch.close()
             raise
@@ -151,10 +157,12 @@ class Gateway:
             if tid not in self.task_alerted and task["state"] not in STATES:
                 try:
                     event = {**task, "state": "unconfirmed"} if task.get("outcome_unconfirmed") else task
+                    self.task_recovery.finish(tid, event["state"])
                     recorded = personal.reminders.record_task(self.run.name, event) and personal.automations.record_terminal(
                         self.run.name, event
                     )
                     if recorded:
+                        self.task_recovery.marked_noticed(self.run.name, tid)
                         self.task_alerted.add(tid)
                     else:
                         break
@@ -207,8 +215,19 @@ class Gateway:
                 self.bump()
             else:
                 self.cv.notify_all()
+            # Retry terminal receipts before relinquishing the live-run lease.
+            self._record_terminal_alerts()
+            self.task_recovery.close()
+
+    def task_history(self):
+        self.task_recovery.recover(self.personal.reminders)
+        try:
+            return {"ok": True, **self.task_recovery.history()}
+        except (OSError, sqlite3.Error):
+            raise APIError(503, "task_history_unavailable") from None
 
     def snapshot(self):
+        self.task_recovery.recover(self.personal.reminders)
         with self.cv:
             tasks = []
             for task in self.tasks.values():
@@ -282,11 +301,38 @@ class Gateway:
             self.companion_jobs.pop(candidate, None)
             self.local_workflows.discard(candidate)
 
+    @staticmethod
+    def _valid_attachment(attach, tid):
+        """Validate persisted identity and filename before resolving a task artifact."""
+        if type(attach) is not dict:
+            return False
+        name, digest = attach.get("name"), attach.get("sha256")
+        # Hash tasks append .sha256 to an otherwise valid 40-byte source name.
+        name_ok = isinstance(name, str) and (
+            NAME.fullmatch(name) or
+            (name.endswith(".sha256") and NAME.fullmatch(name[:-7]))
+        )
+        return bool(name_ok and
+                    all(type(attach.get(key)) is int and attach[key] == tid for key in ("id", "task_id")) and
+                    type(attach.get("is_image")) is bool and
+                    type(attach.get("size")) is int and 0 <= attach["size"] <= MAX_FILE and
+                    isinstance(digest, str) and len(digest) == 64 and
+                    all(c in "0123456789abcdef" for c in digest))
+
     def _archived(self, tid):
         checked_id(tid)
         try:
-            with (self.run / str(tid) / ".task-archive.json").open(encoding="utf-8") as f:
-                return json.load(f)
+            old = read_json_archive(self.run / str(tid) / ".task-archive.json", 128 * 1024)
+            if type(old) is not dict or set(old) != {"task", "attachment"}:
+                raise ValueError("invalid task archive")
+            task, attach = old["task"], old["attachment"]
+            if (type(task) is not dict or type(task.get("id")) is not int or task["id"] != tid or
+                    task.get("state") not in ("completed", "failed", "cancelled") or
+                    not all(isinstance(task.get(k), str) for k in ("kind", "title", "subtitle")) or
+                    not all(type(task.get(k)) is int for k in ("progress", "shots", "files")) or
+                    (attach is not None and not self._valid_attachment(attach, tid))):
+                raise ValueError("invalid task archive metadata")
+            return old
         except FileNotFoundError:
             return None
         except (OSError, ValueError):
@@ -310,6 +356,14 @@ class Gateway:
 
     def _start_worker(self, tid, worker, *args):
         # Caller must hold the condition until thread registration is complete.
+        # Fail closed before the worker is started if its crash receipt cannot
+        # be persisted. A known local rejection cannot dispatch remotely.
+        try:
+            self.task_recovery.begin(self.tasks[tid])
+        except (OSError, sqlite3.Error):
+            self.tasks[tid].update(state="failed", subtitle="Task recovery storage unavailable")
+            self.bump()
+            return
         self.live_workers.add(tid)
 
         def run():
@@ -346,7 +400,7 @@ class Gateway:
             except APIError:
                 self.requests.pop(rid, None)  # Validation/retryable failure before worker start.
                 raise
-            self.requests[rid] = (signature, copy.deepcopy(result))
+            self.requests.finish_reserved(rid, signature, copy.deepcopy(result))
             return result
 
     def submit(self, data):
@@ -763,12 +817,14 @@ class Gateway:
     def attachment(self, task_id, aid):
         with self.cv:
             attach = self.attachment_record(task_id) if task_id == aid else None
-            if not attach or attach["task_id"] != task_id:
+            if attach is None:
                 raise APIError(404, "attachment_not_found")
+            if not self._valid_attachment(attach, task_id):
+                raise APIError(409, "attachment_integrity")
             attach = dict(attach)
         # Resolve through internally generated private run/task folders, never request path.
         path = self.run / str(task_id) / attach["name"]
-        if path.is_symlink():
+        if path.parent.is_symlink() or path.is_symlink():
             raise APIError(409, "attachment_integrity")
         try:
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))

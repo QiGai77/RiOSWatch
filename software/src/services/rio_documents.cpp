@@ -246,7 +246,7 @@ void rio_documents_refresh(lv_obj_t* root){if(!root||root!=view)return;
  }
  if(mode==Mode::Offline){
   auto* orb=lv_obj_create(root);lv_obj_set_pos(orb,187,133);lv_obj_set_size(orb,92,92);lv_obj_set_style_radius(orb,46,0);lv_obj_set_style_bg_color(orb,rio_theme::color(0x303136),0);lv_obj_set_style_border_width(orb,0,0);lv_obj_remove_flag(orb,LV_OBJ_FLAG_SCROLLABLE);
-  auto* glyph=label(orb,LV_SYMBOL_DIRECTORY,0,0,90,&lv_font_montserrat_40,0xA2D9D1);lv_obj_center(glyph);
+  auto* glyph=label(orb,LV_SYMBOL_DIRECTORY,0,0,90,rio_ui_fonts::text(42),0xA2D9D1);lv_obj_center(glyph);
   label(root,"Not connected",75,247,316,&lv_font_montserrat_28,0xF6F3F8);
   label(root,"Connect RIO gateway",75,291,316,&lv_font_montserrat_20,0xA5A2AA);
  }else if(status[0])label(root,status,75,mode==Mode::Directory?113:205,316,&lv_font_montserrat_16,0xBBC7E2);

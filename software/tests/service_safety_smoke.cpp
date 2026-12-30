@@ -3,6 +3,8 @@
 #include "rio_chat_text.h"
 #include "rio_approval_review.h"
 #include "rio_svg_bridge.h"
+#include "../src/app/rio_preview_pixels.h"
+#include <cstdlib>
 #include <iostream>
 #include <vector>
 #include <cstdio>
@@ -39,8 +41,39 @@ static bool keyboard_key(lv_obj_t* kb,const char* key){
   if(!std::strcmp(*map,key)){lv_buttonmatrix_set_selected_button(kb,n);return lv_obj_send_event(kb,LV_EVENT_VALUE_CHANGED,nullptr)==LV_RESULT_OK;}++n;}
  return false;
 }
+static unsigned preview_allocs=0,preview_frees=0;
+static bool preview_allocation_fails=false;
+static void* fixture_preview_alloc(std::size_t n){
+ ++preview_allocs;
+ return preview_allocation_fails?nullptr:std::malloc(n);
+}
+static void fixture_preview_free(void* p){++preview_frees;std::free(p);}
 int main(int argc,char**argv){
  using namespace rio_host;auto dir=std::filesystem::path(argc>1?argv[1]:"service-smoke");std::filesystem::create_directories(dir);
+ // The preview owner has no resident 50 KiB array and does not allocate
+ // until a valid frame is accepted. Failed allocation can be retried without
+ // losing capacity, and clearing the frame wipes bytes while retaining the
+ // same address until LVGL has replaced its old image object.
+ {
+  using rio_app_detail::PreviewPixels;
+  static_assert(sizeof(PreviewPixels)<=2*sizeof(void*),"preview must not reserve an internal RAM frame");
+  PreviewPixels pixels;
+  std::vector<uint8_t> source(PreviewPixels::capacity,0x6a);
+  CHECK(!pixels.data()&&preview_allocs==0);
+  CHECK(!pixels.copy(source.data(),source.size()+1,fixture_preview_alloc,fixture_preview_free)&&preview_allocs==0);
+  preview_allocation_fails=true;
+  CHECK(!pixels.copy(source.data(),source.size(),fixture_preview_alloc,fixture_preview_free)&&!pixels.data());
+  CHECK(preview_allocs==1&&preview_frees==0);
+  preview_allocation_fails=false;
+  CHECK(pixels.copy(source.data(),source.size(),fixture_preview_alloc,fixture_preview_free));
+  const auto* stable=pixels.data();
+  CHECK(stable&&std::memcmp(stable,source.data(),source.size())==0);
+  pixels.clear();
+  CHECK(pixels.data()==stable&&std::all_of(stable,stable+source.size(),[](uint8_t x){return x==0;}));
+  CHECK(pixels.copy(source.data(),2,fixture_preview_alloc,fixture_preview_free));
+  CHECK(pixels.data()==stable&&preview_allocs==2&&stable[0]==0x6a&&stable[1]==0x6a&&stable[2]==0&&stable[source.size()-1]==0);
+ }
+ CHECK(preview_frees==1);
  // Pure review gate isolates render eligibility from session identity checks.
  rio_review::Gate review;review.layout(false,true);
  CHECK(review.decide(RIO_ACT_APPROVE,false)==rio_review::Decision::Ignore);

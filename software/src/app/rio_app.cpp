@@ -74,7 +74,7 @@ void clear_preview() {
     app_state.tasks.preview_id = app_state.tasks.preview_task_id = app_state.tasks.preview_nonce =
         app_state.tasks.preview_wait_ms = 0;
     app_state.tasks.preview_ready = app_state.tasks.preview_failed = false;
-    std::memset(app_state.tasks.preview_pixels, 0, sizeof app_state.tasks.preview_pixels);
+    app_state.tasks.preview_pixels.clear();
     app_state.tasks.preview_dsc = {};
 }
 // A tap/click changes another device's UI. Require a distinct second intent;

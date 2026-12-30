@@ -10,15 +10,11 @@ import argparse
 import copy
 import getpass
 import hashlib
-import hmac
-import io
 import ipaddress
 import json
 import os
-import re
 import ssl
 import sys
-import time
 import types
 from pathlib import Path
 
@@ -50,194 +46,26 @@ from gateway.rio_gateway import (
 
 register_gateway_module(__name__, "connect_v2")
 
-DIRECT = {
-    "电脑截图": ("windows.screenshot", {}),
-    "截取电脑屏幕": ("windows.screenshot", {}),
-    "手机截图": ("android.screenshot", {}),
-    "截取手机屏幕": ("android.screenshot", {}),
-    "检查手机连接": ("android.status", {}),
-    "手机连接状态": ("android.status", {}),
-    "查看工作区": ("workspace.list", {"path": "."}),
-    "列出工作区文件": ("workspace.list", {"path": "."}),
-    "computer screenshot": ("windows.screenshot", {}),
-    "phone screenshot": ("android.screenshot", {}),
-    "android status": ("android.status", {}),
-    "list workspace": ("workspace.list", {"path": "."}),
-    "手机相机截图": ("android.camera_screenshot", {}),
-    "查看手机相机": ("android.camera_screenshot", {}),
-}
+# Re-export the existing Connect validation/attachment surface from its owner.
+from gateway.connect_contract import (
+    DIRECT, CONNECT_KINDS, SCREENSHOT_KINDS, SIMPLE_NOARG_KINDS, CAMERA_KINDS,
+    FILE_SUFFIXES, HEX64, FRAME_ID_RE, PERSONAL_SCOPE_RE, FILENAME_RE,
+    canon, problem, plain, integer, path_check, _require_keys, _reject_nonfinite,
+    _validate_workspace_action, _validate_terminal_action, _validate_pointer_action,
+    validate_direct,
+)
+from gateway.connect_artifacts import (
+    file_name, actual_screen, _terminal_subtitle, _running_subtitle, _build_connect_attachment,
+)
+from gateway.connect_jobs import (
+    _ConnectJobRunner, COMPANION_JOB_TIMEOUT_SECONDS, COMPANION_POLL_INTERVAL_SECONDS,
+)
 
-CONNECT_KINDS = {
-    "workspace.list",
-    "workspace.read",
-    "workspace.export",
-    "workspace.write",
-    "terminal.run",
-    "windows.screenshot",
-    "windows.click",
-    "android.status",
-    "android.screenshot",
-    "android.tap",
-    "android.swipe",
-    "android.camera_screenshot",
-    "android.camera_shutter",
-}
-
-SCREENSHOT_KINDS = {
-    "windows.screenshot",
-    "android.screenshot",
-    "android.camera_screenshot",
-}
-
-SIMPLE_NOARG_KINDS = SCREENSHOT_KINDS | {"android.status"}
-CAMERA_KINDS = {"android.camera_screenshot", "android.camera_shutter"}
-
-FILE_SUFFIXES = {
-    ".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".md", ".csv", ".tsv", ".json",
-    ".png", ".jpg", ".jpeg", ".webp", ".svg", ".py", ".c", ".cpp", ".h", ".hpp",
-    ".js", ".ts", ".html", ".css", ".kicad_sch", ".kicad_pcb", ".dxf", ".step",
-    ".stp", ".log",
-}
-
-HEX64 = re.compile(r"[a-f0-9]{64}\Z")
-FRAME_ID_RE = re.compile(r"[a-f0-9]{12}\Z")
-PERSONAL_SCOPE_RE = re.compile(r"personal-[a-f0-9]{48}\Z")
-FILENAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}\Z")
 PRIVATE_IPV4_NETWORKS = (
     ipaddress.IPv4Network("10.0.0.0/8"),
     ipaddress.IPv4Network("172.16.0.0/12"),
     ipaddress.IPv4Network("192.168.0.0/16"),
 )
-COMPANION_JOB_TIMEOUT_SECONDS = 260
-COMPANION_POLL_INTERVAL_SECONDS = 0.25
-
-
-def canon(obj):
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
-
-
-def problem(condition, code="bad_connect_parameters", status=400):
-    if not condition:
-        raise APIError(status, code)
-
-
-def plain(s, n):
-    try:
-        return (
-            isinstance(s, str)
-            and 0 < len(s.encode("utf-8")) <= n
-            and not any(
-                ord(c) < 32 or 0x202A <= ord(c) <= 0x202E or 0x2066 <= ord(c) <= 0x2069
-                for c in s
-            )
-        )
-    except UnicodeError:
-        return False
-
-
-def integer(n, lo, hi):
-    return type(n) is int and lo <= n <= hi
-
-
-def path_check(value):
-    # The actual companion independently validates paths, file status and owner scope.
-    problem(
-        plain(value, 100)
-        and not value.startswith(("/", "\\"))
-        and ":" not in value
-        and not any(c in value for c in '<>|?*"')
-    )
-    parts = value.replace("\\", "/").split("/")
-    problem(
-        not any(
-            p == ".."
-            or (p != "." and p.startswith("."))
-            or (p.endswith((" ", ".")) and p != ".")
-            for p in parts
-        )
-    )
-    return value
-
-
-def _require_keys(params, *names):
-    problem(set(params) == set(names))
-
-
-def _reject_nonfinite(_value):
-    raise ValueError("nonfinite JSON number")
-
-
-def _validate_workspace_action(kind, params):
-    if kind in ("workspace.list", "workspace.read", "workspace.export"):
-        _require_keys(params, "path")
-        target = path_check(params["path"])
-        if kind == "workspace.export":
-            problem(Path(target).suffix.lower() in FILE_SUFFIXES, "export_type_blocked")
-        return f"{kind.split('.')[1]} {target}"
-    _require_keys(params, "path", "text", "expected_sha256")
-    path_check(params["path"])
-    expected_sha = params["expected_sha256"]
-    problem(
-        plain(params["text"], 100)
-        and (expected_sha is None or (isinstance(expected_sha, str) and HEX64.fullmatch(expected_sha)))
-    )
-    # A small write is fully displayed rather than hiding text or expected hash.
-    # Larger edits stay in the local companion UI, with full review before approval.
-    return "write " + canon(params)
-
-
-def _validate_terminal_action(params):
-    _require_keys(params, "argv", "cwd", "timeout")
-    path_check(params["cwd"])
-    argv = params["argv"]
-    problem(
-        isinstance(argv, list)
-        and 1 <= len(argv) <= 12
-        and all(plain(arg, 96) for arg in argv)
-        and integer(params["timeout"], 1, 120)
-    )
-    # Never interpret a command string or choose an executable. Every argv,
-    # working directory and timeout must be visible in the bounded scope.
-    return f"cwd={params['cwd']} {params['timeout']}s {canon(argv)}"
-
-
-def _validate_pointer_action(kind, params):
-    is_swipe = kind == "android.swipe"
-    extra_keys = ("x2", "y2", "duration_ms") if is_swipe else ()
-    _require_keys(params, "screenshot_id", "x", "y", *extra_keys)
-    problem(isinstance(params["screenshot_id"], str) and bool(FRAME_ID_RE.fullmatch(params["screenshot_id"])))
-    coord_keys = ("x", "y", "x2", "y2") if is_swipe else ("x", "y")
-    problem(all(integer(params[k], 0, 8191) for k in coord_keys))
-    if is_swipe:
-        problem(integer(params["duration_ms"], 100, 2000))
-        action_desc = f"swipe {params['x']},{params['y']}->{params['x2']},{params['y2']} {params['duration_ms']}ms"
-    else:
-        action_desc = f"{kind.split('.')[1]} {params['x']},{params['y']}"
-    return f"{action_desc} frame {params['screenshot_id']}"
-
-
-def validate_direct(kind, p, workspace, camera_package=None):
-    problem(isinstance(kind, str) and kind in CONNECT_KINDS and isinstance(p, dict), "bad_connect_kind")
-    if kind.startswith("workspace."):
-        scope = _validate_workspace_action(kind, p)
-    elif kind == "terminal.run":
-        scope = _validate_terminal_action(p)
-    elif kind in SIMPLE_NOARG_KINDS:
-        _require_keys(p)
-        scope = kind.replace(".", " ") + "; local approval"
-    else:
-        scope = _validate_pointer_action(kind, p)
-
-    # Workspace name identifies the paired local owner scope. Fail closed rather
-    # than rendering an action whose arguments are truncated on a native watch.
-    if kind in CAMERA_KINDS:
-        problem(isinstance(camera_package, str) and plain(camera_package, 128), "camera_not_configured", 503)
-        scope = f"{scope} @{camera_package}"
-    if kind.startswith("workspace.") or kind == "terminal.run":
-        problem(plain(workspace, 60), "bad_workspace_name")
-        scope = f"@{workspace} {scope}"
-    problem(plain(scope, 95), "connect_proposal_display_limit", 409)
-    return scope
 
 
 class ConnectPlanner(Planner):
@@ -385,278 +213,6 @@ class ConnectPlanner(Planner):
                 cancel_provider(source)
 
 
-def file_name(name, fallback):
-    if isinstance(name, str) and FILENAME_RE.fullmatch(name):
-        return name
-    if isinstance(name, str) and Path(name).suffix.lower() in FILE_SUFFIXES:
-        return "export" + Path(name).suffix.lower()
-    return fallback
-
-
-def actual_screen(raw, meta):
-    """Verify source PNG first; normalize an oversized capture for native preview.
-
-    Never substitute a synthetic picture. Source dimensions and hash remain metadata.
-    """
-    from PIL import Image
-
-    with Image.open(io.BytesIO(raw)) as source:
-        if (
-            source.format != "PNG"
-            or getattr(source, "n_frames", 1) != 1
-            or not 1 <= source.width <= 8192
-            or not 1 <= source.height <= 8192
-            or source.width * source.height > 24_000_000
-        ):
-            raise ValueError("invalid screenshot dimensions")
-        if (source.width, source.height) != (meta.get("width"), meta.get("height")):
-            raise ValueError("screenshot metadata mismatch")
-        if source.width <= 2048 and source.height <= 2048 and source.width * source.height <= 4_000_000:
-            validate_png(raw)
-            return raw, False
-        image = source.convert("RGB")
-        image.thumbnail((1950, 1950), Image.Resampling.LANCZOS)
-        out = io.BytesIO()
-        image.save(out, format="PNG")
-        normalized = out.getvalue()
-        validate_png(normalized)
-        return normalized, True
-
-
-def _terminal_subtitle(payload):
-    result = payload.get("result")
-    code = result.get("exit_code") if isinstance(result, dict) else None
-    if payload["status"] == "cancelled":
-        return "Cancelled; output ready"
-    if type(code) is int:
-        return f"Exit {code}; output ready"
-    return "Command failed; output ready" if payload["status"] == "failed" else "Verified Connect result"
-
-
-def _running_subtitle(payload):
-    output_bytes = payload.get("output_bytes")
-    age_ms = payload.get("last_output_age_ms")
-    if type(output_bytes) is not int or not 0 <= output_bytes <= 2 * 1024 * 1024:
-        return "Connect executing"
-    if age_ms is None:
-        return "Running; no output yet"
-    if type(age_ms) is not int or not 0 <= age_ms <= 86400000:
-        return "Connect executing"
-    # Only bounded metadata on the watch. Never stream raw command text into task cards.
-    amount = f"{output_bytes} B" if output_bytes < 1024 else f"{output_bytes // 1024} KiB"
-    capped = " (capped)" if payload.get("truncated") is True else ""
-    return f"Output {amount}; {age_ms // 1000}s ago{capped}"
-
-
-def _build_connect_attachment(client, ref, payload):
-    kind = payload["kind"]
-    result = payload.get("result")
-    if kind in SCREENSHOT_KINDS:
-        raw_png, meta = client.artifact(ref)
-        raw, scaled = actual_screen(raw_png, meta)
-        extra = {
-            "source_sha256": meta["sha256"],
-            "source_width": meta["width"],
-            "source_height": meta["height"],
-            "frame_id": ref.id,
-            "scaled": scaled,
-        }
-        return raw, f"screen-{ref.id}.png", "image/png", True, extra
-    if kind == "workspace.export":
-        raw, meta = client.artifact(ref)
-        name = file_name(meta.get("name"), "export.bin")
-        mime = "application/octet-stream"
-        is_image = False
-        if name.lower().endswith(".png"):
-            try:
-                validate_png(raw)
-                is_image = True
-                mime = "image/png"
-            except APIError:
-                pass  # Preserve exact selected bytes; don't advertise a bad preview.
-        return raw, name, mime, is_image, {"source_sha256": meta["sha256"]}
-    if kind == "workspace.read":
-        if not isinstance(result, dict) or not isinstance(result.get("text"), str):
-            raise ValueError("invalid read payload")
-        raw = result["text"].encode("utf-8")
-        expected_sha = result.get("sha256", "")
-        if len(raw) != result.get("bytes") or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), expected_sha):
-            raise ValueError("read payload failed integrity check")
-        name = file_name(Path(payload["params"]["path"]).name, "result.txt")
-        return raw, name, "text/plain", False, {}
-    if kind == "terminal.run":
-        # Nonzero/timeout also delivers actual output, not a fabricated 'done'.
-        if not isinstance(payload.get("stdout"), str) or not isinstance(payload.get("stderr"), str):
-            raise ValueError("bad terminal output")
-        data = {
-            "state": payload["status"],
-            "result": result,
-            "stdout": payload["stdout"],
-            "stderr": payload["stderr"],
-            "truncated": payload.get("truncated"),
-            "error": payload.get("error"),
-        }
-        raw = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
-        return raw, "terminal-result.json", "application/json", False, {}
-    raw = json.dumps(result, ensure_ascii=False, indent=2).encode("utf-8")
-    return raw, "connect-result.json", "application/json", False, {}
-
-
-class _ConnectJobRunner:
-    """Poll, execute, and finalize a single paired Connect job for a task."""
-
-    def __init__(self, gateway, task_id, ref, client, taskdir):
-        self.gateway = gateway
-        self.task_id = task_id
-        self.ref = ref
-        self.client = client
-        self.taskdir = taskdir
-        self.execution_sent = False
-        self.execution_observed = False
-        self.verified_terminal = None
-        self.stop_sent = False
-        self.deadline = time.monotonic() + COMPANION_JOB_TIMEOUT_SECONDS
-
-    def _publish(self, state, subtitle, progress=-1, *, outcome_unconfirmed=False):
-        return self.gateway._publish_companion_task(
-            self.task_id, state, subtitle, progress, outcome_unconfirmed=outcome_unconfirmed
-        )
-
-    def _report_interrupted(self, timeout=False):
-        # A verified failure/cancellation remains authoritative even if its
-        # optional full output cannot be fetched. A success without a verified
-        # artifact cannot be presented as completed.
-        if self.verified_terminal == "failed":
-            self._publish("failed", "Connect reported failure; output unavailable")
-        elif self.verified_terminal == "cancelled":
-            self._publish("cancelled", "Connect cancelled; output unavailable")
-        elif self.execution_sent or self.execution_observed or self.verified_terminal == "succeeded":
-            reason = "status timeout" if timeout else "check locally"
-            self._publish("failed", f"Connect result unconfirmed; {reason}", outcome_unconfirmed=True)
-        else:
-            reason = "status timeout" if timeout else "unavailable"
-            self._publish("failed", f"Connect {reason} before execution; check locally")
-
-    def _is_terminal_with_output(self, payload, state):
-        if state == "succeeded":
-            return True
-        return payload["kind"] == "terminal.run" and (
-            state == "failed" or (state == "cancelled" and self.execution_sent)
-        )
-
-    def _claim_and_execute(self):
-        # Linearize the local execution claim against a watch stop.
-        # Keep the companion network call outside the state lock.
-        with self.gateway.cv:
-            if self.gateway.closing:
-                return "abort", None
-            if self.gateway.companion_jobs[self.task_id]["stop"]:
-                return "retry", None
-            self.execution_sent = True
-            if not self._publish("running", "Local owner approved; executing"):
-                return "abort", None
-        payload = self.client.execute(self.ref)
-        state = payload["status"]
-        self.execution_observed = self.execution_observed or state in ("running", "succeeded")
-        return "executed", payload
-
-    def _attach_and_complete(self, payload):
-        raw, name, mime, is_image, extra = _build_connect_attachment(self.client, self.ref, payload)
-        if len(raw) > MAX_FILE:
-            raise APIError(413, "attachment_limit")
-        with self.gateway.cv:
-            if self.gateway.tasks[self.task_id]["state"] not in STATES:
-                return
-            info = publish_verified_artifact(self.taskdir / name, raw)
-            attachment = {
-                "id": self.task_id,
-                "task_id": self.task_id,
-                "is_image": is_image,
-                "name": name,
-                "size": len(raw),
-                "sha256": hashlib.sha256(raw).hexdigest(),
-                "mime": mime,
-                **extra,
-            }
-            success = payload["status"] == "succeeded"
-            terminal_state = "completed" if success else ("cancelled" if payload["status"] == "cancelled" else "failed")
-            subtitle = _terminal_subtitle(payload) if payload["kind"] == "terminal.run" else "Verified Connect result"
-            published = self.gateway._publish_companion_task(
-                self.task_id, terminal_state, subtitle, 100 if success else -1, attachment
-            )
-            if not published:
-                discard_owned_artifact(self.taskdir / name, info)
-
-    def _finalize_terminal(self, payload, state):
-        with self.gateway.cv:
-            if self.gateway.tasks[self.task_id]["state"] not in STATES:
-                return
-        self.verified_terminal = state
-        # A compact polling response never becomes a result artifact. Fetch the
-        # complete, independently authorized terminal snapshot once at completion.
-        if payload["kind"] == "terminal.run" and "stdout" not in payload:
-            payload = self.client.status(self.ref)
-            if payload["status"] != state:
-                # Contradictory authenticated terminal snapshots cannot establish either outcome.
-                self.verified_terminal = None
-                self.execution_observed = True
-                raise ValueError("terminal state changed")
-        self._attach_and_complete(payload)
-
-    def _poll_once(self):
-        with self.gateway.cv:
-            active = self.gateway.tasks[self.task_id]["state"] in STATES
-            if not active or (self.gateway.closing and not self.execution_sent):
-                return True
-            wants_stop = self.gateway.companion_jobs[self.task_id]["stop"]
-
-        if wants_stop and not self.stop_sent:
-            self.stop_sent = True
-            payload = self.client.stop(self.ref)
-        else:
-            payload = self.client.status(self.ref, summary=True)
-
-        state = payload["status"]
-        self.execution_observed = self.execution_observed or state in ("running", "succeeded")
-
-        if state == "approved" and not self.execution_sent and not wants_stop:
-            outcome, executed = self._claim_and_execute()
-            if outcome == "abort":
-                return True
-            if outcome == "retry":
-                return False
-            payload = executed
-            state = payload["status"]
-
-        if self._is_terminal_with_output(payload, state):
-            self._finalize_terminal(payload, state)
-            return True
-        if state in ("cancelled", "rejected", "expired"):
-            self._publish("cancelled", "Connect " + state)
-            return True
-        if state == "failed":
-            self._publish("failed", "Connect reported failure")
-            return True
-        if state == "running":
-            subtitle = _running_subtitle(payload) if payload["kind"] == "terminal.run" else "Connect executing"
-            self._publish("running", subtitle)
-        elif state == "proposed":
-            self._publish("queued", "Awaiting local operator approval")
-
-        with self.gateway.cv:
-            self.gateway.cv.wait(timeout=COMPANION_POLL_INTERVAL_SECONDS)
-        return False
-
-    def run(self):
-        try:
-            while time.monotonic() < self.deadline:
-                if self._poll_once():
-                    return
-            self._report_interrupted(timeout=True)
-        except (CompanionClientError, APIError, OSError, ValueError, KeyError, TypeError, ImportError):
-            self._report_interrupted()
-
-
 class ConnectGateway(Gateway):
     def __init__(self, workspace, token, client, provider=None, step_delay=0.12, planner_provider=None):
         if not isinstance(client, ConnectClient):
@@ -688,7 +244,11 @@ class ConnectGateway(Gateway):
     def _companion_worker(self, task_id, ref, client, taskdir):
         if not isinstance(ref, ConnectRef):
             return Gateway._companion_worker(self, task_id, ref, client, taskdir)
-        _ConnectJobRunner(self, task_id, ref, client, taskdir).run()
+        _ConnectJobRunner(
+            self, task_id, ref, client, taskdir,
+            timeout=COMPANION_JOB_TIMEOUT_SECONDS,
+            poll_interval=COMPANION_POLL_INTERVAL_SECONDS,
+        ).run()
 
 
 def read_connect_body(handler):

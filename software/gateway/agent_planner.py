@@ -6,6 +6,7 @@ from collections import OrderedDict
 import hashlib
 import json
 import re
+import secrets
 import threading
 import time
 
@@ -643,17 +644,17 @@ class Planner:
     def _commit_plan_result_locked(
         self, rid, cid, signature, messages, reply, created_proposal, visible
     ):
-        if self.requests.cancelled(rid):
-            raise APIError(409, "plan_cancelled")
         assistant_msg = (
             reply["text"]
             if created_proposal is None
             else f"Proposed {created_proposal.scope}. Awaiting owner approval; not executed."
         )
-        self.histories[cid] = bounded_history(
-            messages + [{"role": "assistant", "content": assistant_msg}]
-        )
-        self.requests[rid] = (signature, copy.deepcopy(reply))
+        history = bounded_history(messages + [{"role": "assistant", "content": assistant_msg}])
+        # One reservation fence protects both the receipt and the visible history.
+        # A cancelled turn cannot be committed, while a transient read lock after
+        # the provider returned must not strand the owner's request.
+        self.requests.finish_reserved(rid, signature, copy.deepcopy(reply))
+        self.histories[cid] = history
         return (
             created_proposal is not None
             and visible
@@ -664,7 +665,9 @@ class Planner:
         decided = self.decide(
             proposal.id,
             {
-                "request_id": f"auto-{rid}",
+                # The outer plan already owns replay protection. Its caller ID
+                # may be 80 characters or collide with a prefixed external ID.
+                "request_id": "auto-" + secrets.token_hex(16),
                 "session_epoch": self.gateway.epoch,
                 "digest": proposal.digest,
                 "decision": "approve",
@@ -677,7 +680,7 @@ class Planner:
             "auto_approved": True,
         }
         with self.lock:
-            self.requests[rid] = (signature, copy.deepcopy(updated))
+            self.requests.update_finished(rid, signature, copy.deepcopy(updated))
         self._push_auto_approve_notice(proposal.id, proposal.action)
         return updated
 
@@ -696,7 +699,13 @@ class Planner:
                 if rid in self.pi_runs:
                     self.pi_runs[rid]["state"] = "cancelled"
             self.active_providers.pop(rid, None)
-            self.requests[rid] = (signature, error)
+            prior = self.requests.peek(rid)
+            if prior is not None and prior[1] is not None:
+                # Auto-approval may fail after the proposal receipt was committed.
+                # Refresh that terminal result without reviving an evicted receipt.
+                self.requests.update_finished(rid, signature, error)
+            else:
+                self.requests.finish_reserved(rid, signature, error)
         return error
 
     def plan(self, data):
@@ -837,14 +846,14 @@ class Planner:
 
             with self.lock:
                 reply = {"ok": True, "proposal": self._current(proposal_id)}
-                self.requests[rid] = (signature, copy.deepcopy(reply))
+                self.requests.finish_reserved(rid, signature, copy.deepcopy(reply))
                 accepted = decision == "approve"
                 return reply
         except (APIError, OSError, KeyError, ValueError, TypeError, ImportError) as exc:
             err = exc if isinstance(exc, APIError) else APIError(502, "submit_failed")
             with self.lock:
                 self.states[proposal_id] = "failed"
-                self.requests[rid] = (signature, err)
+                self.requests.finish_reserved(rid, signature, err)
             raise err
         finally:
             self._notify()
