@@ -4,6 +4,8 @@ Memory retrieval stays local. An exact selected-note preview and explicit
 confirmation authorize a single text-only Pi request, never a tool action.
 """
 from contextlib import contextmanager
+import copy
+from collections import OrderedDict
 import hashlib,hmac,json,os,re,secrets,sqlite3,threading,time,unicodedata
 from pathlib import Path
 if __package__:
@@ -288,6 +290,8 @@ class PersonalContext:
         self.lock=threading.RLock()
         self.requests=RequestLedger(gateway.run,"personal-ask",64,APIError)
         self.active={}
+        self.cancel_results=OrderedDict()
+        self.cancel_pending=set()
     def _preview(self,message,ids,provider=None):
         bounded(message,2048)
         records=self.memory.select_records(ids)
@@ -359,19 +363,39 @@ class PersonalContext:
     def cancel(self,rid):
         if not isinstance(rid,str) or not RID.fullmatch(rid):fail("bad_request_id")
         with self.lock:
-            if self.requests.cancelled(rid):return {"ok":True,"status":"cancelled"}
+            if self.requests.cancelled(rid):
+                result=self.cancel_results.get(rid)
+                if result is None:fail("replay_expired",409)
+                return copy.deepcopy(result)
+            if len(self.cancel_pending)>=self.requests.capacity:fail("cancel_limit",429)
             active=self.active.get(rid)
             prior=self.requests.peek(rid)
             if (prior and prior[1] is not None) or (not active and self.requests.known(rid)):
                 return {"ok":True,"status":"completed"}
             self.requests.cancel(rid)
+            self._store_cancel_result_locked(rid,{"ok":True,"status":"cancelled","provider_cancel":"unconfirmed"} if active else {"ok":True,"status":"cancelled"},pending=bool(active))
         result={"ok":True,"status":"cancelled"}
         # No transport while holding the local lock. The fence is durable even
         # when the original provider disconnects or cannot confirm termination.
         if active:
             namespace,provider=active
             if not self._cancel_provider(provider,namespace):result["provider_cancel"]="unconfirmed"
+            with self.lock:
+                self._store_cancel_result_locked(rid,result)
         return result
+    def _store_cancel_result_locked(self,rid,result,pending=False):
+        self.cancel_pending.discard(rid)
+        if pending:self.cancel_pending.add(rid)
+        self.cancel_results[rid]=copy.deepcopy(result)
+        self.cancel_results.move_to_end(rid)
+        capacity=self.requests.capacity
+        while len(self.cancel_results)>capacity:
+            for old_rid in list(self.cancel_results):
+                if old_rid not in self.cancel_pending:
+                    del self.cancel_results[old_rid]
+                    break
+            else:
+                raise RuntimeError("cancel_receipt_capacity_invariant")
     def handle(self,method,path,b=None):
         if path.startswith("/v1/personal/automations"):
             from gateway.owner_automation import AutomationError

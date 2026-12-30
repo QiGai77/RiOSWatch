@@ -2,7 +2,7 @@
 from __future__ import annotations
 import argparse,copy,hashlib,hmac,ipaddress,json,os,re,secrets,ssl,threading,time,sqlite3,unicodedata
 from pathlib import Path
-from gateway.rio_gateway import APIError,serve_tls,provider_from_environment
+from gateway.rio_gateway import APIError,serve_tls,provider_from_environment,decode_request_json
 from services.watch_services import ServiceError
 SESSION_TTL=900;ABSOLUTE_TTL=6*3600;PAIR_TTL=300;HEARTBEAT_TTL=25;NOTICE_TTL=120;COMMAND_TTL=30
 ID=re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
@@ -291,13 +291,7 @@ def no_dup(pairs):
         o[k]=v
     return o
 def body(h):
-    check(h.headers.get("Content-Type","").split(";")[0].lower()=="application/json" and not h.headers.get("Transfer-Encoding"),"json_required",415)
-    try:n=int(h.headers.get("Content-Length",""))
-    except ValueError:raise APIError(400,"bad_length") from None
-    check(0<n<=4096,"body_limit",413);raw=h.rfile.read(n);check(len(raw)==n)
-    try:o=json.loads(raw,object_pairs_hook=no_dup,parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
-    except (ValueError,UnicodeError):raise APIError(400,"bad_json") from None
-    check(isinstance(o,dict));return o
+    return decode_request_json(h,4096,"json_required")
 def install(server,pair_token):
     g=server.gateway;check(not hasattr(g,"phone_link") and pair_token!=g.token,"phone_token_must_be_separate")
     link=PhoneLink(pair_token);g.phone_link=link;g.watch=PhoneWatch(g.watch,link,g.personal.reminders)

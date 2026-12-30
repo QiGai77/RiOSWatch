@@ -91,3 +91,11 @@ Baseline: PR #4 `17f8875`.
 
 - Round 5 added four tests and strengthened the existing restart regression. Initial three failure cases reproduced on the unchanged baseline; all passed on the correction. Final focused local suite: 44 collected, 43 passed, 1 optional SDK skip, 0 failed. Final full local Python suite: 229 collected, 199 passed, 30 optional-dependency/fixture skips, 0 failed; full pinned-SDK CI pending.
 - No real provider accounts or board used. Local cancellation does not recall memory already shared with a model, nor prove upstream termination. Persistent task notices are not recovery of arbitrary in-flight tasks.
+
+## PR #4 follow-up · R6–R36
+
+Concise summary of R6–R36; per-round evidence is recorded in the PR history.
+
+- R6–R8 close weak-link cancellation and approval races, keep snapshot sequence authoritative when approvals expire, and retire stale review receipts. R9–R18 add durable terminal receipts, scope and framing checks for documents and connectors, bounded worker shutdown, and explicit unknown outcomes after an external operation may have started. R19–R29 extend the same receipt, replay, and verified-artifact rules across MCP, Connect, watch automation, local task output, profile persistence, and history eviction. The recorded regressions use real localhost HTTP, SQLite contention, subprocess fixtures, and native host flows. They do not establish physical-board or live-provider behavior.
+- R30–R35 harden ASR/TTS and legacy-chat framing, shutdown admission, provider response validation, and receipt settlement. R36 (`5a39bee`) applies the firmware's 4096-byte UTF-8, NUL, and nonblank contract to native voice replies while preserving other clients' behavior.
+- Final reported PR #4 CI run `52619141182` passed host and target-change jobs. ESP32-S3 compilation was skipped for the Python-only R36 change. The final segmented Python/connector suite recorded 438 passed and one expected native fixture skip, with 30/30 repeated cases and 5/5 root checks. Live providers, physical microphone/audio, and board behavior remain unverified.

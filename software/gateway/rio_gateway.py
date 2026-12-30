@@ -1102,9 +1102,9 @@ def read_request_payload(handler, content_type, minimum, maximum, required_error
         raise APIError(400,"bad_length")
     return raw
 
-def decode_request_json(handler):
-    """Strict UTF-8 JSON for every gateway mutation, including v1 and v2."""
-    raw=read_request_payload(handler,"application/json",1,MAX_BODY,"json_required")
+def decode_request_json(handler,maximum=MAX_BODY,required_error="json_required"):
+    """Strict UTF-8 JSON and unambiguous framing for every gateway mutation."""
+    raw=read_request_payload(handler,"application/json",1,maximum,required_error)
     def object_pairs(pairs):
         out={}
         for key,value in pairs:

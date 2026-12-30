@@ -218,22 +218,60 @@ class AsyncLimits(unittest.TestCase):
 
     def test_failed_provider_cancel_reports_local_fence(self):
         began=threading.Event();release=threading.Event()
+        cancel_entered=threading.Event();cancel_release=threading.Event();cancel_calls=[]
         class Broken:
             endpoint="local-fixture"
             def choose(self,messages):began.set();release.wait(3);return {"text":"late"}
-            def cancel_request(self,rid):raise OSError("disconnected fixture")
+            def cancel_request(self,rid):
+                cancel_calls.append(rid);cancel_entered.set();cancel_release.wait(3)
+                raise OSError("disconnected fixture")
+        self.p.requests.capacity=1
         self.p.provider=Broken();self.p.plan_async(self.msg(6,"slow provider"))
+        cancel_response=[]
         try:
             self.assertTrue(began.wait(2))
-            response=self.p.cancel({"request_id":"test-6","session_epoch":self.g.epoch})
-            self.assertEqual(response,{"ok":True,"status":"cancelled","provider_cancel":"unconfirmed"})
+            first=threading.Thread(target=lambda:cancel_response.append(self.p.cancel(
+                {"request_id":"test-6","session_epoch":self.g.epoch})))
+            first.start();self.assertTrue(cancel_entered.wait(2))
+            pending=self.p.cancel({"request_id":"test-6","session_epoch":self.g.epoch})
+            self.assertEqual(pending,{"ok":True,"status":"cancelled","provider_cancel":"unconfirmed"})
+            with self.assertRaises(APIError) as saturated:
+                self.p.cancel({"request_id":"cancel-while-provider-stop-pending","session_epoch":self.g.epoch})
+            self.assertEqual((saturated.exception.status,saturated.exception.code),(429,"cancel_limit"))
+            self.assertFalse(self.p.requests.cancelled("cancel-while-provider-stop-pending"))
+            cancel_release.set();first.join(3)
+            self.assertEqual(cancel_response,[pending])
+            self.assertEqual(self.p.cancel({"request_id":"test-6","session_epoch":self.g.epoch}),pending)
+            self.assertEqual(cancel_calls,["test-6"])
             self.assertNotIn("test-6",self.p.active_providers)
-        finally:release.set()
+        finally:release.set();cancel_release.set()
         until=time.monotonic()+3
         while self.p.busy and time.monotonic()<until:time.sleep(.01)
         self.assertFalse(self.p.busy)
         self.assertEqual(self.p.plan_async_status("test-6",self.g.epoch)["status"],"cancelled")
         self.assertFalse(self.g.tasks)
+        self.p.cancel({"request_id":"cancel-after-provider-stop","session_epoch":self.g.epoch})
+        with self.assertRaises(APIError) as expired:
+            self.p.cancel({"request_id":"test-6","session_epoch":self.g.epoch})
+        self.assertEqual((expired.exception.status,expired.exception.code),(409,"replay_expired"))
+
+    def test_confirmed_provider_cancel_replays_confirmed_terminal(self):
+        began=threading.Event();release=threading.Event();cancel_calls=[]
+        class Confirmed:
+            endpoint="local-fixture"
+            def choose(self,messages):began.set();release.wait(3);return {"text":"late"}
+            def cancel_request(self,rid):cancel_calls.append(rid);return True
+        self.p.provider=Confirmed();self.p.plan_async(self.msg(7,"slow provider"))
+        try:
+            self.assertTrue(began.wait(2))
+            result=self.p.cancel({"request_id":"test-7","session_epoch":self.g.epoch})
+            self.assertEqual(result,{"ok":True,"status":"cancelled"})
+            self.assertEqual(self.p.cancel({"request_id":"test-7","session_epoch":self.g.epoch}),result)
+            self.assertEqual(cancel_calls,["test-7"])
+        finally:release.set()
+        until=time.monotonic()+3
+        while self.p.busy and time.monotonic()<until:time.sleep(.01)
+        self.assertFalse(self.p.busy)
 
     def test_long_request_ids_have_distinct_completion_notices(self):
         class Fixture:

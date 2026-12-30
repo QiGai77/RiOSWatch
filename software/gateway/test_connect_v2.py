@@ -84,6 +84,14 @@ class ConnectTests(unittest.TestCase):
             with_conn.request("GET" if data is None else "POST",path,None if data is None else json.dumps(data,ensure_ascii=False).encode(),hdr)
             r=with_conn.getresponse();b=r.read();return r.status,b if raw else json.loads(b)
         finally:with_conn.close()
+    def raw_headers(self,path,payload,headers):
+        conn=http.client.HTTPConnection("127.0.0.1",self.g.server_port,timeout=5)
+        try:
+            conn.putrequest("POST",path)
+            for name,value in headers:conn.putheader(name,value)
+            conn.endheaders(payload)
+            response=conn.getresponse();return response.status,json.loads(response.read())
+        finally:conn.close()
     def plan(self,kind,params,via_voice=False):
         self.serial+=1
         a={"request_id":f"plan-{self.serial}","session_epoch":self.epoch}
@@ -431,6 +439,23 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(results[0][1]["error"],"plan_cancelled")
         self.assertFalse(self.g.gateway.planner.proposals)
         self.assertFalse(self.bridge.jobs)
+
+    def test_connect_json_routes_reject_ambiguous_http_framing(self):
+        payload=b"{}";length=str(len(payload))
+        fixed=[("Authorization","Bearer "+self.token),("X-RIO-Session",str(self.epoch))]
+        cases=[
+            ([('Content-Type','application/json'),('Content-Type','application/json'),('Content-Length',length)],415),
+            ([('Content-Type','application/json'),('Content-Type','text/plain'),('Content-Length',length)],415),
+            ([('Content-Type','application/json'),('Content-Length',length),('Content-Length',length)],400),
+            ([('Content-Type','application/json'),('Content-Length',length),('Content-Length',str(len(payload)+1))],400),
+            ([('Content-Length',length)],415),
+            ([('Content-Type','application/json')],400),
+            ([('Content-Type','application/json'),('Content-Length','1x')],400),
+        ]
+        for index,(framing,want) in enumerate(cases):
+            with self.subTest(case=index):
+                status,_=self.raw_headers("/v1/connect/proposals",payload,fixed+framing)
+                self.assertEqual(status,want)
 
     def test_disconnect_fences_inflight_proposal_before_network_revocation(self):
         body={"request_id":"weak-revoke","session_epoch":self.epoch,"kind":"workspace.list","params":{"path":"."}}

@@ -1,11 +1,13 @@
 """Unit tests for Tiered Trust policy and deterministic local fast-path."""
 import http.client
 import json
+import sqlite3
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from gateway.rio_gateway import serve
 
@@ -59,6 +61,32 @@ class TieredTrustAndFastPathTests(unittest.TestCase):
             return resp.status, json.loads(resp.read())
         finally:
             conn.close()
+
+    def test_fast_path_replays_committed_reminder_during_ledger_lock(self):
+        planner=self.srv.gateway.planner
+        ledger=planner.requests
+        read=ledger._row
+        calls=0
+
+        def one_busy_read(rid):
+            nonlocal calls
+            calls+=1
+            if calls==3:
+                error=sqlite3.OperationalError("database is locked fixture")
+                error.sqlite_errorcode=sqlite3.SQLITE_BUSY
+                raise error
+            return read(rid)
+
+        body={"request_id":"fp-ledger-busy","session_epoch":self.srv.gateway.epoch,
+              "message":"10分钟后提醒我检查锁恢复"}
+        with patch.object(ledger,"_row",side_effect=one_busy_read):
+            status,first=self.req("/v1/plan",body)
+            self.assertEqual(status,200,first)
+            self.assertEqual(first["fast_path"],"quick_reminder")
+            self.assertEqual(self.req("/v1/plan",body),(200,first))
+        reminders=[row for row in self.srv.gateway.personal.reminders.list()
+                   if row["title"]=="检查锁恢复"]
+        self.assertEqual(len(reminders),1)
 
     def test_trust_policy_validation_and_readonly_auto_approve(self):
         code, res = self.req("/v1/policy/trust")

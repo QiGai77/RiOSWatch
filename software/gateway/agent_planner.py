@@ -180,6 +180,8 @@ class Planner:
         self.plan_ids={}
         self.plan_conversations={}
         self.active_providers={}
+        self.cancel_results=OrderedDict()
+        self.cancel_pending=set()
         self.watch_model_cid=None
         self.max_parallel=4
         self.pi_runs=OrderedDict()
@@ -327,7 +329,12 @@ class Planner:
         if not isinstance(rid,str) or not REQUEST.fullmatch(rid) or re.fullmatch(r"personal-[a-f0-9]{48}",rid):raise APIError(400,"bad_request_id")
         changed=False
         with self.lock:
-            if self.requests.cancelled(rid):return {"ok":True,"status":"cancelled"}
+            if self.requests.cancelled(rid):
+                result=self.cancel_results.get(rid)
+                if result is None:raise APIError(409,"replay_expired")
+                return copy.deepcopy(result)
+            if len(self.cancel_pending)>=self.requests.capacity:
+                raise APIError(429,"cancel_limit")
             running_pi=self.pi_runs.get(rid)
             if running_pi and running_pi["state"] in ("awaiting_approval","running"):
                 running_pi["state"]="cancelled"
@@ -362,6 +369,10 @@ class Planner:
             # but must not reappear as an unread approval after cancellation.
             self._retire_plan_notice_locked(rid)
             cancel_provider=getattr(self.active_providers.pop(rid,None),"cancel_request",None)
+            if callable(cancel_provider):
+                self._store_cancel_result_locked(rid,{"ok":True,"status":"cancelled","provider_cancel":"unconfirmed"},pending=True)
+            else:
+                self._store_cancel_result_locked(rid,{"ok":True,"status":"cancelled"})
         if changed:self._notify()
         result={"ok":True,"status":"cancelled"}
         if callable(cancel_provider):
@@ -370,7 +381,23 @@ class Planner:
             try:
                 if cancel_provider(rid) is False:result["provider_cancel"]="unconfirmed"
             except Exception:result["provider_cancel"]="unconfirmed"
+            with self.lock:
+                self._store_cancel_result_locked(rid,result)
         return result
+
+    def _store_cancel_result_locked(self,rid,result,pending=False):
+        self.cancel_pending.discard(rid)
+        if pending:self.cancel_pending.add(rid)
+        self.cancel_results[rid]=copy.deepcopy(result)
+        self.cancel_results.move_to_end(rid)
+        capacity=self.requests.capacity
+        while len(self.cancel_results)>capacity:
+            for old_rid in list(self.cancel_results):
+                if old_rid not in self.cancel_pending:
+                    del self.cancel_results[old_rid]
+                    break
+            else:
+                raise RuntimeError("cancel_receipt_capacity_invariant")
 
     def _current(self,pid):
         p=self.proposals.get(pid)
@@ -449,12 +476,10 @@ class Planner:
                 except Exception as exc:
                     error=exc if isinstance(exc,APIError) else APIError(502,"fast_path_failed")
                     with self.lock:
-                        if self.requests.cancelled(rid):raise APIError(409,"plan_cancelled") from None
-                        self.requests[rid]=(signature,error)
+                        self.requests.finish_reserved(rid,signature,error)
                     raise error from None
                 with self.lock:
-                    if self.requests.cancelled(rid):raise APIError(409,"plan_cancelled")
-                    self.requests[rid]=(signature,copy.deepcopy(reply))
+                    self.requests.finish_reserved(rid,signature,copy.deepcopy(reply))
                     if cid.startswith("watch-"):self.watch_local_calls=min(2147483647,self.watch_local_calls+1)
                 return reply
             if intent in ("quick_reminder","stop_task","stop_all_tasks"):

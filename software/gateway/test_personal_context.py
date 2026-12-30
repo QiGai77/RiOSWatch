@@ -104,6 +104,7 @@ class PersonalHTTP(unittest.TestCase):
 
     def test_context_cancel_disconnect_preserves_local_fence(self):
         entered=threading.Event();release=threading.Event()
+        cancel_entered=threading.Event();cancel_release=threading.Event()
         class Slow:
             model_provider="fixture"
             cancelled_scopes=[]
@@ -113,12 +114,15 @@ class PersonalHTTP(unittest.TestCase):
                 raise RuntimeError("late provider failure")
             def cancel_request(self,rid):
                 self.cancelled_scopes.append(rid)
+                cancel_entered.set()
+                cancel_release.wait(3)
                 raise RuntimeError("synthetic disconnect")
         class Replacement(Slow):
             cancelled_scopes=[]
         provider=Slow();self.g.planner.provider=provider
+        self.g.personal.requests.capacity=1
         body=self.memory_question("cancel-test")
-        responses=[]
+        responses=[];cancel_responses=[]
         def ask():
             try:responses.append(self.request("/v1/personal/context/ask",body))
             except Exception as e:responses.append(e)
@@ -126,15 +130,36 @@ class PersonalHTTP(unittest.TestCase):
         try:
             self.assertTrue(entered.wait(3))
             replacement=Replacement();self.g.planner.provider=replacement
-            result=self.post("context/cancel",{"request_id":body["request_id"]})
+            def cancel():
+                cancel_responses.append(self.request("/v1/personal/context/cancel",{"request_id":body["request_id"]}))
+            cancel_thread=threading.Thread(target=cancel);cancel_thread.start()
+            self.assertTrue(cancel_entered.wait(3))
+            self.assertEqual(self.post("context/cancel",{"request_id":"cancel-while-pending"},429)["error"],"cancel_limit")
+            self.assertFalse(self.g.personal.requests.cancelled("cancel-while-pending"))
+            cancel_release.set();cancel_thread.join(5)
+            self.assertEqual(len(cancel_responses),1)
+            self.assertEqual(cancel_responses[0][0],200)
+            result=cancel_responses[0][1]
             self.assertEqual(result,{"ok":True,"status":"cancelled","provider_cancel":"unconfirmed"})
+            self.assertEqual(self.post("context/cancel",{"request_id":body["request_id"]}),result)
             self.assertEqual(len(provider.cancelled_scopes),1)
             self.assertEqual(replacement.cancelled_scopes,[])
         finally:
-            release.set();thread.join(8)
+            release.set();cancel_release.set();thread.join(8)
         self.assertEqual(responses,[(409,{"ok":False,"error":"plan_cancelled"})])
         self.assertEqual(self.post("context/ask",body,409)["error"],"plan_cancelled")
         self.assertFalse(self.g.tasks)
+
+    def test_context_cancel_without_active_request_replays_bounded_receipt(self):
+        first=self.post("context/cancel",{"request_id":"cancel-no-active"})
+        second=self.post("context/cancel",{"request_id":"cancel-no-active"})
+        self.assertEqual(first,{"ok":True,"status":"cancelled"})
+        self.assertEqual(second,first)
+        self.assertNotIn(None,self.g.personal.cancel_results.values())
+        self.g.personal.requests.capacity=1
+        self.post("context/cancel",{"request_id":"cancel-next"})
+        self.assertLessEqual(len(self.g.personal.cancel_results),1)
+        self.assertEqual(self.post("context/cancel",{"request_id":"cancel-no-active"},409)["error"],"replay_expired")
 
     def test_reminder_db_failure_preserves_regular_notifications(self):
         self.g.watch.notifications.push({"id":"ordinary","app":"Test","title":"Ordinary notice","body":""})

@@ -23,6 +23,14 @@ class PhoneTests(unittest.TestCase):
             con.request("GET" if body is None else "POST",path,None if body is None else json.dumps(body).encode(),h)
             r=con.getresponse();return r.status,json.loads(r.read())
         finally:con.close()
+    def raw_headers(self,path,payload,headers):
+        con=http.client.HTTPConnection("127.0.0.1",self.s.server_port,timeout=5)
+        try:
+            con.putrequest("POST",path)
+            for name,value in headers:con.putheader(name,value)
+            con.endheaders(payload)
+            response=con.getresponse();return response.status,json.loads(response.read())
+        finally:con.close()
     def pair(self,**kw):
         b={"packages":["org.owner.notes"],"media_package":"org.owner.media","media_details":False,"call_state":True,"call_control":True,**kw}
         code,res=self.req("/v1/phone/pair",b,"setup");self.assertEqual(code,200,res);self.sid=res["session"];self.phone=res["token"];return b
@@ -58,6 +66,23 @@ class PhoneTests(unittest.TestCase):
         self.assertEqual(self.req("/v1/phone/watch/revoke",{})[0],200)
         self.assertFalse(self.req("/v1/watch/snapshot")[1]["notifications"]["items"])
         self.assertEqual(self.event(meta)[0],401)
+
+    def test_phone_json_routes_reject_ambiguous_http_framing(self):
+        payload=b"{}";length=str(len(payload))
+        fixed=[("Authorization","Bearer "+self.owner),("X-RIO-Session",str(self.epoch))]
+        cases=[
+            ([('Content-Type','application/json'),('Content-Type','application/json'),('Content-Length',length)],415),
+            ([('Content-Type','application/json'),('Content-Type','text/plain'),('Content-Length',length)],415),
+            ([('Content-Type','application/json'),('Content-Length',length),('Content-Length',length)],400),
+            ([('Content-Type','application/json'),('Content-Length',length),('Content-Length',str(len(payload)+1))],400),
+            ([('Content-Length',length)],415),
+            ([('Content-Type','application/json')],400),
+            ([('Content-Type','application/json'),('Content-Length','1x')],400),
+        ]
+        for index,(framing,want) in enumerate(cases):
+            with self.subTest(case=index):
+                status,_=self.raw_headers("/v1/phone/watch/pair-code",payload,fixed+framing)
+                self.assertEqual(status,want)
     def configure_filter(self,**overrides):
         settings={"mode":"important","packages":["org.owner.notes"],"keywords":["deadline"],"allow_calls":True,**overrides}
         code,res=self.req("/v1/personal/phone-alerts",{"settings":settings,"confirm":True})

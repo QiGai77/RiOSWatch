@@ -10,7 +10,7 @@ from pathlib import Path
 if __package__ in (None,""):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from gateway.rio_gateway import (checked_id, Gateway, Handler, RiOSServer, RiOSTLSServer, APIError, MAX_FILE, MAX_BODY, validate_png,
-    provider_from_environment, REQUEST, STATES, publish_verified_artifact, discard_owned_artifact)
+    provider_from_environment, REQUEST, STATES, publish_verified_artifact, discard_owned_artifact, decode_request_json)
 from gateway.agent_planner import Planner, Proposal, MAX_PROPOSALS, unique_dict
 from companion.connect.gateway_client import ConnectClient, ConnectRef, CompanionClientError
 
@@ -351,15 +351,7 @@ class ConnectGateway(Gateway):
             interrupted()
 
 def read_connect_body(handler):
-    problem(not handler.headers.get("Transfer-Encoding") and handler.headers.get("Content-Type","").split(";")[0].lower()=="application/json","json_required",415)
-    try:length=int(handler.headers.get("Content-Length",""))
-    except ValueError:raise APIError(400,"bad_length") from None
-    problem(0<length<=MAX_BODY,"body_limit",413)
-    raw=handler.rfile.read(length);problem(len(raw)==length,"bad_length")
-    try:obj=json.loads(raw,object_pairs_hook=unique_dict,parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
-    except (ValueError,UnicodeError):raise APIError(400,"bad_json") from None
-    problem(isinstance(obj,dict),"bad_json")
-    return obj
+    return decode_request_json(handler,MAX_BODY,"json_required")
 
 class ConnectHandler(Handler):
     def route(self,method):
