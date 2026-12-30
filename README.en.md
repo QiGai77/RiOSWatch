@@ -63,7 +63,7 @@ bash scripts/build_host.sh
 
 The Linux / WSL host preview needs no model keys.
 
-[Software](software/README.en.md) · [Agent architecture](software/docs/0.1.0/AGENT-ARCHITECTURE.md) · [Gateway](software/gateway/README.md) · [Local voice](software/gateway/LOCAL_VOICE.md) · [Hardware](software/device/boards/waveshare_146/README.md)
+[Software](software/README.en.md) · [Agent architecture](software/docs/0.1.0/AGENT-ARCHITECTURE.md) · [Architecture](software/docs/ARCHITECTURE.md) · [Gateway](software/gateway/README.md) · [Local voice](software/gateway/LOCAL_VOICE.md) · [Hardware](software/device/boards/waveshare_146/README.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 <details>
 <summary><b>Status</b></summary>
@@ -81,7 +81,7 @@ RiOS Watch is a development prototype. The film and white product images are des
 <br>
 
 <p align="center">
-  <a href="software/VERSION"><img src="https://img.shields.io/badge/version-0.1.0-1d1d1f?style=flat-square" alt="Version 0.1.0"></a>
+  <a href="software/VERSION"><img src="https://img.shields.io/badge/version-0.2.0-1d1d1f?style=flat-square" alt="Version 0.2.0"></a>
   <a href="https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml"><img src="https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml/badge.svg" alt="Host regression"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-1d1d1f?style=flat-square" alt="MIT License"></a>
 </p>

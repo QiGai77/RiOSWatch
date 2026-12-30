@@ -1,7 +1,7 @@
 <h1 align="center">RiOS Watch</h1>
 <p align="center">你的个人 Agent，随手可及。</p>
 <p align="center">
-  <a href="https://github.com/QiGai77/RiOSWatch"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-334155?style=flat-square"></a>
+  <a href="https://github.com/QiGai77/RiOSWatch"><img alt="Version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-334155?style=flat-square"></a>
   <img alt="ESP32-S3" src="https://img.shields.io/badge/ESP32--S3-FreeRTOS-475569?style=flat-square">
   <img alt="LVGL 9.4" src="https://img.shields.io/badge/LVGL-9.4-64748b?style=flat-square">
   <img alt="Pi Durable" src="https://img.shields.io/badge/Pi_Durable-1.12.0-64748b?style=flat-square">
@@ -17,7 +17,7 @@ RiOS 是一个 **Agent-first 圆屏智能手表软件原型**。用语音交代�
 
 0.1.0 将真正的 Pi Durable SDK 接入默认 Agent 运行路径；ESP32-S3 上运行 FreeRTOS 与原生 LVGL，保持轻量。重计算和工具调用留在可信主机。
 
-> **开发状态：** 当前主机回归全部通过；此前版本的真实本地语音及 ESP32-S3 compile-only 目标验证有历史证据。当前新增驱动尚需重新执行 ESP32-S3 目标编译。尚未烧录实体手表、接入真实个人账户或完成硬件认证；不要将 compile-only 镜像烧录到未经适配的板卡。
+> **开发状态：** 当前主机回归与 ESP32-S3 目标编译（compile-only）均在 CI 中通过；此前版本的真实本地语音有历史实测记录。尚未烧录实体手表、接入真实个人账户或完成硬件认证；不要将 compile-only 镜像烧录到未经适配的板卡。
 
 [产品首页与最新实录影片](../README.md) · [开发文档索引](docs/README.md)
 
@@ -68,9 +68,18 @@ flowchart TD
 - API key / OAuth 凭据不进入手表或模型工具上下文；原始私有文件与连接器正文不因审批操作而自动传给模型。
 - UI、语音、网络与传感器使用独立运行任务。快速唤醒、忙闲自适应刷新和有界 IPC 降低不必要等待。
 
-`src/`、`include/`、`assets/` 放产品代码与资源；`device/` 和 `native/` 放固件及桌面适配；`gateway/`、`companion/` 放服务端和配套客户端；`tests/` 存现有回归；`cmake/` 按依赖、目标、测试组拆分构建配置。
+### 仓库结构
 
-[Agent 架构](docs/0.1.0/AGENT-ARCHITECTURE.md) · [Pi 运行时](gateway/pi_agent/GATEWAY.md) · [多步骤验收](docs/0.1.0/MULTISTEP.md) · [RTOS](device/rtos/README.md)
+| 目录 | 职责 |
+| :--- | :--- |
+| `src/` & `include/` | 原生 LVGL 腕端核心，按 `app/events`、`app/remote`、`app/views`、`apps/` 分层；共享 `/v1/*` 路由契约在 `include/rio_gateway_routes.h` |
+| `device/` & `native/` | 微雪 `waveshare_146` BSP、FreeRTOS 运行时与桌面 Host 适配（`rio_gateway_http`/`snapshot`/`watch`） |
+| `gateway/` | 模块化 Python 私人网关（`http_server`、`providers`、`approval_fsm`、`tool_executor`、`connect_v2`、`phone_link`、`pi_agent/`） |
+| `services/` & `companion/` | 手表服务与文档预览（`services/`）、PC Connect 与 Android 伴侣（`companion/`） |
+| `simulator/` & `tests/` | 浏览器模拟器（`simulator/web/`）、产品级回归与架构边界测试（`tests/`） |
+| `cmake/` & `scripts/` | 模块化构建配置与 CI 校验脚本 |
+
+[Agent 架构](docs/0.1.0/AGENT-ARCHITECTURE.md) · [系统架构](docs/ARCHITECTURE.md) · [Pi 运行时](gateway/pi_agent/GATEWAY.md) · [多步骤验收](docs/0.1.0/MULTISTEP.md) · [RTOS](device/rtos/README.md)
 
 ## 快速开始
 
@@ -126,7 +135,7 @@ bash device/rtos/build-rtos.sh . build-rtos
 
 此前 0.1.0 的 ESP32-S3 交叉编译（Arduino CLI 1.6.1 / core 3.3.11）：程序 2,855,279 B / 4 MiB，静态 RAM 199,072 B / 320 KiB。属于 **compile-only**，不得凭此宣称板级功能、续航或量产可用。
 
-**最新回归：** [Host regression](https://github.com/QiGai77/RiOS-Watch/actions/runs/52060244786) 实际通过 160 项 Python、30 项原生 LVGL CTest、8 项真实 Pi SDK、16 项连接器与 12 项 Web fixture 测试，以及 FreeRTOS host 和真实 native/网关集成流程。此结果不代表此次 ESP32-S3 目标编译或实物验证已完成。本轮语音固定样本 10/10 识别正确，随机合成回环有一次误识，准确率仍需真机测试。
+**最新回归：** [Host regression](https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml) 覆盖 Python 网关/连接器/服务回归、原生 LVGL CTest、Pi SDK、Web fixture、FreeRTOS host 与 ESP32-S3 目标编译（compile-only）。实体手表、真实模型账户与外设功耗仍需真机验收。本轮语音固定样本 10/10 识别正确，随机合成回环有一次误识，准确率仍需真机测试。
 
 [首轮验收记录](docs/0.1.0/VERIFICATION.md) · [目标源码与构建证据](docs/0.1.0/watch-target/target-build-evidence.json) · [本地语音回归](docs/0.1.0/VOICE-LATENCY.md) · [历史 0.0.1 验收](https://github.com/QiGai77/RiOS-Watch/blob/4f7c3475642e7cf2a91645f234428627d5801d98/software/docs/0.0.1/STATUS.md)
 

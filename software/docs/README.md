@@ -3,6 +3,7 @@
 ## 快速入口
 
 - [软件构建与本地运行](../README.md) / [English](../README.en.md)
+- [更新日志](../../CHANGELOG.md) · [安全策略](../../SECURITY.md) · [贡献指南](../../CONTRIBUTING.md)
 - [系统架构](ARCHITECTURE.md) · [Agent 与 Pi](0.1.0/AGENT-ARCHITECTURE.md)
 - [本地语音](../gateway/LOCAL_VOICE.md) · [个人记忆及提醒](personal/README.md)
 - [电脑与手机连接](CONNECT-V2.md) · [Android 伴侣](../companion/android/) · [授权连接器](../gateway/connectors/README.md)
