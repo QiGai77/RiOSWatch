@@ -85,7 +85,7 @@ python -m unittest -v gateway.test_memory_cas gateway.test_personal_context
 
 The ask command prints the exact selected records and provider and requires typing SHARE. A live model may cost money and retain text previously disclosed; deleting a local note prevents future automatic retrieval, not recall or deletion of content already intentionally shared with a provider. One-off Pi scopes are not reused as regular conversations; their internal request/conversation namespaces are explicitly rejected by the regular planner. Local SQLite is private under OS permissions, not a comprehensive encrypted vault. Do not store secrets; deletion is not a guarantee of secure erasure of backups or model logs.
 
-REST routes under /v1/personal require Bearer and the current X-RIO-Session. Browser Origin requests are denied. Memory mutation, deletion and reminder changes require explicit confirm. Context ask requires matching preview digest and unique request ID; cancel is /context/cancel. These are owner-client operations, not an unrestricted tool exposed to Pi.
+REST routes under /v1/personal require Bearer and the current X-RIO-Session. Browser Origin requests are denied. Memory mutation, deletion and reminder changes require explicit confirm. Context ask requires matching preview digest and unique request ID; cancel is /context/cancel. These are owner-client operations, not an unrestricted tool exposed to Pi. The local cancellation fence prevents late answers from publishing or replaying. If the original model cannot confirm termination, the cancel response includes `provider_cancel: "unconfirmed"`; already shared text cannot be recalled. Unexpected provider failures settle the request as a replayable error instead of leaving it in progress.
 
 ## Test
 
@@ -105,7 +105,7 @@ If the personal reminder database temporarily fails, the ordinary notification i
 
 ![Native task completion notification](task-alert.png)
 
-Actual local file hash and read acknowledgement; no synthetic progress or model call.
+Actual local file hash and read acknowledgement; no synthetic progress or model call. Task notices are durable receipts, not durable job recovery: after a gateway restart, older notices explicitly say the task details are unavailable in the current session. Legacy receipts without session metadata are shown as session unknown. The session metadata is stored separately so an earlier gateway can still write the original receipt table on rollback. Notification IDs and read receipts are preserved; no prior task is restarted.
 
 ## Phone relevance on the native display
 

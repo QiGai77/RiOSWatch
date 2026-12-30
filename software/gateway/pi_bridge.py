@@ -48,8 +48,12 @@ class SidecarRPC:
 
     def __init__(self, command, *, env, cwd):
         self._lock = threading.RLock()
-        self._write = threading.Lock()
+        self._close_lock = threading.Lock()
         self._pending = {}
+        self._sending = {}
+        self._writes = queue.Queue(maxsize=PENDING_LIMIT)
+        self._writing = False
+        self._write_aborted = False
         self._next = 0
         self._closed = False
         try:
@@ -60,7 +64,68 @@ class SidecarRPC:
         except OSError:
             raise APIError(503, "pi_runtime_unavailable") from None
         self._reader = threading.Thread(target=self._read, daemon=True, name="rio-pi-rpc")
-        self._reader.start()
+        self._writer = threading.Thread(target=self._write_loop, daemon=True, name="rio-pi-writer")
+        try:
+            self._reader.start()
+            self._writer.start()
+        except RuntimeError:
+            self._abort_write()
+            self.process.wait()
+            self.process.stdin.close()
+            self.process.stdout.close()
+            if self._reader.is_alive():self._reader.join(timeout=.5)
+            raise APIError(503,"pi_runtime_unavailable") from None
+
+    def _disconnect(self):
+        """Close admission and wake both response and send waiters."""
+        with self._lock:
+            self._closed = True
+            writing = self._writing
+            for waiter in (*self._pending.values(), *self._sending.values()):
+                try:waiter.put_nowait(None)
+                except queue.Full:pass
+            # Discard unsent owner messages as well as their waiters. No call
+            # may enqueue a new frame after this admission fence.
+            while True:
+                try:self._writes.get_nowait()
+                except queue.Empty:break
+            self._writes.put_nowait(None)
+        return writing
+
+    def _abort_write(self):
+        # A partially sent frame has an unknown outcome. Stop this private
+        # child instead of reusing the stream, resending, or trusting a late
+        # reply to have resolved the ambiguous dispatch.
+        with self._lock:self._write_aborted=True
+        self._disconnect()
+        try:
+            if self.process.poll() is None:self.process.kill()
+        except OSError:pass
+
+    def _write_loop(self):
+        try:
+            while True:
+                item=self._writes.get()
+                if item is None:return
+                frame,sent=item
+                with self._lock:
+                    if self._closed:return
+                    self._writing=True
+                try:
+                    remaining=memoryview(frame)
+                    while remaining:
+                        written=self.process.stdin.write(remaining)
+                        if not written:raise BrokenPipeError("sidecar write stopped")
+                        remaining=remaining[written:]
+                    self.process.stdin.flush()
+                    try:sent.put_nowait(True)
+                    except queue.Full:pass
+                except (OSError,ValueError):
+                    self._abort_write()
+                    return
+                finally:
+                    with self._lock:self._writing=False
+        finally:self._disconnect()
 
     def _read(self):
         try:
@@ -90,16 +155,18 @@ class SidecarRPC:
         except (OSError, ValueError, UnicodeError, TypeError):
             pass
         finally:
-            with self._lock:
-                self._closed = True
-                for waiter in self._pending.values():
-                    try:
-                        waiter.put_nowait(None)
-                    except queue.Full:
-                        pass
+            if self._disconnect():self._abort_write()
+            with self._lock:aborted=self._write_aborted
+            # The killed child is reaped off the caller's deadline path.
+            if aborted:
+                try:self.process.wait(timeout=1)
+                except subprocess.TimeoutExpired:pass
 
     def call(self, op, *, scope=None, timeout=REQUEST_TIMEOUT, **fields):
         # All calls originate from our typed host adapter, not HTTP input.
+        # The caller timeout covers serialization, queued/blocked send, and
+        # response waiting together, not just the final response read.
+        deadline=time.monotonic()+timeout
         with self._lock:
             if self._closed or self.process.poll() is not None:
                 raise APIError(503, "pi_runtime_unavailable")
@@ -107,8 +174,9 @@ class SidecarRPC:
                 raise APIError(429, "pi_busy")
             self._next += 1
             ident = str(self._next)
-            waiter = queue.Queue(maxsize=1)
+            waiter = queue.Queue(maxsize=1);sent=queue.Queue(maxsize=1)
             self._pending[ident] = waiter
+            self._sending[ident] = sent
         try:
             data = {"id": ident, "op": op, **fields}
             if scope is not None:
@@ -116,18 +184,17 @@ class SidecarRPC:
             frame = (json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n").encode()
             if len(frame) > LIMIT:
                 raise APIError(413, "pi_request_too_large")
+            with self._lock:
+                if self._closed:raise APIError(503,"pi_runtime_unavailable")
+                try:self._writes.put_nowait((frame,sent))
+                except queue.Full:raise APIError(429,"pi_busy") from None
+            try:written=sent.get(timeout=max(0,deadline-time.monotonic()))
+            except queue.Empty:
+                self._abort_write()
+                raise APIError(504,"pi_runtime_timeout") from None
+            if written is not True:raise APIError(503,"pi_runtime_unavailable")
             try:
-                with self._write:
-                    remaining = memoryview(frame)
-                    while remaining:
-                        written=self.process.stdin.write(remaining)
-                        if not written:raise BrokenPipeError("sidecar write stopped")
-                        remaining=remaining[written:]
-                    self.process.stdin.flush()
-            except (BrokenPipeError, OSError, ValueError):
-                raise APIError(503, "pi_runtime_unavailable") from None
-            try:
-                reply = waiter.get(timeout=timeout)
+                reply = waiter.get(timeout=max(0,deadline-time.monotonic()))
             except queue.Empty:
                 raise APIError(504, "pi_runtime_timeout") from None
             if reply is None:
@@ -149,31 +216,32 @@ class SidecarRPC:
         finally:
             with self._lock:
                 self._pending.pop(ident, None)
+                self._sending.pop(ident, None)
 
     def close(self):
-        with self._lock:
-            self._closed = True
-            for waiter in self._pending.values():
-                try:
-                    waiter.put_nowait(None)
-                except queue.Full:
-                    pass
-        try:
-            with self._write:
-                self.process.stdin.close()
-        except OSError:
-            pass
-        try:
-            self.process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            self.process.terminate()
+        with self._close_lock:
+            # Never wait for a writer lock before stopping an unresponsive
+            # child. Admission closes first, then an active write is broken.
+            if self._disconnect():
+                self._abort_write()
+            else:
+                try:self.process.stdin.close()
+                except OSError:pass
             try:
-                self.process.wait(timeout=1)
+                self.process.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
-        self._reader.join(timeout=.5)
-        self.process.stdout.close()
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
+            self._writer.join(timeout=1)
+            self._reader.join(timeout=1)
+            # The sole writer/reader have exited; close both pipe handles.
+            # Avoid blocking on an inherited pipe still owned by a descendant.
+            if not self._writer.is_alive():self.process.stdin.close()
+            if not self._reader.is_alive():self.process.stdout.close()
 
 
 @dataclass
@@ -232,18 +300,18 @@ class PiPlanProvider:
         # turn on the same conversation. The scope cannot reopen until release.
         with turn.io:
             if turn.released:
-                return
+                with self.lock:return turn.scope not in self.quarantine
             uncertain=False
             try:
                 if turn.attempted:
                     if abort:
                         try:
                             self.rpc.call("cancel", scope=turn.scope)
-                        except APIError:
+                        except Exception:
                             uncertain=True
                     try:
                         self.rpc.call("release", scope=turn.scope)
-                    except APIError:
+                    except Exception:
                         uncertain=True
             finally:
                 if uncertain:
@@ -253,6 +321,7 @@ class PiPlanProvider:
                         self.quarantine.add(turn.scope)
                 turn.released = True
                 self._forget(turn)
+            return not uncertain
 
     def _check_live(self, turn, cancelled):
         if turn.cancelled or turn.released or cancelled():
@@ -346,7 +415,8 @@ class PiPlanProvider:
             if turn:
                 turn.cancelled = True
         if turn:
-            self._cleanup(turn, abort=True)
+            return self._cleanup(turn, abort=True)
+        return True
 
     def expire_old(self):
         with self.lock:

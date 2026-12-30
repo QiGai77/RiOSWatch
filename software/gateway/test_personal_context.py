@@ -3,6 +3,7 @@ import datetime
 import hashlib
 import json,os,secrets,shutil,tempfile,threading,time,unittest,urllib.request,urllib.error,sqlite3
 from pathlib import Path
+from unittest.mock import patch
 from gateway.rio_gateway import serve
 from gateway.pi_bridge import PiPlanProvider,SidecarRPC
 from gateway.personal_memory import Memory
@@ -60,6 +61,106 @@ class PersonalHTTP(unittest.TestCase):
         self.assertEqual([x["id"] for x in self.request("/v1/personal/memory")[1]["records"]],["other"])
         self.stop();self.start()
         self.assertEqual([x["id"] for x in self.request("/v1/personal/memory")[1]["records"]],["other"])
+    def memory_question(self,rid):
+        self.put("selected","SYNTHETIC_SELECTED")
+        prompt={"message":"Use selected memory","ids":["selected"]}
+        preview=self.post("context/preview",prompt)
+        return {**prompt,"digest":preview["digest"],"request_id":rid,"confirm":True}
+
+    def test_context_exception_is_terminal_and_replayed(self):
+        class Broken:
+            model_provider="fixture"
+            calls=0
+            def choose_scoped(self,*a,**kw):
+                self.calls+=1
+                raise RuntimeError("synthetic provider failure")
+        provider=Broken();self.g.planner.provider=provider
+        body=self.memory_question("model-failure")
+        self.assertEqual(self.post("context/ask",body,502)["error"],"personal_model_error")
+        self.assertEqual(self.post("context/ask",body,502)["error"],"personal_model_error")
+        self.assertEqual(provider.calls,1)
+        self.assertEqual(self.post("context/cancel",{"request_id":body["request_id"]})["status"],"completed")
+
+    def test_context_invalid_result_and_evicted_completion(self):
+        class Fixture:
+            model_provider="fixture"
+            calls=0
+            result={"text":123}
+            def choose_scoped(self,*a,**kw):
+                self.calls+=1
+                return self.result
+        provider=Fixture();self.g.planner.provider=provider
+        body=self.memory_question("invalid-result")
+        self.assertEqual(self.post("context/ask",body,502)["error"],"personal_model_error")
+        self.assertEqual(self.post("context/ask",body,502)["error"],"personal_model_error")
+        provider.result={"text":"Synthetic answer"}
+        self.g.personal.requests.capacity=1
+        second={**body,"request_id":"successful"}
+        self.assertEqual(self.post("context/ask",second)["text"],"Synthetic answer")
+        self.assertEqual(self.post("context/ask",body,409)["error"],"replay_expired")
+        self.assertEqual(self.post("context/cancel",{"request_id":"invalid-result"})["status"],"completed")
+        self.assertEqual(self.post("context/ask",body,409)["error"],"replay_expired")
+        self.assertEqual(provider.calls,2)
+
+    def test_context_cancel_disconnect_preserves_local_fence(self):
+        entered=threading.Event();release=threading.Event()
+        cancel_entered=threading.Event();cancel_release=threading.Event()
+        class Slow:
+            model_provider="fixture"
+            cancelled_scopes=[]
+            def choose_scoped(self,*a,**kw):
+                entered.set()
+                if not release.wait(5):raise RuntimeError("fixture timed out")
+                raise RuntimeError("late provider failure")
+            def cancel_request(self,rid):
+                self.cancelled_scopes.append(rid)
+                cancel_entered.set()
+                cancel_release.wait(3)
+                raise RuntimeError("synthetic disconnect")
+        class Replacement(Slow):
+            cancelled_scopes=[]
+        provider=Slow();self.g.planner.provider=provider
+        self.g.personal.requests.capacity=1
+        body=self.memory_question("cancel-test")
+        responses=[];cancel_responses=[]
+        def ask():
+            try:responses.append(self.request("/v1/personal/context/ask",body))
+            except Exception as e:responses.append(e)
+        thread=threading.Thread(target=ask);thread.start()
+        try:
+            self.assertTrue(entered.wait(3))
+            replacement=Replacement();self.g.planner.provider=replacement
+            def cancel():
+                cancel_responses.append(self.request("/v1/personal/context/cancel",{"request_id":body["request_id"]}))
+            cancel_thread=threading.Thread(target=cancel);cancel_thread.start()
+            self.assertTrue(cancel_entered.wait(3))
+            self.assertEqual(self.post("context/cancel",{"request_id":"cancel-while-pending"},429)["error"],"cancel_limit")
+            self.assertFalse(self.g.personal.requests.cancelled("cancel-while-pending"))
+            cancel_release.set();cancel_thread.join(5)
+            self.assertEqual(len(cancel_responses),1)
+            self.assertEqual(cancel_responses[0][0],200)
+            result=cancel_responses[0][1]
+            self.assertEqual(result,{"ok":True,"status":"cancelled","provider_cancel":"unconfirmed"})
+            self.assertEqual(self.post("context/cancel",{"request_id":body["request_id"]}),result)
+            self.assertEqual(len(provider.cancelled_scopes),1)
+            self.assertEqual(replacement.cancelled_scopes,[])
+        finally:
+            release.set();cancel_release.set();thread.join(8)
+        self.assertEqual(responses,[(409,{"ok":False,"error":"plan_cancelled"})])
+        self.assertEqual(self.post("context/ask",body,409)["error"],"plan_cancelled")
+        self.assertFalse(self.g.tasks)
+
+    def test_context_cancel_without_active_request_replays_bounded_receipt(self):
+        first=self.post("context/cancel",{"request_id":"cancel-no-active"})
+        second=self.post("context/cancel",{"request_id":"cancel-no-active"})
+        self.assertEqual(first,{"ok":True,"status":"cancelled"})
+        self.assertEqual(second,first)
+        self.assertNotIn(None,self.g.personal.cancel_results.values())
+        self.g.personal.requests.capacity=1
+        self.post("context/cancel",{"request_id":"cancel-next"})
+        self.assertLessEqual(len(self.g.personal.cancel_results),1)
+        self.assertEqual(self.post("context/cancel",{"request_id":"cancel-no-active"},409)["error"],"replay_expired")
+
     def test_reminder_db_failure_preserves_regular_notifications(self):
         self.g.watch.notifications.push({"id":"ordinary","app":"Test","title":"Ordinary notice","body":""})
         def unavailable():raise sqlite3.OperationalError("fixture unavailable")
@@ -170,6 +271,7 @@ class PersonalHTTP(unittest.TestCase):
         self.post("reminders/quiet",{"settings":{"enabled":False,"start_min":0,"end_min":0,"utc_offset_min":0},"confirm":True})
         notice=self.alerts()[0]
         self.assertEqual(notice["title"],"Completed: Hash notes.txt")
+        self.assertEqual(notice["body"],"Previous session; task details unavailable")
         self.assertEqual(self.alerts(),[notice])
         self.assertEqual(self.request("/v1/watch/notifications/read",{"id":notice["id"]})[0],200)
         self.stop();self.start()
@@ -182,6 +284,8 @@ class PersonalHTTP(unittest.TestCase):
         rows=self.alerts();self.assertEqual(len(rows),2)
         self.assertEqual(rows[0]["title"],"Failed: Import image bad.png")
         self.assertNotEqual(rows[0]["id"],notice["id"])
+        self.assertEqual(rows[0]["body"],"Failed in current session")
+        self.assertEqual(next(n for n in rows if n["id"]==notice["id"])["body"],"Previous session; task details unavailable")
     def test_task_alert_opt_out_and_storage_retry(self):
         self.post("task-alerts",{"enabled":False,"confirm":False},403)
         self.post("task-alerts",{"enabled":False,"confirm":True})
@@ -204,6 +308,36 @@ class PersonalHTTP(unittest.TestCase):
         self.assertEqual(code,200,res)
         self.assertEqual(self.terminal(tid)["state"],"cancelled")
         self.assertEqual(len(self.alerts()),1)
+    def test_task_archive_waits_for_terminal_receipts(self):
+        record=self.g.personal.reminders.record_task
+        def unavailable(*args):raise sqlite3.OperationalError("fixture unavailable")
+        self.g.personal.reminders.record_task=unavailable
+        body={"request_id":"after-backlog","kind":"generate","name":"third.txt","steps":1}
+        with patch("gateway.rio_gateway.MAX_TASKS",2):
+            try:
+                for name in ("first.txt","second.txt"):
+                    tid=self.task(name,"generate")
+                    self.assertEqual(self.terminal(tid)["state"],"completed")
+                    end=time.monotonic()+2
+                    while tid in self.g.live_workers and time.monotonic()<end:time.sleep(.005)
+                    self.assertNotIn(tid,self.g.live_workers)
+                # Bound resident tasks, but do not discard a terminal event
+                # whose durable notification/hook records have not been accepted.
+                self.assertEqual(self.request("/v1/tasks",body),
+                    (429,{"ok":False,"error":"task_alert_backlog"}))
+                self.assertEqual(len(self.g.tasks),2)
+                self.assertFalse(self.g.task_alerted)
+            finally:self.g.personal.reminders.record_task=record
+            # The original request was never dispatched; it is safe to retry.
+            code,res=self.request("/v1/tasks",body)
+            self.assertEqual(code,201,res)
+            self.assertEqual(self.terminal(res["task_id"])["state"],"completed")
+            self.assertNotIn(1,self.g.tasks)
+            self.assertEqual(self.g.task_record(1)["state"],"completed")
+            titles={n["title"] for n in self.alerts()}
+            self.assertEqual(titles,{"Completed: Generate first.txt",
+                "Completed: Generate second.txt","Completed: Generate third.txt"})
+            self.assertEqual(len(self.alerts()),3)
     def test_task_and_manual_reminders_share_quota(self):
         rem=self.g.personal.reminders
         for i in range(10):rem.record_task("test",{"id":i,"state":"completed","title":"Task "+str(i)})
@@ -252,6 +386,34 @@ class PersonalHTTP(unittest.TestCase):
         self.post("context/preview",prompt,404)
 
 class LegacyMigration(unittest.TestCase):
+    def test_legacy_task_receipts_preserve_identity_without_claiming_availability(self):
+        from gateway.personal_context import Reminders
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);db=sqlite3.connect(root/"reminders.sqlite3")
+            db.execute("CREATE TABLE task_events (id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,due INTEGER NOT NULL,delivered INTEGER,read_at INTEGER)")
+            old_id=PREFIX+"task."+"a"*32
+            auto_id=PREFIX+"task.auto."+"b"*32
+            db.executemany("INSERT INTO task_events VALUES(?,?,?,?,?,?)",[
+                (old_id,"Completed: Old task","Result ready in Tasks",100,100,None),
+                (auto_id,"Reminder","Automation body",100,100,100)])
+            db.commit();db.close()
+            rem=Reminders(root,clock=lambda:200,run_id="run-current")
+            rows={n["id"]:n for n in rem.notices()}
+            self.assertEqual(rows[old_id]["body"],"Session unknown; task details unavailable")
+            self.assertEqual(rows[auto_id]["body"],"Automation body")
+            self.assertTrue(rem.acknowledge(old_id)["read"])
+            # Rollback keeps the original table shape and old INSERT syntax.
+            with rem.conn() as c:
+                c.execute("INSERT INTO task_events VALUES(?,?,?,?,NULL,NULL)",(PREFIX+"task."+"c"*32,"Old gateway receipt","Result ready in Tasks",200))
+            self.assertTrue(rem.record_task("run-current",{"id":1,"title":"Current task","state":"completed"}))
+            current=next(n for n in rem.notices() if n["title"]=="Completed: Current task")
+            self.assertEqual(current["body"],"Completed in current session")
+            with rem.conn() as c:
+                c.execute("DELETE FROM task_events WHERE id=?",(current["id"],))
+                self.assertIsNone(c.execute("SELECT run_id FROM task_event_sessions WHERE id=?",(current["id"],)).fetchone())
+            reopened=Reminders(root,clock=lambda:200,run_id="run-next")
+            self.assertTrue(next(n for n in reopened.notices() if n["id"]==old_id)["read"])
+
     def test_legacy_table_read_and_type_upgrade(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);db=sqlite3.connect(root/"memory.sqlite3")

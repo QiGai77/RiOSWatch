@@ -2,14 +2,13 @@
 import hashlib
 import hmac
 import json
-import os
 import re
 
 from .registry import ACTIONS, ConnectorRegistry, ConnectorError, SCOPES, MAX_OUTPUT_BYTES
 if __package__ and "." in __package__:
-    from ..rio_gateway import APIError, checked_id
+    from ..rio_gateway import APIError, checked_id, STATES, publish_verified_artifact
 else:
-    from rio_gateway import APIError, checked_id
+    from rio_gateway import APIError, checked_id, STATES, publish_verified_artifact
 
 _LABELS = {
     "github.repos": "Read GitHub repos",
@@ -98,7 +97,7 @@ def _validate_approval(gateway, proposal):
 def _worker(gateway, registry, tid, action, params, taskdir):
     # A queued cancellation prevents the request. Once a bounded HTTPS GET has
     # been sent, cancellation suppresses result publication but cannot recall it.
-    mcp=action=="mcp.call"
+    mcp=action=="mcp.call";mcp_result_received=False
     part = taskdir / (".mcp-result.part" if mcp else ".connector-result.part")
     final = taskdir / ("mcp-result.json" if mcp else "connector-result.json")
     try:
@@ -106,14 +105,21 @@ def _worker(gateway, registry, tid, action, params, taskdir):
             return
         with gateway.cv:
             task = gateway.tasks[tid]
-            if task["state"] == "cancelled":
+            if task["state"] not in STATES or gateway.closing:
                 return
             task.update(state="running",progress=10,subtitle="Approved MCP request" if mcp else "Approved read-only request")
             gateway.bump()
         if mcp:
             def cancelled():
-                with gateway.cv:return gateway.tasks.get(tid,{}).get("state") in (None,"cancelled")
-            result=registry.invoke(params,cancelled)
+                with gateway.cv:return gateway.tasks.get(tid,{}).get("state") not in STATES
+            def claim_call():
+                with gateway.cv:
+                    task=gateway.tasks.get(tid)
+                    if not task or task["state"] not in STATES or gateway.closing:return False
+                    task["mcp_call_started"]=True
+                    return True
+            result=registry.invoke(params,cancelled,on_call=claim_call)
+            mcp_result_received=True
             if not cancelled():gateway.mcp_verified_stamp=registry.config_stamp
         else:result=registry.dispatch(action, params)
         raw = json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",",":")).encode("utf-8")
@@ -123,14 +129,11 @@ def _worker(gateway, registry, tid, action, params, taskdir):
             return
         with gateway.cv:
             task = gateway.tasks[tid]
-            if task["state"] == "cancelled":
+            if task["state"] not in STATES:
                 return
             # The path is fixed, never model-provided. Atomic publication only
             # while holding the state lock; no partial artifact on failure.
-            fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as out:
-                out.write(raw)
-            part.replace(final)
+            publish_verified_artifact(final,raw,private_part=part)
             gateway.attachments[tid] = {"id":tid, "task_id":tid, "is_image":False,
                                         "name":final.name,"size":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),
                                         "mime":"application/json"}
@@ -141,7 +144,7 @@ def _worker(gateway, registry, tid, action, params, taskdir):
         # in UI error text / logs.
         with gateway.cv:
             task = gateway.tasks[tid]
-            if task["state"] != "cancelled":
+            if task["state"] in STATES:
                 message = {"connector_reauth_required":"Connector reauthorization required",
                            "connector_scope_denied_or_rate_limit":"Connector scope denied or rate limit",
                            "connector_rate_limit":"Connector rate limit",
@@ -149,11 +152,12 @@ def _worker(gateway, registry, tid, action, params, taskdir):
                            "mcp_tool_schema_changed":"MCP tool schema changed",
                            "mcp_sdk_not_installed":"MCP SDK not installed",
                            "mcp_timeout":"MCP request timed out"}.get(getattr(exc,"code",None),"MCP request failed" if mcp else "Connector read failed")
-                task.update(state="failed",progress=0,subtitle=message)
+                if mcp and (getattr(exc,"outcome_unconfirmed",False) or mcp_result_received):
+                    task.update(state="failed",progress=0,subtitle="MCP result unconfirmed; check locally",outcome_unconfirmed=True)
+                else:
+                    if mcp and not task.get("mcp_call_started"):message+=" before tool call"
+                    task.update(state="failed",progress=0,subtitle=message)
                 gateway.bump()
-    finally:
-        try: part.unlink(missing_ok=True)
-        except OSError: pass
 
 
 def submit_approved_connector(gateway, proposal):
@@ -191,6 +195,7 @@ def submit_approved_connector(gateway, proposal):
         except OSError: raise APIError(503,"task_workspace_unavailable") from None
         gateway.tasks[tid] = {"id":tid,"kind":"document","state":"queued","progress":0,
                          "title":"MCP: "+params["target"].split(":",1)[0] if action=="mcp.call" else "Connector: "+action,"subtitle":"Approved MCP queued" if action=="mcp.call" else "Approved read queued","shots":0,"files":0}
+        if action=="mcp.call":gateway.tasks[tid]["mcp_call_started"]=False
         gateway.bump()
         gateway._start_worker(tid,_worker,gateway,registry,tid,action,params,taskdir)
         return {"ok":True,"task_id":tid}

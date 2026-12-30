@@ -3,7 +3,7 @@ No HTTP listener, external service, shell execution, or arbitrary path supplied 
 Caller MUST authenticate the owner and verify X-RIO-Session before invoking methods.
 """
 from __future__ import annotations
-import hashlib,hmac,io,json,os,re,secrets,shutil,signal,sqlite3,stat,subprocess,tempfile,time,xml.etree.ElementTree as ET,zipfile
+import hashlib,hmac,io,json,os,re,secrets,shutil,signal,sqlite3,stat,subprocess,tempfile,time,weakref,xml.etree.ElementTree as ET,zipfile
 from collections import OrderedDict
 from contextlib import closing
 from dataclasses import dataclass
@@ -36,11 +36,18 @@ def realdir(root):
     p=Path(root).resolve(strict=True)
     if not p.is_dir():raise PreviewError("invalid_root")
     return p
-def open_relative(root,parts, directory=False):
+def open_relative(root,parts, directory=False, *, root_identity=None):
     """Use no-follow directory FDs, not path-prefix comparison; Linux target."""
     if not hasattr(os,"O_NOFOLLOW"):raise PreviewError("strict_path_unsupported",503)
-    fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    except OSError:raise PreviewError("source_unavailable",404) from None
     try:
+        if root_identity is not None:
+            # A newly renamed directory at the same path was not the root
+            # originally authorized by the owner. Validate the opened FD, not
+            # a separate path stat that could race replacement.
+            st=os.fstat(fd)
+            if (st.st_dev,st.st_ino)!=root_identity:raise PreviewError("source_unavailable",404)
         for i,part in enumerate(parts):
             check_name(part)
             last=i==len(parts)-1
@@ -63,7 +70,17 @@ class Explorer:
     def __init__(self,root,epoch):
         if type(epoch)is not int or epoch<=0:raise PreviewError("bad_epoch")
         self.root=realdir(root);self.epoch=epoch;self.secret=secrets.token_bytes(32);self.nodes=OrderedDict()
+        fd=open_relative(self.root,(),True)
+        try:
+            st=os.fstat(fd);self.root_identity=(st.st_dev,st.st_ino)
+        except BaseException:
+            os.close(fd);raise
+        # Retain the original directory inode for the session. Otherwise a
+        # deleted root's inode could be reused and pass an identity check.
+        self._root_guard=weakref.finalize(self,os.close,fd)
         self.root_id=self._id((),True)
+    def close(self):
+        self._root_guard()
     def _id(self,parts,is_dir):
         key=hmac.new(self.secret,json.dumps([parts,is_dir],ensure_ascii=False).encode(),hashlib.sha256).hexdigest()[:32]
         if key not in self.nodes:
@@ -76,6 +93,7 @@ class Explorer:
         return key
     def _node(self,epoch,node,want_dir):
         if epoch!=self.epoch:raise PreviewError("session_mismatch",409)
+        if not self._root_guard.alive:raise PreviewError("source_unavailable",404)
         record=self.nodes.get(node) if isinstance(node,str) else None
         if not record or record[1]!=want_dir:raise PreviewError("node_not_found",404)
         self.nodes.move_to_end(node)
@@ -83,7 +101,7 @@ class Explorer:
     def list(self,epoch,node,page=0,limit=8):
         parts=self._node(epoch,node,True)
         if type(page)is not int or page<0 or type(limit)is not int or not 1<=limit<=12:raise PreviewError("bad_page")
-        fd=open_relative(self.root,parts,True);rows=[]
+        fd=open_relative(self.root,parts,True,root_identity=self.root_identity);rows=[]
         try:
             with os.scandir(fd) as it:
                 scanned=0
@@ -109,7 +127,7 @@ class Explorer:
     def open(self,epoch,node):
         parts=self._node(epoch,node,False)
         if not parts or kind(parts[-1])=="unsupported":raise PreviewError("unsupported_format",415)
-        return open_relative(self.root,parts),parts[-1]
+        return open_relative(self.root,parts,root_identity=self.root_identity),parts[-1]
 
 def _decode_rels_xml(raw):
     if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
@@ -321,8 +339,20 @@ class PreviewStore:
     def summary(self,epoch,task,aid,max_chars=240):
         r=self._record(epoch,task,aid)
         raw_text=""
-        if r.kind in ("text","code","sheet") and r.text:
-            raw_text=" ".join(str(x) for x in r.text[0])
+        if r.kind in ("text","code") and r.text:
+            # Summary extracts the immutable source text rather than joining
+            # visual wrap lines, which would corrupt checksums and identifiers.
+            raw_text=r.source.read_text(encoding="utf-8-sig")
+        elif r.kind=="sheet" and r.text:
+            # A sheet page is a structured table, not a list of text lines.
+            # Extract actual cell values/formula strings with row/column labels,
+            # never the internal dictionary keys or calculated guesses.
+            first=r.text[0]
+            tokens=[first["title"]]
+            for row,values in enumerate(first["values"],first["row"]):
+                for col,value in zip(first["columns"],values):
+                    if value:tokens.append(f"{col}{row}: {value}")
+            raw_text=" | ".join(tokens)
         elif r.kind in ("pdf","word","slides") and r.pages>0:
             with fitz.open(r.rendered) as doc:
                 raw_text=doc[0].get_text("text") or ""

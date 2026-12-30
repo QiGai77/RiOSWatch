@@ -1,26 +1,13 @@
 """Attach Agent v2 to the existing authenticated RiOS gateway, no new listener."""
-import json, os, re
-from ..rio_gateway import APIError, MAX_BODY
+import os, re, sqlite3
+from ..rio_gateway import APIError, decode_request_json
 from ..personal_memory import mutation_condition
-from .engine import Engine, BraveSearch, strict_object, request_id
+from .engine import Engine, BraveSearch
 from .native import install_native
 
 PREFIX="/v2/agent"
 def decode(handler):
-    if handler.headers.get("Transfer-Encoding") or handler.headers.get("Content-Type","").split(";")[0].lower()!="application/json":
-        raise APIError(415,"json_required")
-    try:
-        length=int(handler.headers.get("Content-Length",""))
-    except ValueError:raise APIError(400,"bad_length") from None
-    if not 0<length<=MAX_BODY:raise APIError(413,"body_limit")
-    try:
-        raw=handler.rfile.read(length)
-        if len(raw)!=length:raise ValueError("incomplete body")
-        def reject_constant(s):raise ValueError("nonfinite JSON")
-        fields=json.loads(raw,object_pairs_hook=strict_object,parse_constant=reject_constant)
-        if type(fields) is not dict:raise ValueError("expected object")
-        return fields
-    except (ValueError,UnicodeError):raise APIError(400,"bad_json") from None
+    return decode_request_json(handler)
 
 def install(server,*,search_key=None,engine=None):
     """Install endpoint extension on an already configured gateway server."""
@@ -69,6 +56,11 @@ def install(server,*,search_key=None,engine=None):
                 if result.get("ok") is False:status=result.get("status",400)
                 self.send_json(status,result)
             except APIError as e:self.send_json(e.status,{"ok":False,"error":e.code})
+            except sqlite3.Error:
+                # Local storage contention must be a bounded, actionable
+                # failure rather than a dropped authenticated HTTP connection.
+                code="memory_storage_unavailable" if self.path.startswith(PREFIX+"/memory") else "agent_storage_unavailable"
+                self.send_json(503,{"ok":False,"error":code})
             except (OSError,TimeoutError):self.close_connection=True
     server.RequestHandlerClass=Handler
     server.agent_v2=agent

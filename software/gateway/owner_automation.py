@@ -110,7 +110,10 @@ class Automations:
             self.terminal_interested=bool(c.execute("SELECT 1 FROM rules WHERE kind='hook' AND enabled=1 LIMIT 1").fetchone())
         self.watch_cache=None;self.wake.set()
     def list(self):
-        with self.conn() as c:
+        # Owner management requests may wait briefly for the scheduler's
+        # write transaction. Keep the short worker/watch projection deadlines
+        # unchanged, and remain below the normal HTTP client timeout.
+        with self.conn(timeout=2.) as c:
             rules=[{**{k:r[k] for k in ("id","revision","kind","title","next_due")},"config":json.loads(r["config"]),"enabled":bool(r["enabled"])} for r in c.execute("SELECT * FROM rules ORDER BY id")]
             recent=[{k:r[k] for k in ("id","rule_id","kind","title","due","missed","state","task_id","updated")} for r in c.execute("SELECT * FROM occurrences ORDER BY updated DESC,id LIMIT 16")]
             return {"rules":rules,"recent":recent}
@@ -160,19 +163,32 @@ class Automations:
         return True
     def record_terminal(self,run_id,task):
         state=task["state"]
-        if state not in ("completed","failed","cancelled") or not self.terminal_interested:return True
+        if state not in ("completed","failed","cancelled","unconfirmed"):return True
         now=int(self.clock())
+        complete=True
         with self.conn(timeout=.05) as c:
             c.execute("BEGIN IMMEDIATE")
+            # A scheduled hash has a durable receipt even when no hook is
+            # configured. Never defer its verified terminal state to polling.
             active=bool(c.execute("UPDATE occurrences SET state=?,notice_pending=1,updated=? WHERE run_id=? AND task_id=? AND state='submitted'",(state,now,run_id,task["id"])).rowcount)
+            # Only the entire hook fanout may commit. If capacity runs out
+            # halfway through, rollback all hook inserts/evictions, but keep
+            # the independently verified scheduled completion receipt.
+            c.execute("SAVEPOINT terminal_hooks")
+            hook_active=False
             for r in c.execute("SELECT * FROM rules WHERE kind='hook' AND enabled=1 ORDER BY id").fetchall():
                 cfg=json.loads(r["config"])
                 if cfg["event"]==state and cfg["match"].casefold() in task["title"].casefold():
                     clean=" ".join("".join(ch if ch.isprintable() else " " for ch in task["title"]).split())
-                    if not self._insert(c,r,run_id+":"+str(task["id"]),now,0,"hook",{"event":state,"task":clean[:64]}):return False
-                    active=True
+                    if not self._insert(c,r,run_id+":"+str(task["id"]),now,0,"hook",{"event":state,"task":clean[:64]}):
+                        c.execute("ROLLBACK TO terminal_hooks")
+                        complete=False
+                        break
+                    hook_active=True
+            c.execute("RELEASE terminal_hooks")
+            active=active or (complete and hook_active)
         if active:self.ensure_worker()
-        return True
+        return complete
     def _schedule(self):
         now=int(self.clock())
         with self.conn() as c:
@@ -219,8 +235,12 @@ class Automations:
             except Exception as exc:
                 if getattr(exc,"status",None)!=404:continue
                 t={"state":"unconfirmed"}
-            if t["state"] in ("completed","failed","cancelled","unconfirmed"):
-                with self.conn() as c:c.execute("UPDATE occurrences SET state=?,notice_pending=1,updated=? WHERE id=? AND state='submitted'",(t["state"],int(self.clock()),e["id"]))
+            # task_record returns None for an absent resident/archive record.
+            # Missing metadata cannot establish that work failed or succeeded.
+            # Settle the existing occurrence as unconfirmed; never redispatch.
+            state="unconfirmed" if t is None or t.get("outcome_unconfirmed") else t["state"]
+            if state in ("completed","failed","cancelled","unconfirmed"):
+                with self.conn() as c:c.execute("UPDATE occurrences SET state=?,notice_pending=1,updated=? WHERE id=? AND state='submitted'",(state,int(self.clock()),e["id"]))
     def _notices(self):
         # Same SQLite database as the notification feed: inserting a notice
         # and clearing its outbox bit are atomic, including across a crash.

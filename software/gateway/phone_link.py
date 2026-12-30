@@ -2,7 +2,7 @@
 from __future__ import annotations
 import argparse,copy,hashlib,hmac,ipaddress,json,os,re,secrets,ssl,threading,time,sqlite3,unicodedata
 from pathlib import Path
-from gateway.rio_gateway import APIError,serve_tls,provider_from_environment
+from gateway.rio_gateway import APIError,serve_tls,provider_from_environment,decode_request_json
 from services.watch_services import ServiceError
 SESSION_TTL=900;ABSOLUTE_TTL=6*3600;PAIR_TTL=300;HEARTBEAT_TTL=25;NOTICE_TTL=120;COMMAND_TTL=30
 ID=re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
@@ -136,6 +136,15 @@ class PhoneLink:
                 self.media={"state":state,"id":mid,"control":bool(acts),"app":b["package"],"title":(b["title"] if s["media_details"] else "") or "Phone media",
                     "artist":b["artist"] if s["media_details"] else "","duration_ms":b["duration_ms"],"position_ms":b["position_ms"],"volume":b["volume"],"actions":acts}
             else:check(False,"unknown_phone_event")
+            if kind in ("call","media"):
+                # A pending approval is for the previously observed exact
+                # target. Once it becomes unavailable, do not let it block a
+                # current target or revive if the old ID later reappears.
+                # Claimed commands remain unconfirmed until result/expiry.
+                for c in self.commands.values():
+                    if c["status"]=="pending":
+                        try:self.target(c["action"],c["target_id"])
+                        except APIError:c["status"]="stale"
             s["heartbeat"]=self.clock();return {"ok":True,"expires_in":int(s["expires"]-self.clock())}
     def target(self,action,target):
         if action in CALL:
@@ -282,13 +291,7 @@ def no_dup(pairs):
         o[k]=v
     return o
 def body(h):
-    check(h.headers.get("Content-Type","").split(";")[0].lower()=="application/json" and not h.headers.get("Transfer-Encoding"),"json_required",415)
-    try:n=int(h.headers.get("Content-Length",""))
-    except ValueError:raise APIError(400,"bad_length") from None
-    check(0<n<=4096,"body_limit",413);raw=h.rfile.read(n);check(len(raw)==n)
-    try:o=json.loads(raw,object_pairs_hook=no_dup,parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
-    except (ValueError,UnicodeError):raise APIError(400,"bad_json") from None
-    check(isinstance(o,dict));return o
+    return decode_request_json(h,4096,"json_required")
 def install(server,pair_token):
     g=server.gateway;check(not hasattr(g,"phone_link") and pair_token!=g.token,"phone_token_must_be_separate")
     link=PhoneLink(pair_token);g.phone_link=link;g.watch=PhoneWatch(g.watch,link,g.personal.reminders)
@@ -330,11 +333,17 @@ def install(server,pair_token):
                     check(g.auth(self.headers.get("X-RIO-Watch-Auth","")),"watch_auth_required",401)
                     if method=="GET" and path=="/v1/phone/relay/snapshot":
                         r=g.snapshot()
-                    elif method=="POST" and path=="/v1/phone/relay/plan":
-                        r=g.planner.plan(body(self))
-                    elif method=="POST" and path=="/v1/phone/relay/plan/async":
-                        r=g.planner.plan_async(body(self))
-                        if r.get("status")=="accepted":
+                    elif method=="POST" and path in ("/v1/phone/relay/plan","/v1/phone/relay/plan/async"):
+                        payload=body(self)
+                        # On a weak link, reading a fragmented body may outlive
+                        # revoke or lease/heartbeat expiry. Check authority at
+                        # admission of the complete request, not just headers.
+                        # Do not hold the phone lock during inference/dispatch.
+                        with link.lock:
+                            s=link.auth(token,sid)
+                            check(s.get("watch_relay") is True,"phone_relay_not_authorized",403)
+                        r=g.planner.plan_async(payload) if path.endswith("/async") else g.planner.plan(payload)
+                        if path.endswith("/async") and r.get("status")=="accepted":
                             self.send_json(202,r);return
                     elif method=="GET" and (m:=re.fullmatch(r"/v1/phone/relay/plan/async/([A-Za-z0-9_.-]{1,80})",path)):
                         r=g.planner.plan_async_status(m[1],g.epoch)

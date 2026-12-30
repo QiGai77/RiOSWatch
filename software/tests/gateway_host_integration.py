@@ -90,8 +90,8 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
         assert (root/"native-skills.png").stat().st_size>1000
         run(["assert-online 1","assert-automations 1 1","hold 233 180 700","assert-page APPS","tap 302 421","tap 302 421","tap 302 421","tap 302 421","tap 321 255","assert-page APP_DETAIL","assert-app AUTOMATIONS","snapshot native-automations.png"],"automations")
         assert (root/"native-automations.png").stat().st_size>1000
-        a=req("/v1/tasks",{"name":"report.txt","kind":"generate","steps":20,"request_id":"task-a"})["task_id"]
-        b=req("/v1/tasks",{"name":"cancel.txt","kind":"generate","steps":20,"request_id":"task-b"})["task_id"]
+        a=req("/v1/tasks",{"name":"report.txt","kind":"generate","steps":20,"request_id":"task-a"},epoch=epoch)["task_id"]
+        b=req("/v1/tasks",{"name":"cancel.txt","kind":"generate","steps":20,"request_id":"task-b"},epoch=epoch)["task_id"]
         req("/v1/actions",{"request_id":"pause-a","session_epoch":epoch,"task_id":a,"action":"pause"})
         wait(a,"paused")
         run(["assert-online 1","assert-tasks 2",f"assert-task-state {a} PAUSED","dispatch TASKS",f"dispatch SELECT_TASK {a}","plus","gateway-sync","gateway-sync",f"assert-task-state {a} RUNNING",f"dispatch SELECT_TASK {b}","minus","gateway-sync","gateway-sync",f"assert-task-state {b} CANCELLED","snapshot native-tasks.png"],"control")
@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
         # Actual LVGL frame from the above run (not a captured private desktop).
         png=root/"work"/"inbox"/"watch.png"
         png.write_bytes((root/"native-tasks.png").read_bytes())
-        img=req("/v1/tasks",{"name":"watch.png","kind":"image","steps":1,"request_id":"image"})["task_id"]
+        img=req("/v1/tasks",{"name":"watch.png","kind":"image","steps":1,"request_id":"image"},epoch=epoch)["task_id"]
         wait(img,"completed")
         shot=next(x for x in req("/v1/snapshot")["attachments"] if x["task_id"]==img)
         preview=req(f"/v1/tasks/{img}/attachments/{shot['id']}/preview",epoch=epoch)

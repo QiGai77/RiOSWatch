@@ -10,7 +10,7 @@ from pathlib import Path
 if __package__ in (None,""):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from gateway.rio_gateway import (checked_id, Gateway, Handler, RiOSServer, RiOSTLSServer, APIError, MAX_FILE, MAX_BODY, validate_png,
-    provider_from_environment)
+    provider_from_environment, REQUEST, STATES, publish_verified_artifact, discard_owned_artifact, decode_request_json)
 from gateway.agent_planner import Planner, Proposal, MAX_PROPOSALS, unique_dict
 from companion.connect.gateway_client import ConnectClient, ConnectRef, CompanionClientError
 
@@ -89,23 +89,31 @@ def validate_direct(kind,p,workspace,camera_package=None):
     return scope
 
 class ConnectPlanner(Planner):
+    _connect_revoked=False
+
     def request_connect(self,data):
         problem(isinstance(data,dict) and set(data)=={"request_id","session_epoch","kind","params"},"bad_fields")
         self._epoch(data["session_epoch"])
-        problem(isinstance(self.companion,ConnectClient) and not self.companion._disconnected,"connect_offline",503)
         kind,params=data["kind"],data["params"]
-        try:self.companion.status_info()
-        except CompanionClientError:raise APIError(503,"connect_offline") from None
-        scope=validate_direct(kind,params,self.companion.workspace(),self.companion.camera_package())
-        problem(kind in self.companion.capabilities(),"connect_capability_unavailable",503)
         rid=data["request_id"]
+        problem(not isinstance(rid,str) or not re.fullmatch(r"personal-[a-f0-9]{48}",rid),"reserved_personal_scope")
         signature=canon(["connect",data])
         with self.lock:
+            # Delivery retries and request conflicts are local operations, not
+            # dependent on a second successful round trip to the companion.
             replay=self._request(rid,signature)
             if replay is not None:
                 replay["proposal"]=self._current(replay["proposal"]["id"])
                 return replay
-            try:
+        try:
+            problem(isinstance(self.companion,ConnectClient) and not self.companion._disconnected and not self._connect_revoked,"connect_offline",503)
+            try:self.companion.status_info()
+            except CompanionClientError:raise APIError(503,"connect_offline") from None
+            scope=validate_direct(kind,params,self.companion.workspace(),self.companion.camera_package())
+            problem(kind in self.companion.capabilities(),"connect_capability_unavailable",503)
+            with self.lock:
+                problem(not self.requests.cancelled(rid),"plan_cancelled",409)
+                problem(not self._connect_revoked and not self.companion._disconnected,"connect_offline",503)
                 if self.busy or any(self._current(pid)["state"]=="pending" for pid in self.proposals):
                     raise APIError(409,"approval_pending")
                 self._make_proposal_room()
@@ -119,29 +127,41 @@ class ConnectPlanner(Planner):
                 self.states[pid]="pending";self.plan_ids[pid]=rid
                 reply={"ok":True,"text":"Review this action, then approve separately on the paired device.","proposal":self._current(pid)}
                 self.requests[rid]=(signature,copy.deepcopy(reply))
-            except APIError as e:
-                # Retryable local busy condition executes nothing.
+        except APIError:
+            with self.lock:
+                # Cancellation wins over a concurrent offline/validation error.
+                if self.requests.cancelled(rid):raise APIError(409,"plan_cancelled") from None
                 self.requests.pop(rid,None)
-                raise e
+            raise
         self._notify()
         return reply
 
+    @staticmethod
+    def _direct_kind_params(message):
+        msg=message.strip()
+        kind_params=DIRECT.get(msg.lower().rstrip("。.!！"))
+        if msg.startswith("connect "):
+            try:
+                obj=json.loads(msg[8:],object_pairs_hook=unique_dict,parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+                if not isinstance(obj,dict) or set(obj)!={"kind","params"}:raise ValueError
+                kind_params=(obj["kind"],obj["params"])
+            except (ValueError,TypeError):
+                raise APIError(400,"bad_connect_command") from None
+        return kind_params
+
+    def requires_provider(self,message):
+        return self._direct_kind_params(message) is None and super().requires_provider(message)
+
     def plan(self,data):
         # Voice transport already sends the recognized user turn to /v1/plan.
-        # Direct exact phrases can be recognized without a model. No model output
-        # is permitted to fabricate an argv, file path or screen coordinate.
+        # Exact phrases do not need a model and never fabricate a target.
         if isinstance(data,dict) and isinstance(data.get("message"),str):
-            msg=data["message"].strip()
-            kind_params=DIRECT.get(msg.lower().rstrip("。.!！"))
-            if msg.startswith("connect "):
-                try:
-                    obj=json.loads(msg[8:],object_pairs_hook=unique_dict,parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
-                    if not isinstance(obj,dict) or set(obj)!={"kind","params"}:raise ValueError
-                    kind_params=(obj["kind"],obj["params"])
-                except (ValueError,TypeError):
-                    raise APIError(400,"bad_connect_command") from None
+            kind_params=self._direct_kind_params(data["message"])
             if kind_params:
                 problem(set(data)<= {"message","request_id","session_epoch","conversation_id"},"bad_fields")
+                cid=data.get("conversation_id","default")
+                problem(isinstance(cid,str) and REQUEST.fullmatch(cid),"bad_message")
+                problem(not re.fullmatch(r"personal-[a-f0-9]{48}",cid),"reserved_personal_scope")
                 return self.request_connect({"request_id":data.get("request_id"),"session_epoch":data.get("session_epoch"),
                     "kind":kind_params[0],"params":kind_params[1]})
         return super().plan(data)
@@ -150,12 +170,15 @@ class ConnectPlanner(Planner):
         changed=False
         cancel_ids=[]
         with self.lock:
+            # Close the local admission gate before revocation goes over the wire.
+            self._connect_revoked=True
             for pid,p in self.proposals.items():
                 if (p.action in CONNECT_KINDS or p.action=="build.project") and self.states[pid]=="pending":
                     self.states[pid]="cancelled";changed=True
                     source=self.plan_ids.get(pid)
                     if source:
                         self.requests.cancel(source)
+                        self._retire_plan_notice_locked(source)
                         cancel_ids.append(source)
         if changed:self._notify()
         cancel_provider=getattr(self.provider,"cancel_request",None)
@@ -194,6 +217,18 @@ class ConnectGateway(Gateway):
         self.planner=ConnectPlanner(self,provider=planner_provider,companion=client)
 
     def disconnect_connect(self):
+        # Fence active workers and late registrations before the revocation
+        # round trip. Never hold a local state lock across the network call.
+        with self.cv:
+            self.companion_revoked=True
+            changed=False
+            for tid,job in self.companion_jobs.items():
+                task=self.tasks.get(tid)
+                if task is not None and task["state"] in ("queued","running","paused") and not job["stop"]:
+                    job["stop"]=True
+                    task["subtitle"]="Stop requested; awaiting companion"
+                    changed=True
+            if changed:self.bump()
         self.planner.cancel_pending_connect()
         # Stop active jobs using the paired companion's session revoke. Keep
         # already delivered owner-authorized artifacts as normal local results.
@@ -203,9 +238,21 @@ class ConnectGateway(Gateway):
     def _companion_worker(self,task_id,ref,client,taskdir):
         if not isinstance(ref,ConnectRef):
             return Gateway._companion_worker(self,task_id,ref,client,taskdir)
-        execution_sent=False;stop_sent=False;deadline=time.monotonic()+260
-        def publish(state,subtitle,progress=-1):
-            return self._publish_companion_task(task_id,state,subtitle,progress)
+        execution_sent=False;execution_observed=False;verified_terminal=None;stop_sent=False;deadline=time.monotonic()+260
+        def publish(state,subtitle,progress=-1,*,outcome_unconfirmed=False):
+            return self._publish_companion_task(task_id,state,subtitle,progress,outcome_unconfirmed=outcome_unconfirmed)
+        def interrupted(timeout=False):
+            # A verified failure/cancellation remains authoritative even if
+            # its optional full output cannot be fetched. A success without
+            # a verified artifact cannot be presented as completed.
+            if verified_terminal=="failed":
+                publish("failed","Connect reported failure; output unavailable")
+            elif verified_terminal=="cancelled":
+                publish("cancelled","Connect cancelled; output unavailable")
+            elif execution_sent or execution_observed or verified_terminal=="succeeded":
+                publish("failed","Connect result unconfirmed; "+("status timeout" if timeout else "check locally"),outcome_unconfirmed=True)
+            else:
+                publish("failed","Connect "+("status timeout" if timeout else "unavailable")+" before execution; check locally")
         def terminal_subtitle(p):
             result=p.get("result")
             code=result.get("exit_code") if isinstance(result,dict) else None
@@ -248,31 +295,49 @@ class ConnectGateway(Gateway):
             else:
                 raw=json.dumps(result,ensure_ascii=False,indent=2).encode("utf-8");name="connect-result.json";mime="application/json"
             if len(raw)>MAX_FILE:raise APIError(413,"attachment_limit")
-            with (taskdir/name).open("xb") as f:f.write(raw)
-            attachment={"id":task_id,"task_id":task_id,"is_image":is_image,"name":name,
-                "size":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"mime":mime,**extra}
-            success=p["status"]=="succeeded"
-            terminal_state="completed" if success else "cancelled" if p["status"]=="cancelled" else "failed"
-            subtitle=terminal_subtitle(p) if kind=="terminal.run" else "Verified Connect result"
-            if not self._publish_companion_task(task_id,terminal_state,subtitle,100 if success else -1,attachment):
-                (taskdir/name).unlink(missing_ok=True)
+            with self.cv:
+                if self.tasks[task_id]["state"] not in STATES:return
+                info=publish_verified_artifact(taskdir/name,raw)
+                attachment={"id":task_id,"task_id":task_id,"is_image":is_image,"name":name,
+                    "size":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"mime":mime,**extra}
+                success=p["status"]=="succeeded"
+                terminal_state="completed" if success else "cancelled" if p["status"]=="cancelled" else "failed"
+                subtitle=terminal_subtitle(p) if kind=="terminal.run" else "Verified Connect result"
+                if not self._publish_companion_task(task_id,terminal_state,subtitle,100 if success else -1,attachment):
+                    discard_owned_artifact(taskdir/name,info)
         try:
             while time.monotonic()<deadline:
-                with self.cv:wants_stop=self.companion_jobs[task_id]["stop"]
+                with self.cv:
+                    if self.tasks[task_id]["state"] not in STATES or (self.closing and not execution_sent):return
+                    wants_stop=self.companion_jobs[task_id]["stop"]
                 if wants_stop and not stop_sent:
                     stop_sent=True;p=client.stop(ref)
                 else:p=client.status(ref,summary=True)
                 state=p["status"]
+                execution_observed=execution_observed or state in ("running","succeeded")
                 if state=="approved" and not execution_sent and not wants_stop:
-                    execution_sent=True
-                    if not publish("running","Local owner approved; executing"):return
+                    # Linearize the local execution claim against a watch stop.
+                    # Keep the companion network call outside the state lock.
+                    with self.cv:
+                        if self.closing:return
+                        if self.companion_jobs[task_id]["stop"]:continue
+                        execution_sent=True
+                        if not publish("running","Local owner approved; executing"):return
                     p=client.execute(ref);state=p["status"]
+                    execution_observed=execution_observed or state in ("running","succeeded")
                 if state=="succeeded" or p["kind"]=="terminal.run" and (state=="failed" or state=="cancelled" and execution_sent):
+                    with self.cv:
+                        if self.tasks[task_id]["state"] not in STATES:return
+                    verified_terminal=state
                     # A compact polling response never becomes a result artifact. Fetch the
                     # complete, independently authorized terminal snapshot once at completion.
                     if p["kind"]=="terminal.run" and "stdout" not in p:
                         p=client.status(ref)
-                        if p["status"]!=state:raise ValueError("terminal state changed")
+                        if p["status"]!=state:
+                            # Contradictory authenticated terminal snapshots
+                            # cannot establish either outcome.
+                            verified_terminal=None;execution_observed=True
+                            raise ValueError("terminal state changed")
                     attach(p);return
                 if state in ("cancelled","rejected","expired"):
                     publish("cancelled","Connect "+state);return
@@ -281,20 +346,12 @@ class ConnectGateway(Gateway):
                 if state=="running":publish("running",running_subtitle(p) if p["kind"]=="terminal.run" else "Connect executing")
                 elif state=="proposed":publish("queued","Awaiting local operator approval")
                 with self.cv:self.cv.wait(timeout=.25)
-            publish("failed","Connect status timeout; check locally")
+            interrupted(timeout=True)
         except (CompanionClientError,APIError,OSError,ValueError,KeyError,TypeError,ImportError):
-            publish("failed","Connect result unconfirmed; check locally")
+            interrupted()
 
 def read_connect_body(handler):
-    problem(not handler.headers.get("Transfer-Encoding") and handler.headers.get("Content-Type","").split(";")[0].lower()=="application/json","json_required",415)
-    try:length=int(handler.headers.get("Content-Length",""))
-    except ValueError:raise APIError(400,"bad_length") from None
-    problem(0<length<=MAX_BODY,"body_limit",413)
-    raw=handler.rfile.read(length);problem(len(raw)==length,"bad_length")
-    try:obj=json.loads(raw,object_pairs_hook=unique_dict,parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
-    except (ValueError,UnicodeError):raise APIError(400,"bad_json") from None
-    problem(isinstance(obj,dict),"bad_json")
-    return obj
+    return decode_request_json(handler,MAX_BODY,"json_required")
 
 class ConnectHandler(Handler):
     def route(self,method):
@@ -322,6 +379,7 @@ class ConnectServer(RiOSServer):
     def server_close(self):
         g=getattr(self,"gateway",None)
         if g:
+            g.begin_shutdown()
             try:g.disconnect_connect()
             except CompanionClientError:pass
         super().server_close()
@@ -330,6 +388,7 @@ class ConnectTLSServer(RiOSTLSServer):
     def server_close(self):
         g=getattr(self,"gateway",None)
         if g:
+            g.begin_shutdown()
             try:g.disconnect_connect()
             except CompanionClientError:pass
         super().server_close()
@@ -384,6 +443,7 @@ def install(server,client,planner_provider=None):
     server.RequestHandlerClass=InstalledHandler
     old_close=server.server_close
     def close():
+        g.begin_shutdown()
         try:g.disconnect_connect()
         except CompanionClientError:pass
         old_close()

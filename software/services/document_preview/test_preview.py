@@ -66,6 +66,65 @@ class Acceptance(unittest.TestCase):
                 with self.assertRaises(PreviewError):e.open(9182,rows["notes.txt"]["id"])
             finally:store.close()
 class LifecycleTests(unittest.TestCase):
+    def test_replaced_authorized_root_does_not_open_old_nodes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent=Path(tmp);approved=parent/"approved";approved.mkdir()
+            (approved/"notes.txt").write_text("approved fixture",encoding="utf-8")
+            separate=parent/"separate";separate.mkdir()
+            (separate/"notes.txt").write_text("separate fixture",encoding="utf-8")
+            explorer=Explorer(approved,123)
+            try:
+                node=explorer.list(123,explorer.root_id)["entries"][0]["id"]
+                approved.rename(parent/"retired");separate.rename(approved)
+                with self.assertRaises(PreviewError) as listing:
+                    explorer.list(123,explorer.root_id)
+                self.assertEqual(listing.exception.code,"source_unavailable")
+                with self.assertRaises(PreviewError) as opening:
+                    fd,_=explorer.open(123,node);os.close(fd)
+                self.assertEqual(opening.exception.code,"source_unavailable")
+            finally:explorer.close()
+            explorer.close() # idempotent cleanup of the retained root descriptor
+
+    def test_gateway_disabled_explorer_revokes_cached_resource_access(self):
+        import json,secrets,threading,time
+        from http.client import HTTPConnection
+        from gateway.rio_gateway import serve
+        from services.document_preview.gateway_routes import install
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);approved=root/"authorized";approved.mkdir()
+            (approved/"notes.txt").write_text("owner-approved fixture",encoding="utf-8")
+            token=secrets.token_urlsafe(32)
+            server=serve(root/"gateway",token,port=0,step_delay=.01)
+            routes=install(server,approved);worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
+            def req(path,body=None):
+                conn=HTTPConnection("127.0.0.1",server.server_port,timeout=4)
+                headers={"Authorization":"Bearer "+token,"X-RIO-Session":str(server.gateway.epoch),"Content-Type":"application/json"}
+                try:
+                    conn.request("GET" if body is None else "POST",path,None if body is None else json.dumps(body),headers)
+                    r=conn.getresponse();return r.status,json.loads(r.read())
+                finally:conn.close()
+            try:
+                code,root_info=req("/v1/documents/root");self.assertEqual(code,200)
+                code,listing=req("/v1/documents/directory/"+root_info["root_id"]);self.assertEqual(code,200)
+                code,m=req("/v1/documents/open",{"request_id":"open-before-revoke","node_id":listing["entries"][0]["id"]});self.assertEqual(code,200)
+                url=f"/v1/documents/resource/{m['task_id']}/{m['attachment_id']}/summary"
+                code,summary=req(url);self.assertEqual(code,200);self.assertIn("owner-approved fixture",summary["snippet"])
+                with routes.lock:routes.explorer=None
+                code,_=req("/v1/documents/root");self.assertEqual(code,503)
+                for target in (url,url.replace("/summary","/manifest"),url.replace("/summary","/page")):
+                    code,denied=req(target)
+                    self.assertEqual((code,denied),(503,{"ok":False,"error":"explorer_not_configured"}))
+                # Separate task attachments remain authorized by the task
+                # lifecycle, even when resource browsing is disabled.
+                (server.gateway.inbox/"source.txt").write_text("actual task fixture",encoding="utf-8")
+                code,job=req("/v1/tasks",{"request_id":"hash-after-revoke","kind":"hash","name":"source.txt","steps":1})
+                self.assertEqual(code,201);tid=job["task_id"];deadline=time.monotonic()+3
+                while time.monotonic()<deadline and server.gateway.task_record(tid)["state"]!="completed":time.sleep(.02)
+                self.assertEqual(server.gateway.task_record(tid)["state"],"completed")
+                code,summary=req(f"/v1/documents/task/{tid}/{tid}/summary")
+                self.assertEqual(code,200);self.assertIn(hashlib.sha256(b"actual task fixture").hexdigest(),summary["snippet"])
+            finally:server.shutdown();server.server_close();worker.join()
+
     def test_open_past_old_capacity_and_fenced_replay(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -147,6 +206,26 @@ class VerifyOoxmlTests(unittest.TestCase):
             verify_ooxml(z4)
 
 class DocumentSummaryTests(unittest.TestCase):
+    def test_sheet_summary_contains_real_cell_values_not_internal_keys(self):
+        from openpyxl import Workbook
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);sheet=root/"measurements.xlsx"
+            wb=Workbook();ws=wb.active;ws.title="Meter data"
+            ws.append(["Voltage","Current"]);ws.append([12.5,0.42]);ws.append(["=A2*B2","Watts"])
+            wb.save(sheet);wb.close()
+            store=PreviewStore(123)
+            try:
+                store.register(123,1,1,os.open(sheet,os.O_RDONLY),sheet.name)
+                summary=store.summary(123,1,1)
+                snippet=summary["snippet"]
+                self.assertIn("Meter data",snippet)
+                self.assertIn("Voltage",snippet);self.assertIn("12.5",snippet)
+                self.assertIn("0.42",snippet);self.assertIn("=A2*B2",snippet)
+                self.assertNotEqual(snippet,"title row columns values")
+                self.assertTrue(summary["handoff_recommended"])
+                self.assertLessEqual(len(snippet),240)
+            finally:store.close()
+
     def test_document_summary_text_and_pdf(self):
         import fitz
         from preview import PreviewStore

@@ -1,6 +1,7 @@
 """Actual localhost gateway + fake provider; no external network access."""
 import hashlib
 import json
+import os
 import tempfile
 import threading
 import time
@@ -8,7 +9,7 @@ import unittest
 from http.client import HTTPConnection
 
 from gateway.rio_gateway import APIError, serve
-from gateway.connectors import ConnectorRegistry
+from gateway.connectors import ConnectorRegistry, ConnectorError
 from gateway.connectors.native import install, submit_approved_connector
 from gateway.connectors.tests.test_registry import FakeTransport, TOKEN, GITHUB
 
@@ -107,11 +108,38 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(len(self.fake.calls),1)
         meta,raw=self.srv.gateway.attachment(tid,tid)
         self.assertEqual(meta["sha256"],hashlib.sha256(raw).hexdigest())
+        if os.name!="nt":self.assertEqual((self.srv.gateway.run/str(tid)/meta["name"]).stat().st_mode&0o777,0o600)
         self.assertEqual(json.loads(raw)["data"]["items"][0]["repo"],"fixture/repo")
         self.assertEqual(self.decide(prop)[1]["proposal"]["task_id"],tid)
         self.assertEqual(self.decide(prop,rid="other")[0],409)
         self.assertEqual(len(self.fake.calls),1)
         self.assertEqual(self.pi.finished,[("p1",True)])
+
+    def _assert_local_output_fault(self,mode):
+        from gateway.test_mcp_stdio import connector_artifact_fault
+        g=self.srv.gateway
+        _,r=self.plan();prop=r["proposal"]
+        with connector_artifact_fault(".connector-result.part","connector-result.json",mode) as seen:
+            code,r=self.decide(prop);self.assertEqual(code,200,r);tid=r["proposal"]["task_id"]
+            end=time.monotonic()+5
+            while tid in g.live_workers and time.monotonic()<end:time.sleep(.02)
+            self.assertNotIn(tid,g.live_workers)
+        self.assertEqual((len(seen),len(self.fake.calls)),(1,1))
+        result=g.task_record(tid);taskdir=g.run/str(tid)
+        try:g.attachment(tid,tid);download="ok"
+        except APIError as e:download=e.code
+        contents={f.name:f.read_bytes() for f in taskdir.iterdir()}
+        expected={".connector-result.part":b"existing private stage"} if mode=="part" else {"connector-result.json":b"existing private result"} if mode=="final" else {}
+        self.assertEqual((result["state"],result.get("outcome_unconfirmed",False),download,contents),
+                         ("failed",False,"attachment_not_found",expected))
+        self.assertEqual(self.decide(prop)[1]["proposal"]["task_id"],tid)
+        self.assertEqual(len(self.fake.calls),1)
+
+    def test_connector_short_write_is_not_completed(self):self._assert_local_output_fault("short")
+    def test_connector_corrupt_write_is_not_completed(self):self._assert_local_output_fault("corrupt")
+    def test_connector_raised_write_does_not_publish(self):self._assert_local_output_fault("raise")
+    def test_connector_existing_final_is_preserved(self):self._assert_local_output_fault("final")
+    def test_connector_existing_part_is_preserved(self):self._assert_local_output_fault("part")
 
     def test_reject_invalid_target_and_unconfigured(self):
         code,res=self.plan(message="Search another query")
@@ -152,6 +180,56 @@ class NativeTests(unittest.TestCase):
             self.assertIsNone(self.srv.gateway.attachment_record(tid))
             self.assertFalse((self.srv.gateway.run/str(tid)/"connector-result.json").exists())
         finally:finish.set()
+
+    def test_shutdown_during_read_preserves_unknown_not_late_attachment(self):
+        started,finish=threading.Event(),threading.Event()
+        real_get=self.fake.get
+        def blocked(*args):
+            started.set();finish.wait(5);return real_get(*args)
+        self.fake.get=blocked
+        try:
+            code,p=self.plan();self.assertEqual(code,200,p)
+            code,r=self.decide(p["proposal"]);self.assertEqual(code,200,r)
+            tid=r["proposal"]["task_id"];self.assertTrue(started.wait(2))
+            self.srv.shutdown();self.srv.server_close();self.thread.join(2)
+        finally:finish.set()
+        end=time.monotonic()+3
+        while tid in self.srv.gateway.live_workers and time.monotonic()<end:time.sleep(.01)
+        self.assertNotIn(tid,self.srv.gateway.live_workers)
+        t=self.srv.gateway.task_record(tid)
+        self.assertEqual(t["state"],"failed")
+        self.assertIn("unconfirmed",t["subtitle"])
+        self.assertIsNone(self.srv.gateway.attachment_record(tid))
+        self.assertFalse(list((self.srv.gateway.run/str(tid)).iterdir()))
+        self.assertEqual(len(self.fake.calls),1)
+
+    def test_watch_reauth_status_survives_late_error_and_blocks_new_read(self):
+        entered,release=threading.Event(),threading.Event()
+        calls=[]
+        def racing(*args):
+            calls.append(args[0])
+            if len(calls)==1:
+                entered.set()
+                if not release.wait(5):raise RuntimeError("fixture timeout")
+                raise ConnectorError(429,"connector_rate_limit")
+            raise ConnectorError(401,"connector_reauth_required")
+        self.fake.get=racing
+        code,p=self.plan("reauth-first");self.assertEqual(code,200,p)
+        code,r=self.decide(p["proposal"],"reauth-approve-first");self.assertEqual(code,200,r)
+        first=r["proposal"]["task_id"]
+        try:
+            self.assertTrue(entered.wait(3))
+            code,p=self.plan("reauth-second");self.assertEqual(code,200,p)
+            code,r=self.decide(p["proposal"],"reauth-approve-second");self.assertEqual(code,200,r)
+            self.state(r["proposal"]["task_id"],"failed")
+            self.assertEqual(self.req("/v1/watch/snapshot")[1]["connectors"]["github"],"reauthorize_required")
+        finally:release.set()
+        self.state(first,"failed")
+        self.assertEqual(self.req("/v1/watch/snapshot")[1]["connectors"]["github"],"reauthorize_required")
+        code,r=self.plan("reauth-third")
+        self.assertEqual((code,r["error"]),(401,"connector_reauth_required"))
+        self.assertEqual(calls,["github","github"])
+        self.assertFalse(self.srv.gateway.attachments)
 
     def test_substring_target_bypass_rejected_and_unexpected_error_fails_cleanly(self):
         self.pi.action, self.pi.target = "github.repo_search", "all"

@@ -65,6 +65,20 @@ class PlannerTest(unittest.TestCase):
         self.fixture.result={"text":"Need a filename."}
         self.assertEqual(self.plan("p4","New conversation","different")["text"],"Need a filename.")
         self.assertEqual(len(self.fixture.calls[-1]),1)
+    def test_existing_plan_replay_survives_model_disconnect(self):
+        proposal=self.plan()["proposal"]
+        self.decision(proposal,"reject","reject-offline")
+        self.fixture.endpoint=""
+        self.assertEqual(self.plan()["proposal"]["state"],"rejected")
+        self.assert_code("request_conflict",lambda:self.plan(message="Generate other.txt"))
+        self.assert_code("provider_offline",lambda:self.plan("fresh"))
+        self.assertEqual(len(self.fixture.calls),1)
+        self.assertFalse(self.g.tasks)
+        # A decision never re-opens the rejected proposal on reconnection.
+        self.fixture.endpoint="fixture-no-network"
+        self.assertEqual(self.plan()["proposal"]["state"],"rejected")
+        self.assertEqual(self.plan("fresh")["proposal"]["state"],"pending")
+        self.assertEqual(len(self.fixture.calls),2)
     def test_allowlist_not_executed_and_offline(self):
         for tool,args in [("shell",{"command":"touch x"}),("gateway_generate",{"name":"../bad","steps":1}),
                           ("gateway_generate",{"name":"sample.txt","steps":True}),("gateway_hash",{"name":"sample.txt","evil":1}),

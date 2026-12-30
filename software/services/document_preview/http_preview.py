@@ -13,6 +13,9 @@ class LocalSession:
     def open(self,d):
         manifest=self.opens.open(d)
         manifest["scope"]="explorer_preview";return manifest
+    def close(self):
+        try:self.store.close()
+        finally:self.explorer.close()
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
@@ -78,7 +81,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):self.route("POST")
 
 def serve(root,token,port=8767):
-    server=ThreadingHTTPServer(("127.0.0.1",port),Handler);server.daemon_threads=True;server.session=LocalSession(root,token);return server
+    server=ThreadingHTTPServer(("127.0.0.1",port),Handler);server.daemon_threads=True;server.session=LocalSession(root,token)
+    prior=server.server_close
+    def close():
+        try:
+            with server.session.lock:server.session.close()
+        finally:prior()
+    server.server_close=close
+    return server
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("--root",required=True);p.add_argument("--port",type=int,default=8767)
@@ -86,5 +96,5 @@ def main():
     with serve(a.root,os.getenv("RIO_PREVIEW_TOKEN",""),a.port) as server:
         print("RiOS local preview listening on 127.0.0.1:"+str(server.server_address[1]),flush=True)
         try:server.serve_forever()
-        finally:server.session.store.close()
+        finally:server.session.close()
 if __name__=="__main__":main()

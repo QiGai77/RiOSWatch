@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory(prefix="rios-svg-live-") as tmp:
         raw=req(f'/v1/tasks/{t["id"]}/attachments/{a["id"]}',epoch=snap["session_epoch"])
         assert hashlib.sha256(raw).hexdigest()==a["sha256"]
         run("reconnect-and-open-task",["assert-online 1",f"assert-task-state {t['id']} DONE","dispatch TASKS","snapshot tasks.png",f"dispatch SELECT_TASK {t['id']}","snapshot result.png",f"dispatch FILES {t['id']}",f"dispatch OPEN_ATTACHMENT {a['id']}","gateway-sync","gateway-sync","gateway-sync","gateway-sync","assert-doc document 0","snapshot file.png"])
-        b=req("/v1/tasks",{"name":"cancel-live.txt","kind":"generate","steps":20,"request_id":"live-cancel"})["task_id"]
+        b=req("/v1/tasks",{"name":"cancel-live.txt","kind":"generate","steps":20,"request_id":"live-cancel"},epoch=snap["session_epoch"])["task_id"]
         run("second-task-stop",["assert-online 1","dispatch TASKS",f"dispatch SELECT_TASK {b}","snapshot running.png","minus","gateway-sync","gateway-sync",f"assert-task-state {b} CANCELLED"])
         wait(b,"cancelled");time.sleep(.8);assert not any(x["task_id"]==b for x in req("/v1/snapshot")["attachments"])
         run("native-quiet-hours",["assert-online 1","dispatch AGENT_SETTINGS","tap 233 353","tap 233 184","tap 233 145","tap 150 217","tap 233 271","gateway-chat-sync","gateway-sync","snapshot quiet.png"])

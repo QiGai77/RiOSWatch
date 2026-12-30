@@ -70,6 +70,39 @@ class RequestLedger:
         self.cache.move_to_end(rid)
         self._trim(self.capacity)
 
+    def finish_reserved(self, rid, signature, result):
+        """Finish an already durable reservation under the owner's lock.
+
+        The terminal response is memory-only. A transient SQLite read lock
+        must not strand a provider response that has already returned.
+        Cancellation removes the reservation from this cache under the
+        same owner lock; never recreate a missing or terminal reservation.
+        """
+        prior = self.cache.get(rid)
+        if prior is None:
+            self.lookup(rid, signature)  # Preserve tombstone/expired/conflict errors.
+            raise self.error(409, "request_not_reserved")
+        if not hmac.compare_digest(self._hash(prior[0]), self._hash(signature)):
+            raise self.error(409, "request_conflict")
+        if prior[1] is not None or result is None:
+            raise self.error(409, "request_not_reserved")
+        try:
+            row = self._row(rid)
+        except sqlite3.OperationalError as exc:
+            code = getattr(exc, "sqlite_errorcode", 0)
+            if (code & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or self.cache.get(rid) is not prior:
+                raise
+        else:
+            if row is None:
+                raise self.error(409, "request_not_reserved")
+            if row[1]:
+                raise self.error(409, "plan_cancelled")
+            if not hmac.compare_digest(row[0], self._hash(signature)):
+                raise self.error(409, "request_conflict")
+        self.cache[rid] = (signature, result)
+        self.cache.move_to_end(rid)
+        self._trim(self.capacity)
+
     def _trim(self, limit):
         for key, (_, result) in list(self.cache.items()):
             if len(self.cache) <= limit:

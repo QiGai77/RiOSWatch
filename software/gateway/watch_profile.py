@@ -1,7 +1,6 @@
 """Ephemeral watch profiles. Neither bearer keys nor settings enter planner history."""
 import json
-import os
-import tempfile
+import hashlib
 import urllib.parse
 import secrets
 import re
@@ -26,17 +25,11 @@ def load_preferences(root):
     except (OSError,TypeError,ValueError):return {}
 
 def save_preferences(root,cfg):
-    root.mkdir(parents=True,exist_ok=True)
-    fd,tmp=tempfile.mkstemp(dir=str(root),prefix=".watch-pref-")
-    try:
-        try:os.fchmod(fd,0o600)
-        except (AttributeError,OSError):pass
-        with os.fdopen(fd,"w",encoding="utf-8") as f:json.dump(cfg,f,ensure_ascii=False)
-        os.replace(tmp,root/"watch-preferences.json")
-    except BaseException:
-        try:os.unlink(tmp)
-        except OSError:pass
-        raise
+    if __package__:
+        from .rio_gateway import replace_verified_json_settings
+    else:
+        from rio_gateway import replace_verified_json_settings
+    replace_verified_json_settings(root/"watch-preferences.json",cfg,".watch-pref-")
 
 def preference_style(cfg):
     lang={"zh":"Chinese","en":"English","ja":"Japanese"}[cfg["language"]]
@@ -63,78 +56,146 @@ class Compatible:
 
 
 def configure(planner, data):
-    planner._epoch(data.get("session_epoch"))
-    cid = data["conversation_id"]
-    if not isinstance(cid, str) or not re.fullmatch(r"watch-[A-Za-z0-9_-]{1,72}",cid):
-        raise ValueError("invalid scope")
-    fields = data["message"].split("\n")
-    kind = fields[0]
-    if kind in ("model","reset"):
-        with planner.lock:prior=planner.profiles.get(cid,{}).get("provider")
-        if prior and callable(getattr(prior,"expire_old",None)):prior.expire_old()
-    if kind == "model":
-        base, model, key = fields[1:]
-        candidate = Compatible(base, model, key)
-        from gateway.pi_bridge import compatible_provider
-        # Validate configuration before spawning; no silent chat-only fallback.
+    """Apply one owner-authorized profile mutation per native request ID."""
+    if __package__:
+        from .rio_gateway import APIError, REQUEST
+    else:
+        from rio_gateway import APIError, REQUEST
+    if not isinstance(data,dict) or set(data)!={"request_id","session_epoch","conversation_id","message"}:
+        raise APIError(400,"profile_rejected")
+    planner._epoch(data["session_epoch"])
+    cid=data["conversation_id"];rid=data["request_id"];message=data["message"]
+    if (not isinstance(cid,str) or not re.fullmatch(r"watch-[A-Za-z0-9_-]{1,72}",cid)
+        or not isinstance(rid,str) or not REQUEST.fullmatch(rid) or re.fullmatch(r"personal-[a-f0-9]{48}",rid)
+        or not isinstance(message,str) or not 1<=len(message)<=4096):
+        raise APIError(400,"profile_rejected")
+    # The profile contains a possible API key. Neither the replay signature
+    # cache nor its SQLite ledger should store the original message/key.
+    digest=hashlib.sha256(json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()).hexdigest()
+    signature=json.dumps(["profile",digest],separators=(",",":"))
+    with planner.lock:
+        prior=planner._request(rid,signature)
+        if prior is not None:return prior
+    try:
+        return _configure_profile(planner,cid,rid,message,signature,APIError)
+    except Exception as exc:
+        failure=exc if isinstance(exc,APIError) else APIError(400,"profile_rejected")
         with planner.lock:
-            if cid in planner.busy or len(planner.busy)>=planner.max_parallel or (cid not in planner.profiles and len(planner.profiles)>=16):raise ValueError("busy")
-            if any(planner.plan_conversations.get(pid)==cid and planner._current(pid)["state"] in ("pending","submitting") for pid in planner.proposals):raise ValueError("busy")
-            prior=planner.profiles.get(cid,{}).get("provider")
-            if prior and getattr(prior,"turns",{}):raise ValueError("busy")
-            if any(r.get("conversation_id")==cid and r["state"] in ("awaiting_approval","running") for r in planner.pi_runs.values()):raise ValueError("busy")
-            reserved=cid not in planner.profiles
-            planner.profiles.setdefault(cid,{})
-            planner.busy.add(cid)
+            if planner.requests.cancelled(rid):raise APIError(409,"plan_cancelled") from None
+            planner.requests[rid]=(signature,failure)
+        raise failure from None
+
+def _configure_profile(planner,cid,rid,message,signature,APIError):
+    fields=message.split("\n");kind=fields[0]
+    candidate=None;old=None;claimed=False;installed=False;reserved=False
+    def ensure_live():
+        if planner.requests.cancelled(rid):raise APIError(409,"plan_cancelled")
+        if planner.gateway.closing:raise APIError(503,"gateway_closing")
+    def close_provider(provider):
         try:
-            candidate=compatible_provider(planner.gateway.run,candidate)
-        except BaseException:
+            if provider and callable(getattr(provider,"close",None)):provider.close()
+        except Exception:pass
+    try:
+        with planner.lock:
+            ensure_live()
+            prior=planner.profiles.get(cid,{}).get("provider")
+        if kind in ("model","reset") and prior and callable(getattr(prior,"expire_old",None)):
+            prior.expire_old()
+        if kind=="model":
+            base,model,key=fields[1:]
+            target=Compatible(base,model,key)
+            from gateway.pi_bridge import compatible_provider
+            # Reserve only the local scope. The actual SDK connectivity probe
+            # must not hold either the planner lock or gateway condition.
+            with planner.lock:
+                ensure_live()
+                if cid in planner.busy or len(planner.busy)>=planner.max_parallel or (cid not in planner.profiles and len(planner.profiles)>=16):raise ValueError("busy")
+                if any(planner.plan_conversations.get(pid)==cid and planner._current(pid)["state"] in ("pending","submitting") for pid in planner.proposals):raise ValueError("busy")
+                prior=planner.profiles.get(cid,{}).get("provider")
+                if prior and getattr(prior,"turns",{}):raise ValueError("busy")
+                if any(r.get("conversation_id")==cid and r["state"] in ("awaiting_approval","running") for r in planner.pi_runs.values()):raise ValueError("busy")
+                reserved=cid not in planner.profiles
+                planner.profiles.setdefault(cid,{})
+                planner.busy.add(cid);claimed=True
+            candidate=compatible_provider(planner.gateway.run,target)
+        elif kind=="preferences":
+            cfg=normalized_preferences(*fields[1:])
+        elif kind=="style":
+            role,tone,voice=fields[1:]
+            if role not in ROLES or tone not in TONES or voice not in VOICES:raise ValueError("invalid preference")
+        elif fields!=["reset"]:raise ValueError("unknown setting")
+        safe="\n".join(fields[:-1] if kind=="model" else fields)
+        result={"ok":True,"engine":"local","text":safe,"proposal":None}
+        with planner.lock:
+            ensure_live()
+            if kind!="model" and (cid in planner.busy or (kind!="preferences" and cid not in planner.profiles and len(planner.profiles)>=16)):
+                raise ValueError("busy")
+            if kind=="reset":
+                if any(r.get("conversation_id")==cid and r["state"] in ("awaiting_approval","running") for r in planner.pi_runs.values()):raise ValueError("busy")
+                if any(planner.plan_conversations.get(pid)==cid and planner._current(pid)["state"] in ("pending","submitting") for pid in planner.proposals):raise ValueError("busy")
+                prior=planner.profiles.get(cid,{}).get("provider")
+                if prior and getattr(prior,"turns",{}):raise ValueError("busy")
+            if kind=="preferences":
+                # These are owner-global settings: a new watch session must
+                # not consume a provider/style slot merely to save them.
+                # plan() already projects the current global fallback.
+                save_preferences(planner.gateway.profile_dir,cfg)
+                planner.watch_preferences=cfg
+                planner.gateway.watch_voice=cfg["voice"]
+                # An explicit global Save supersedes this scope's older style
+                # override, without dropping its provider or reset generation.
+                profile=planner.profiles.get(cid)
+                if profile is not None:
+                    profile.pop("style",None)
+                    if not profile:planner.profiles.pop(cid,None)
+            else:
+                profile=planner.profiles.setdefault(cid,{})
+                if kind=="style":
+                    profile["style"]=f"Role: {role}. Tone: {tone}. Use the user’s language."
+                    planner.gateway.watch_voice=voice
+                else:
+                    planner.histories.pop(cid,None)
+                    profile["generation"]=secrets.token_hex(16)
+                    old=profile.get("provider")
+                    if kind=="model":
+                        profile["provider"]=candidate
+                        planner.watch_model_cid=cid
+                        installed=True
+                    else:
+                        profile.pop("provider",None)
+                        if planner.watch_model_cid==cid:planner.watch_model_cid=None
+            # Linearize the mutation and receipt against /v1/plan/cancel.
+            planner.requests[rid]=(signature,result.copy())
+            if claimed:
+                planner.busy.discard(cid);claimed=False
+        close_provider(old)
+        return result
+    finally:
+        if claimed:
             with planner.lock:
                 planner.busy.discard(cid)
-                if reserved:planner.profiles.pop(cid,None)
-            raise
-    elif kind == "preferences":
-        cfg=normalized_preferences(*fields[1:])
-    elif kind == "style":
-        role, tone, voice = fields[1:]
-        if role not in ROLES or tone not in TONES or voice not in VOICES:
-            raise ValueError("invalid preference")
-    elif fields != ["reset"]:
-        raise ValueError("unknown setting")
-    old=None
-    with planner.lock:
-        if kind=="model":planner.busy.discard(cid)
-        elif cid in planner.busy or (cid not in planner.profiles and len(planner.profiles)>=16):
-            raise ValueError("busy")
-        if kind=="reset":
-            if any(r.get("conversation_id")==cid and r["state"] in ("awaiting_approval","running") for r in planner.pi_runs.values()):raise ValueError("busy")
-            if any(planner.plan_conversations.get(pid)==cid and planner._current(pid)["state"] in ("pending","submitting") for pid in planner.proposals):raise ValueError("busy")
-            prior=planner.profiles.get(cid,{}).get("provider")
-            if prior and getattr(prior,"turns",{}):raise ValueError("busy")
-        profile = planner.profiles.setdefault(cid, {})
-        if kind == "preferences":
-            save_preferences(planner.gateway.profile_dir,cfg)
-            planner.watch_preferences=cfg
-            profile["style"]=preference_style(cfg)
-            planner.gateway.watch_voice=cfg["voice"]
-        elif kind == "style":
-            profile["style"] = f"Role: {role}. Tone: {tone}. Use the user’s language."
-            planner.gateway.watch_voice = voice
-        else:
-            planner.histories.pop(cid, None)
-            profile["generation"]=secrets.token_hex(16)
-            old=profile.get("provider")
-            if kind == "model":
-                profile["provider"] = candidate
-                planner.watch_model_cid=cid
-            else:
-                profile.pop("provider", None)
-                if planner.watch_model_cid==cid:planner.watch_model_cid=None
-    if old and callable(getattr(old,"close",None)):old.close()
-    safe = "\n".join(fields[:-1] if kind=="model" else fields)
-    return {"ok":True, "engine":"local", "text":safe, "proposal":None}
+                if reserved and not installed:planner.profiles.pop(cid,None)
+        if candidate is not None and not installed:close_provider(candidate)
 
 def configure_action(planner, data):
+    """Bind the entire authenticated watch mutation to one request receipt.
+
+    A lost HTTP response may be retried after another setting or deletion.
+    Return the original receipt rather than reapplying an old mutation or
+    allowing the same request ID to acquire different authority.
+    """
+    from gateway.rio_gateway import APIError
+    if not isinstance(data,dict):raise ValueError("invalid watch action")
+    planner._epoch(data.get("session_epoch"))
+    def work():
+        if planner.gateway.closing:raise APIError(503,"gateway_closing")
+        try:return _configure_action(planner,data)
+        except APIError:raise
+        except Exception:raise APIError(400,"watch_action_rejected") from None
+    return planner.gateway._idempotent("watch_action",data,work)
+
+
+def _configure_action(planner, data):
     """Narrow authenticated owner-watch commands. No freeform execution or model.
     The native Save button is explicit consent; replay IDs are deterministic.
     """
@@ -156,7 +217,7 @@ def configure_action(planner, data):
         existing=next((r for r in personal.automations.list()["rules"] if r["id"]==rule_id),None)
         if existing is not None:
             config=existing["config"]
-            if existing["title"]!=title or config["interval_s"]!=86400 or config["action"]!={"kind":"reminder"}:
+            if existing["title"]!=title or config["interval_s"]!=86400 or config["action"]!={"kind":"reminder"} or (config["first_due"]+offset*60)%86400!=minute*60:
                 raise ValueError("request conflict")
         else:
             now=int(time.time());local=now+offset*60

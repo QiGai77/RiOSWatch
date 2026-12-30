@@ -5,14 +5,15 @@ plans and retries) needs an exact digest approval. Model outputs are file conten
 not tool calls. No implicit network traffic, shell, or provider-side file upload.
 """
 from __future__ import annotations
-import copy, hashlib, hmac, html, io, json, os, re, secrets, threading, time, urllib.request, urllib.parse
+import copy, hashlib, hmac, html, io, json, os, re, secrets, sqlite3, threading, time, urllib.request, urllib.parse
 import urllib.error, zipfile, http.client
 from pathlib import Path
 from xml.sax.saxutils import escape
-from ..rio_gateway import APIError, MAX_TASKS, MAX_ACTIVE, STATES, checked_name, checked_id, safe_open, NoRedirect
+from ..rio_gateway import APIError, MAX_TASKS, MAX_ACTIVE, STATES, checked_name, checked_id, safe_open, NoRedirect, publish_verified_artifact, publish_json_archive, provider_response_length
 from ..lifecycle import RequestLedger
 from ..personal_memory import Memory, MEMORY_ID
 
+PROPOSAL_TTL_SECONDS=180
 MAX_STEPS=6
 MAX_PROPOSALS=64
 MAX_JOB_RESULTS=32768
@@ -125,8 +126,7 @@ class BraveSearch:
             start=time.monotonic()
             with self.opener.open(req,timeout=15) as r:
                 if r.status!=200 or r.headers.get("Content-Type","").split(";")[0].lower()!="application/json":raise ValueError("provider content")
-                declared=r.headers.get("Content-Length")
-                if declared is not None and not 0<int(declared)<=524288:raise ValueError("search response size")
+                declared=provider_response_length(r.headers,524288)
                 parts=[];total=0
                 while True:
                     if time.monotonic()-start>30:raise ValueError("search timeout")
@@ -135,9 +135,11 @@ class BraveSearch:
                     total+=len(chunk)
                     if total>524288:raise ValueError("search response limit")
                     parts.append(chunk)
-                if not total or (declared is not None and total!=int(declared)):raise ValueError("incomplete search response")
+                if not total or (declared is not None and total!=declared):raise ValueError("incomplete search response")
                 raw=b"".join(parts)
-            rows=json.loads(raw).get("web",{}).get("results",[])
+            def invalid_constant(_value):raise ValueError("invalid search response number")
+            rows=json.loads(raw.decode("utf-8"),object_pairs_hook=strict_object,
+                            parse_constant=invalid_constant).get("web",{}).get("results",[])
             if not isinstance(rows,list):raise ValueError("search response")
             out=[]
             for row in rows[:count]:
@@ -152,6 +154,10 @@ class BraveSearch:
                 clean=lambda s,n:fitted(html.unescape(re.sub(r"<[^>]{0,100}>","",s)),n)
                 out.append({"title":clean(title,240),"url":u,"snippet":clean(description,900)})
             return {"provider":"Brave Search","query":query,"results":out}
+        except urllib.error.HTTPError as exc:
+            try:exc.close()
+            except OSError:pass
+            err("search_provider_error",502)
         except (ValueError,OSError,TypeError,AttributeError,TimeoutError,http.client.HTTPException):
             err("search_provider_error",502)
 
@@ -210,8 +216,8 @@ def make_docx(value):
 
 class Engine:
     """Shares gateway task IDs, lifecycle, attachments and authentication."""
-    def __init__(self,gateway,model=None,search=None,clock=time.time):
-        self.g=gateway;self.model=model or Model(gateway.provider);self.search=search or BraveSearch();self.clock=clock
+    def __init__(self,gateway,model=None,search=None,clock=time.monotonic,wall=time.time):
+        self.g=gateway;self.model=model or Model(gateway.provider);self.search=search or BraveSearch();self.clock=clock;self.wall=wall
         root=gateway.run.parent/"agent-v2"
         root.mkdir(mode=0o700,exist_ok=True)
         if root.is_symlink() or not root.is_dir():raise ValueError("invalid agent workspace")
@@ -236,22 +242,36 @@ class Engine:
         self._record(rid,sig,{"ok":False,"error":e.code,"status":e.status})
     def _public(self,p):
         out={k:p[k] for k in ("proposal_id","digest","plan","expires_at","state","retry_from","start_index","data_flows")}
-        if out["state"]=="pending" and self.clock()>=p["expires_at"]:p["state"]="expired";out["state"]="expired"
+        # expires_at is a display/audit wall timestamp, NOT an authorization clock.
+        # Pending approvals exist only in this gateway epoch. Missing deadlines
+        # must fail closed rather than revive a legacy/persisted pending record.
+        if out["state"]=="pending" and self.clock()>=p.get("_deadline",float("-inf")):
+            p["state"]="expired";out["state"]="expired"
         out["job_id"]=p.get("job_id")
         return copy.deepcopy(out)
+    def _proposal_replay(self,prior):
+        # Request identity stays immutable; the referenced proposal state does
+        # not. A reconnect must not resurrect a stale "pending" review card.
+        if prior.get("ok") is True and isinstance(prior.get("proposal"),dict):
+            prior["proposal"]=self._public(self.proposal(prior["proposal"]["proposal_id"]))
+        return prior
     def _new_proposal(self,plan,retry=None,start_index=0):
         while len(self.proposals)>=MAX_PROPOSALS:
             old=next((pid for pid,p in self.proposals.items() if self._public(p)["state"]!="pending"),None)
             if old is None:err("proposal_limit",429)
             # Persist the terminal decision so capacity cannot resurrect a proposal.
-            directory=self.g.run/"agent-v2-history";directory.mkdir(mode=0o700,exist_ok=True)
+            directory=self.g.run/"agent-v2-history"
+            target=directory/f"{old}.json"
             try:
-                with (directory/f"{old}.json").open("x",encoding="utf-8") as f:json.dump(self.proposals[old],f,ensure_ascii=False)
-            except OSError:err("proposal_archive_failed",503)
+                directory.mkdir(mode=0o700,exist_ok=True)
+                publish_json_archive(target,self.proposals[old])
+            except OSError:
+                err("proposal_archive_failed",503)
             self.proposals.pop(old)
         if any(s["op"]=="search" for s in plan["steps"][start_index:]) and not self.search.available:err("search_not_configured",503)
         if any(s["op"]=="compose" for s in plan["steps"][start_index:]) and not self.model.available:err("model_not_configured",503)
-        pid=secrets.token_hex(12);ends=int(self.clock())+180
+        pid=secrets.token_hex(12);ends=int(self.wall())+PROPOSAL_TTL_SECONDS
+        deadline=self.clock()+PROPOSAL_TTL_SECONDS
         data_flows=[]
         for i,s in enumerate(plan["steps"]):
             if i<start_index:continue
@@ -261,7 +281,7 @@ class Engine:
             elif s["op"]=="emit":data_flows.append({"step":i,"local_artifact":s["name"]})
         frozen={"proposal_id":pid,"session_epoch":self.g.epoch,"plan":plan,"expires_at":ends,"retry_from":retry,"start_index":start_index,"data_flows":data_flows}
         # Freeze caller-owned objects: later changes cannot alter approved execution.
-        encoded=canonical(frozen);p={**json.loads(encoded),"digest":sha(encoded),"state":"pending"}
+        encoded=canonical(frozen);p={**json.loads(encoded),"digest":sha(encoded),"state":"pending","_deadline":deadline}
         self.proposals[pid]=p
         return {"ok":True,"proposal":self._public(p)}
     def proposal(self,pid):
@@ -278,9 +298,7 @@ class Engine:
     def _archive_job(self,tid):
         j=self.jobs.get(tid)
         if j is None:return
-        target=self._job_path(tid);part=target.with_suffix(".tmp")
-        with part.open("w",encoding="utf-8") as f:json.dump(j,f,ensure_ascii=False)
-        part.replace(target)
+        publish_json_archive(self._job_path(tid),j)
         self.jobs.pop(tid)
 
     def _job(self,tid):
@@ -303,11 +321,21 @@ class Engine:
         if modeled:
             if data["allow_model_planning"] is not True:err("model_approval_required",403)
             string(data["request"],4096)
-            # Selected notes are intentionally sent only for this planning request.
-            mem=self.memory.select(data["memory_ids"])
         with self.g.cv:
             sig,prior=self._begin("propose",rid,data)
-            if prior is not None:return prior
+            if prior is not None:return self._proposal_replay(prior)
+        if modeled:
+            # An exact replay is a local receipt lookup, not a fresh read or
+            # disclosure of memory. For a new request, capture selected notes
+            # outside the gateway lock. Validation/storage failure before any
+            # provider call releases only this reservation for safe retry.
+            try:mem=self.memory.select(data["memory_ids"])
+            except APIError:
+                with self.g.cv:self.requests.pop(rid,None)
+                raise
+            except (sqlite3.Error,OSError):
+                with self.g.cv:self.requests.pop(rid,None)
+                err("memory_storage_unavailable",503)
         try:
             plan=validate_plan(data["workflow"]) if direct else self.model.plan(data["request"],mem,self.search.available)
             with self.g.cv:
@@ -370,8 +398,14 @@ class Engine:
             self.g.tasks[tid]={"id":tid,"kind":"code" if Path(plan["steps"][-1]["name"]).suffix.lower() in {".py",".js",".c",".cpp",".h",".ts"} else "document","state":"queued","progress":0,"title":plan["title"],"subtitle":"Approved workflow queued","shots":0,"files":0}
             job={"proposal_id":proposal_id,"plan":plan,"results":results,"error":None,"failed_step":None,"retry_count":old["retry_count"]+1 if old is not None else 0}
             self.jobs[tid]=job
+            if all(step["op"] in ("text","read","emit") for step in plan["steps"]):
+                self.g.local_workflows.add(tid)
             self.g.bump()
             self.g._start_worker(tid,self._worker,tid,taskdir)
+            # A failed thread registration is synchronous while cv is held:
+            # no workflow step has run, so preserve an exact retryable prefix.
+            if self.g.tasks[tid]["state"]=="failed":
+                job["error"]="worker_unavailable";job["failed_step"]=start_index
             return tid
     def retry(self,data):
         exact(data,("request_id","session_epoch","job_id"));self.epoch(data["session_epoch"])
@@ -379,7 +413,7 @@ class Engine:
         if type(tid) is not int:err("bad_job_id")
         with self.g.cv:
             sig,prior=self._begin("retry",rid,data)
-            if prior is not None:return prior
+            if prior is not None:return self._proposal_replay(prior)
             try:
                 job=self._job(tid)
                 if self.g.task_record(tid)["state"]!="failed" or job["failed_step"] is None or job["retry_count"]>=2:err("retry_not_available",409)
@@ -411,6 +445,8 @@ class Engine:
         try:
             for idx in range(idx,len(steps)):
                 if not self.g._ready(tid):return
+                with self.g.cv:
+                    if self.g.closing:return
                 step=steps[idx]
                 if step["op"]=="emit":
                     value=job["results"][step["input"]]
@@ -420,8 +456,8 @@ class Engine:
                     with self.g.cv:
                         t=self.g.tasks[tid]
                         while t["state"]=="paused":self.g.cv.wait()
-                        if t["state"]=="cancelled":return
-                        with (taskdir/filename).open("xb") as f:f.write(raw)
+                        if t["state"] not in STATES:return
+                        publish_verified_artifact(taskdir/filename,raw)
                         a={"id":tid,"task_id":tid,"is_image":False,"name":filename,"size":len(raw),"sha256":sha(raw)}
                         self.g.attachments[tid]=a
                         t.update(state="completed",progress=100,subtitle="Verified artifact ready",files=1)
@@ -432,14 +468,14 @@ class Engine:
                 with self.g.cv:
                     t=self.g.tasks[tid]
                     while t["state"]=="paused":self.g.cv.wait()
-                    if t["state"]=="cancelled":return
+                    if t["state"] not in STATES:return
                     job["results"].append(value)
                     t.update(progress=min(99,100*(idx+1)//len(steps)),subtitle=f"{idx+1}/{len(steps)} steps completed")
                     self.g.bump()
         except APIError as e:
             with self.g.cv:
                 t=self.g.tasks[tid]
-                if t["state"]!="cancelled":
+                if t["state"] in STATES:
                     job["error"]=e.code;job["failed_step"]=idx
                     t.update(state="failed",subtitle=f"Step {idx+1} failed: {e.code}"[:95])
                     self.g.bump()
@@ -449,7 +485,7 @@ class Engine:
             # Do not expose potentially sensitive exception strings.
             with self.g.cv:
                 t=self.g.tasks[tid]
-                if t["state"]!="cancelled":
+                if t["state"] in STATES:
                     job["error"]="workflow_failure";job["failed_step"]=idx;t.update(state="failed",subtitle="Workflow failed");self.g.bump()
         finally:
             with self.g.cv:self.active_threads.discard(threading.current_thread())
@@ -458,7 +494,9 @@ class Engine:
             j=self._job(tid)
             return {"ok":True,"job_id":tid,"task":self.g.task_record(tid),"steps":j["plan"]["steps"],"completed_step_count":len(j["results"]),"results":list(j["results"]),"error":j["error"],"failed_step":j["failed_step"],"attachment":self.g.attachment_record(tid)}
     def close(self):
+        self.g.begin_shutdown()
         with self.g.cv:
-            for tid in self.jobs:
-                if self.g.tasks[tid]["state"] in STATES:self.g.tasks[tid]["state"]="cancelled"
-            self.g.cv.notify_all()
+            for tid,job in self.jobs.items():
+                if self.g.tasks[tid].get("outcome_unconfirmed"):
+                    # Do not retry an external step with an unknown outcome.
+                    job["error"]="gateway_closed_unconfirmed";job["failed_step"]=None
