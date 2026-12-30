@@ -21,9 +21,11 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gateway.http_utils import APIError, decode_request_json
+from gateway.http_utils import APIError, decode_request_json, register_gateway_module
 from gateway.rio_gateway import provider_from_environment, serve_tls
 from services.watch_services import ServiceError
+
+register_gateway_module(__name__, "phone_link")
 
 SESSION_TTL = 900
 ABSOLUTE_TTL = 6 * 3600

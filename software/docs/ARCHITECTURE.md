@@ -1,63 +1,98 @@
-# RiOS Watch · 架构
+# RiOSWatch · 软件架构与维护边界
 
-RiOS Watch 是 Oriole R11 视觉基线的独立 LVGL 软件移植原型。旧项目直接使用原固件的显示与应用逻辑；本项目以真正的 LVGL 9.4 视图和独立的宿主平台验证 UI。旧版固件、硬件原理图与 PCB 不直接进入本仓库。
+RiOSWatch 源于 Oriole R11 视觉基线的独立 LVGL 9.4 原生软件移植；保留原有视觉署名。RiOSWatch 的生产硬件目标仍是 Waveshare ESP32-S3-Touch-LCD-1.46。手表执行 UI、状态和外设控制，重型推理与工具行动留在主人自己的 Gateway。本文描述重构后的源码入口，不将软件测试等同于实体板认证。
 
-## 状态边界
+## 谁拥有状态
 
-`include/rio_ui.h` 是主要界面契约。
+```mermaid
+flowchart LR
+  UI["原生 LVGL UI<br/>source skin / fallback"] -->|"用户意图"| App["腕端 AppState<br/>唯一 UI owner"]
+  App <--> Wire["Host / ESP32 transport<br/>同一协议路由"]
+  Wire <--> HTTP["Gateway HTTP<br/>鉴权 / 解码 / epoch"]
+  HTTP --> G["Gateway coordinator<br/>condition + 任务 / 对话状态"]
+  G --> P["Planner coordinator<br/>RLock + 审批 / turn / replay"]
+  P --> M["Pi Durable / native / model providers"]
+  P --> T["Exact approval → task / connector / companion"]
+  G --> A["Verified artifacts / private ledger"]
+  App <-->|"有界队列 / mailbox"| RTOS["RTOS + BSP<br/>display / touch / audio / sensor"]
+```
 
-- 视图由 `rio_*_create` 建立，`rio_*_refresh` 在 UI 线程用状态快照更新。父对象负责生命周期；视图删除时不应遗留外部计时器或指针。
-- `RioModel` 维护页面、网络/播放/语音状态、时钟、电量、任务列表及本地应用状态。任务数量受 `RIO_MAX_TASKS` 限制（当前 6）。
-- `RioTask` 通过稳定 ID 区分任务，状态包括运行、暂停、等待、完成、失败、取消。进度 -1 表示不确定；0–100 只表示可测进度，不得捏造准确百分比。
-- `RioDispatch` 回调表达 `RioAction` 操作及值，视图本身不连接 AI API、不执行外部命令。选中的任务由独立 ID 标识。
-- 截图和附件数量、任务图标与预览均不能作为任务实际完成的证据。
+- `AppState` 是**唯一**腕端状态所有者。Input、View、Connection、Notices、Tasks、Chat、Daily 分组，无并行 UI 副本。大型预览缓存及状态通过显式非拷贝构造保存在 BSS，保留默认值而不将整个状态映射成 Flash 初始化数据。只有 UI-owner 线程可以写它；RTOS worker 必须经过原有有界队列、带 epoch 的公开 ingress API。LVGL 对象由对应视图生命周期管理。
+- Gateway `cv` 负责会话、任务、文件发布和 worker 状态；Planner `lock` 负责审批/取消、模型 turn、重放和工作流。协调器持有原有锁和数据；服务函数不另建相同状态或锁。保持既有锁顺序（例如 Planner 的通知在释放 planner lock 后进入 Gateway condition）。不可在持锁状态下新增网络/provider 阻塞。
+- 同一请求身份、明确终态、硬性容量、超时与原有审批语义不得因为移动代码而改变。Host 和 MCU 的天气辅助 worker 对已经出队、仍在执行的优先通话/任务/审批请求也必须让行。手表断网的“远端停止未确认”不是成功取消；不能用 UI 状态替代真实服务回执。
 
-## 渲染平台
+## 源码地图
 
-显示逻辑采用 466 × 466 的原生逻辑坐标。宿主平台以 framebuffer 检查真实 LVGL 布局和动效；Windows/WSL 构建环境并不等于手表实机验证。
+```text
+software/
+  src/
+    app/         AppState、事件、日常定时、聊天/配置、远端 ingress、LVGL 生命周期
+    apps/        原生应用创建/更新/控件与 source skin，业务状态不在视图里复制
+    ui/          聊天、首页、Tasks、灵动岛、设置、SVG bridge 及素材接合
+    services/    本地音乐、健身、文档、小程序
+    platform/    Host 入口（不进入 MCU）
+    app-sources.txt       Host 与 MCU 共用的源码清单
+  include/       稳定 C/C++ 接口及 MCU 可用的协议与业务常量
+  native/        Host 传输实现（测试真实 Gateway）
+  device/
+    boards/waveshare_146/  唯一活动板型 BSP
+    rtos/firmware/        MCU 运行任务与资源控制
+    rtos/scripts/         staging、工具链、provision、自检
+    legacy/               旧 ESP32 实验代码，不参与活动构建
+  gateway/
+    http_utils.py / providers.py / http_server.py    共享请求与文件、模型、HTTP/TLS
+    approval_fsm.py / tool_executor.py                审批状态与精确执行
+    planner_async.py / pi_orchestrator.py             异步计划与 Pi 多步工作流
+    agent_v2/   现有兼容 Agent 工作流
+    pi_agent/   固定 Pi SDK sidecar 与独立测试
+    connectors/ 只读连接器
+    lifecycle.py       SQLite replay/tombstone 合同
+    personal_* / owner_* / phone_link.py / mcp_stdio.py
+    rio_gateway.py / agent_planner.py    状态协调及兼容公开入口
+  companion/     PC 与 Android 授权桥，不继承 Gateway token
+  services/      gateway 服务与文档转换
+  tests/         原生、端到端、回归与协议测试
+  docs/          用户手册、设计、历史证据（archive 为历史一次性脚本）
+```
 
-未来移植需要独立实现：
+### Gateway / Planner
 
-| 接口 | 目标职责 | 当前边界 |
-| :--- | :--- | :--- |
-| 显示 | LVGL flush、显示总线、显存策略、亮度 | 宿主渲染；真实面板协议待实现 |
-| 输入 | 触摸、表冠旋转/点击、加减键、长按 | 输入事件契约；具体 GPIO/驱动未冻结 |
-| 音频 | 麦克风/扬声器/音量、语音状态 | UI 状态与控制；硬件端未联调 |
-| 传感器 | IMU、电量、时钟 | 有效真实数据接入需设备驱动 |
-| 网络 | 配对、认证、状态同步、失败恢复 | 宿主真实认证网关与显式 TLS 服务已实现；设备驱动与实体无线待验收 |
+| 模块 | 单一职责 |
+| --- | --- |
+| http_utils.py | 请求限制、错误、严格解码、文件与音频/图片校验。 |
+| providers.py | 外部模型和语音、严谨响应解析与请求边界。 |
+| rio_gateway.py | Gateway 会话、任务协调、按类型执行及关闭。 |
+| http_server.py | 鉴权、各域 HTTP 路由、TLS listener 和 server 生命周期。 |
+| approval_fsm.py | 不可变 Proposal、digest、TrustPolicyStore、CancelReceiptStore 与 ProposalStore。 |
+| tool_executor.py | schema、行动验证与单次精确授权后的执行。 |
+| agent_planner.py | Planner 状态协调、模型选择与兼容入口。 |
+| planner_async.py | 有界异步计划、通知回执及取消后的状态投影。 |
+| pi_orchestrator.py | 多步骤 Pi 任务与结果回传、审批后的续进。 |
 
-## 任务交互与权限
+保留 PR #9 的后端模块及兼容别名；不再引入另一套 runtime/planning 实现。原始入口 `python software/rios.py`、`python software/gateway/rio_gateway.py --help` 与既有类/函数导入保持。修改底层模块时需同时验证真实入口、兼容 import 和版本检查。后端保留原有 monkeypatch 与故障注入测试契约，不因目录迁移降低测试要求。
 
-多任务操作必须绑定稳定且可验证的任务 ID。不允许以「继续」或「停止」隐式替代审批，也不能将单次按键解释为终止所有任务。
+### 腕端模块
 
-真实网关实现应明确区分在线/离线、正在等待授权、实际已确认完成、失败与重试；仅在获得授权时读取或发送用户文件和截图。敏感密钥留在安全服务侧，不将其编译入 MCU 资源或提交仓库。
+`src/app/rio_app_internal.h` 定义带类型的、固定容量的私有状态组；`rio_app.cpp` 持有唯一实例并明确初始化、expire-before-actions、生命周期顺序；事件、时钟、聊天、服务接入、渲染分别在相应文件。仍保持原有 `rio_app.h` ABI。后续避免扩大私有状态的跨模块访问范围，新增应用应只读取模型并派发意图。
 
-## 测试范围
+`src/apps` 采用明确的视图模块：fallback 入口 / 控件 / layout / refresh，与 SVG source skin 的入口 / 控件 / layout / refresh 分开。公共业务判断（例如秒表饱和与共享扬声器占用）放在 `include/rio_daily.h`、`include/rio_local_music.h`，两套渲染使用相同的判定。不要把改变设备状态的操作偷偷放在 refresh 中。
 
-宿主测试可验证状态转换、输入事件、页面布局、截图与渲染生命周期。真实显示、功耗、内存上限、无线链路、音频采集、传感器数据及远程系统操作需要单独硬件/联网验证。
+`include/rio_gateway_routes.h` 是 Host 和 MCU 两个传输实现的共同路由字典；`rio_doc_wire.h` 仍为共用文档协议。Host 采用其平台 HTTP 与 JSON；MCU 保留有界解析器与固定资源策略。二者不应仅为了形式上的统一而把 Host 的大 JSON 分配引入 ESP32。后续协议修改必须通过双端共用的 fixture 与一致行为检查。
 
-## 服务适配契约
+## 公共界面与设备契约
 
-`include/rio_app.h` 提供控制层接口：
+- `include/rio_ui.h` 仍定义 `RioModel`、`RioTask`、`RioDispatch`，最多六个可见任务。任务 ID 稳定；进度 -1 表示不确定。附件个数或截图不等于任务完成。
+- `include/rio_app.h` 保持现有 ABI；实体服务应使用带有效 epoch 的 `rio_app_set_service_session[_transport]` 和 scoped 更新，旧未 scoped 的 demo 接口不能授权真实操作。输入事件接入原有有界队列。创建/刷新/删除 LVGL 视图依然由唯一 UI 线程处理。
+- 逻辑坐标 466 × 466，由 Waveshare BSP 映射到物理 412 × 412。Host framebuffer 验证不能当作面板、电源、传感器或真机测量。原始视觉及设备接口演进可在 Git 历史中查看。
+- 本地计时器、秒表、闹钟不依赖模型。真实时间源、接入外设/RTC、掉电、功耗及长时间佩戴仍须实物证据；见 [设备端口](../device/README.md) 和 [验收范围](ACCEPTANCE.md)。
 
-| 接口 | 用途 |
-| :--- | :--- |
-| `rio_app_init(demo)` | 初始化应用；演示模式不执行真实远程任务 |
-| `rio_app_set_service(hook, ctx, connected)` | 注册显式动作回调，并更新连接状态 |
-| `rio_app_replace_tasks(tasks, count)` | 用受限数量、稳定 ID 的任务状态替换当前快照 |
-| `rio_app_set_attachments(entries, count)` | 更新任务附件目录元数据；不等于传输文件内容 |
-| `rio_app_feedback(state, status, transcript, speaking)` | 输入 AI 状态及文本反馈 |
-| `rio_app_set_clock / set_battery / set_music` | 更新实际时间源、电量和媒体元数据 |
-| `rio_app_input_crown_click / turn`、`input_plus / minus / talk` | 设备输入适配层调用；不直接绑定具体 GPIO |
+## 构建守门与验证
 
-调用服务和模型更新应由宿主/设备控制层串行化到 UI 线程，避免并发修改纯视图对象。服务 hook 仅接收操作请求；真实服务应该自行认证访问权限、确认敏感操作，并把结果状态明确反馈给应用。
+- Host CMake 与 MCU target_manifest 都读取 `src/app-sources.txt`。源码、私有头文件新增/移除必须更新清单，两个构建入口都拒绝遗漏/多余/重复项。Host 专用入口不进入 ESP32；staging 的文件名碰撞仍然拒绝。真实 staging 记录源与输出哈希。
+- 确保所有改动涉及的故障注入断言仍运行。使用 `scripts/verify-ci.sh` 运行 LVGL、Gateway、真实本地 Pi SDK fixture、连接器、文档/Web 和 RTOS 宿主验证；使用已有唯一 `device/rtos/build-rtos.sh` 验证 ESP32-S3 编译。编译结果仍为 compile-only / flashable:false。
+- 原生界面代码不以压缩行数为目标。拆分和格式化可能增加物理行数，但每个文件有明确用途。对于生成字体、像素、词库等，不手动拆分其生成数据或重新生成内容来伪造缩减。
+- 固件仍须检查 4 MiB 实际应用槽余量、运行时内存、重连/离线、RTC/语音/Input 等真机测试。重构不能保证没有 bug；保留失败-复现-修正-回归的工程流程。
 
-本地应用的计时器、秒表和闹钟由控制层运行，不要求连接 AI。宿主实际时间同步及显式设置持久化已通过测试。物理提醒音、RTC/SNTP、MCU NVS 与掉电测试仍属设备集成。
+## 进一步演进
 
-## 真实服务架构
-
-- `native/rio_gateway_host.cpp` 独立 HTTP 后台线程将认证快照送到 UI 线程。会话 epoch 与任务/附件/服务 sequence、任务稳定 ID、精确对话 ID 和动作确认严格隔离。
-- `gateway/` 默认 localhost；明确启用证书后才允许 RFC1918 私有 LAN TLS，禁止公开 bind。DeepSeek API key 只保留在网关进程。Agent 规划生成严格工具提案，绑定完整参数摘要、有效期与 digest；手表确认之后执行本地限定任务。对外提供官方 DS ASR/TTS 与上下文。
-- `services/` 独立天气、通知、音乐与设备报告的实际服务契约，未连接不能显示伪造的传感器或播放数据。
-- `companion/` 独立配对、本机 operator 确认与范围隔离。不接受任意 shell；手表审批不等于电脑批准。真实个人设备仍需安装、授权并联调。
-- `docs/ACCEPTANCE.md` 维护软件、协议、目标编译与真机四层证据。 
+保持公开协议与状态机测试稳定，再逐步缩小模块私有状态接口、统一 Host/MCU 的更多协议测试向量、控制固件尺寸。不要在同一次重构中合并未验证的模型、驱动或电源功能。PR #8 的硬件工作应独立核验，合并后重跑同一 Host/目标全套测试；在实体板通过前不发布可烧录正式固件。

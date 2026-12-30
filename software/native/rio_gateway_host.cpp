@@ -1,5 +1,6 @@
 #include "rio_gateway_host.h"
 #include "rio_doc_wire.h"
+#include "rio_gateway_routes.h"
 #include "rio_chat_text.h"
 #include "rio_model_label.h"
 #ifdef _WIN32
@@ -185,7 +186,15 @@ struct RioGatewayHost::Impl {
     struct Ack {uint32_t epoch,id,nonce;bool accepted;bool approval=false,unconfirmed=false;};
     struct Preview {uint32_t epoch,task_id,attachment_id,nonce;uint16_t w,h;std::string pixels;};
     std::string base,token;std::mutex mutex;std::condition_variable cv;
-    std::deque<Event> events,control_events,weather_work;std::deque<Ack> acks;struct DocResponse {rio_doc_wire::Result result;std::string pixels;uint32_t remote;};std::optional<DocResponse> doc_response;std::optional<Preview> preview;std::optional<Snap> pending;Result result=Result::Waiting;
+    std::deque<Event> events,control_events,weather_work;
+    // Keep priority visible even while the control worker owns an in-flight
+    // request, not just while that request is sitting in the queue.
+    bool control_inflight=false;
+    struct ControlFlight {
+        Impl* owner=nullptr;
+        ~ControlFlight(){if(owner){{std::lock_guard lk(owner->mutex);owner->control_inflight=false;}owner->cv.notify_all();}}
+    };
+    std::deque<Ack> acks;struct DocResponse {rio_doc_wire::Result result;std::string pixels;uint32_t remote;};std::optional<DocResponse> doc_response;std::optional<Preview> preview;std::optional<Snap> pending;Result result=Result::Waiting;
     uint64_t received=0,consumed=0;uint32_t applied_epoch=0,applied_seq=0,local_epoch=0,retained_epoch=0;
     uint64_t requests=0;std::string nonce;uint32_t watch_seq=0,next_watch_id=0;
     std::map<std::string,uint32_t> notice_ids,track_ids;
@@ -434,7 +443,7 @@ struct RioGatewayHost::Impl {
        {std::unique_lock lk(mutex);cv.wait(lk,[&]{return terminate||!cancel_work.empty();});
         if(terminate)return;c=std::move(cancel_work.front());cancel_work.pop_front();}
        json data={{"request_id",c.rid},{"session_epoch",c.remote_epoch}};
-       (void)request("/v1/plan/cancel",&data,c.remote_epoch,2500);
+       (void)request(rio_gateway_routes::plan_cancel,&data,c.remote_epoch,2500);
       }
     }
     void run_document(const Event& e){
@@ -455,7 +464,7 @@ struct RioGatewayHost::Impl {
     }
     void run_image_preview(const Event& e){
         if(!e.task_id||!e.id)return;
-        auto r=request("/v1/tasks/"+std::to_string(e.task_id)+"/attachments/"+std::to_string(e.id)+"/preview",nullptr,e.remote_epoch);
+        auto r=request(rio_gateway_routes::task_prefix+std::to_string(e.task_id)+rio_gateway_routes::attachments_segment+std::to_string(e.id)+rio_gateway_routes::preview_suffix,nullptr,e.remote_epoch);
         Preview result{e.local_epoch,e.task_id,e.id,e.nonce,0,0,{}};
         if(r.status==200&&media_is(r,"application/octet-stream")&&r.width=="160"&&r.height=="160"&&r.body.size()==51200&&r.sha==sha256_hex(r.body)){
             result.w=result.h=160;result.pixels=std::move(r.body);
@@ -467,18 +476,18 @@ struct RioGatewayHost::Impl {
             Chat c;std::optional<Event> document;
             // Match target MCU: long previews share the bounded chat worker,
             // never the task/approval control and snapshot polling worker.
-            {std::unique_lock lk(mutex);cv.wait(lk,[&]{return terminate||chat_work.has_value()||doc_work.has_value()||!weather_work.empty();});if(terminate)return;
+            {std::unique_lock lk(mutex);cv.wait(lk,[&]{return terminate||chat_work.has_value()||doc_work.has_value()||(!weather_work.empty()&&control_events.empty()&&!control_inflight);});if(terminate)return;
              if(chat_work){c=std::move(*chat_work);chat_work.reset();}
              else if(doc_work){document=std::move(doc_work);doc_work.reset();}
              else{document=std::move(weather_work.front());weather_work.pop_front();}}
             if(document){
               if(document->action==RIO_ACT_OPEN_ATTACHMENT)run_image_preview(*document);
-              else if(document->action==RIO_ACT_APP_ACTION){json data=json::object();(void)request("/v1/watch/weather/refresh",&data,document->remote_epoch,15000);}
+              else if(document->action==RIO_ACT_APP_ACTION){json data=json::object();(void)request(rio_gateway_routes::weather_refresh,&data,document->remote_epoch,15000);}
               else run_document(*document);continue;
             }
             json body={{"request_id",c.rid},{"conversation_id","watch-"+nonce+"-"+std::to_string(c.origin_epoch?c.origin_epoch:c.local_epoch)},{"message",c.text},{"session_epoch",c.remote_epoch}};
             const bool attempted=!cancel_chat.load();
-            auto r=attempted?request(c.profile?(c.text.rfind("action\n",0)==0?"/v1/watch/action":"/v1/watch/profile"):"/v1/plan",&body,c.remote_epoch,24000,true):Reply{};
+            auto r=attempted?request(c.profile?(c.text.rfind("action\n",0)==0?rio_gateway_routes::watch_action:rio_gateway_routes::watch_profile):rio_gateway_routes::plan,&body,c.remote_epoch,24000,true):Reply{};
             // A free-form plan may commit a local fast path before losing
             // its reply. Preserve uncertainty, never suggest blindly retrying.
             ChatReply result{c.local_epoch,c.turn,false,!c.profile&&attempted?"Plan outcome unconfirmed; check Tasks or schedules":"Model unavailable"};
@@ -501,13 +510,15 @@ struct RioGatewayHost::Impl {
             // next request rechecks priority even after a blocked auxiliary I/O.
             // Bound each burst so frequent media/weather requests cannot starve snapshots.
             for(unsigned processed=0;processed<8;++processed){
-                Event e{};
+                Event e{};ControlFlight flight{};
                 {std::lock_guard lk(mutex);if(terminate)return;
-                 auto& queue=control_events.empty()?events:control_events;
-                 if(queue.empty())break;e=std::move(queue.front());queue.pop_front();}
+                 const bool priority=!control_events.empty();
+                 auto& queue=priority?control_events:events;
+                 if(queue.empty())break;e=std::move(queue.front());queue.pop_front();
+                 if(priority){control_inflight=true;flight.owner=this;}}
                 if(e.action==RIO_ACT_APPROVE||e.action==RIO_ACT_REJECT){
                   json body={{"request_id",e.request_id},{"session_epoch",e.remote_epoch},{"digest",e.proposal_digest},{"decision",e.action==RIO_ACT_APPROVE?"approve":"reject"}};
-                  auto r=request("/v1/proposals/"+std::to_string(e.id)+"/decision",&body,e.remote_epoch);
+                  auto r=request(rio_gateway_routes::proposal_prefix+std::to_string(e.id)+rio_gateway_routes::decision_suffix,&body,e.remote_epoch);
                   bool accepted=false;try{if(!media_is(r,"application/json"))throw std::runtime_error("invalid response type");auto j=parse_snapshot_json(r.body);const auto& proposal=j.at("proposal");
                     const auto state=proposal.at("state").get<std::string>();
                     accepted=r.status==200&&j.at("ok").get<bool>()&&u32(proposal.at("id"))==e.id&&u32(proposal.at("session_epoch"))==e.remote_epoch&&proposal.at("digest").get<std::string>()==e.proposal_digest&&
@@ -522,10 +533,10 @@ struct RioGatewayHost::Impl {
                 }
                 if((e.action==RIO_ACT_PHONE_ANSWER||e.action==RIO_ACT_PHONE_HANGUP)&&!e.watch_id.empty()){
                   json data={{"request_id",e.request_id},{"action",e.action==RIO_ACT_PHONE_ANSWER?"call.answer":"call.hangup"},{"target_id",e.watch_id},{"value",nullptr}};
-                  (void)request("/v1/phone/watch/request",&data,e.remote_epoch);continue;
+                  (void)request(rio_gateway_routes::phone_request,&data,e.remote_epoch);continue;
                 }
                 if(e.action==RIO_ACT_NOTIFICATION_READ&&!e.watch_id.empty()){
-                  json data={{"id",e.watch_id}};(void)request("/v1/watch/notifications/read",&data,e.remote_epoch);continue;
+                  json data={{"id",e.watch_id}};(void)request(rio_gateway_routes::notification_read,&data,e.remote_epoch);continue;
                 }
                 if(e.action==RIO_ACT_TRACK_SELECT||e.action==RIO_ACT_PLAY_PAUSE||e.action==RIO_ACT_TRACK_NEXT||e.action==RIO_ACT_TRACK_PREV||e.action==RIO_ACT_VOLUME_UP||e.action==RIO_ACT_VOLUME_DOWN){
                   json data;
@@ -534,12 +545,12 @@ struct RioGatewayHost::Impl {
                   else if(e.action==RIO_ACT_TRACK_NEXT)data={{"action","next"}};
                   else if(e.action==RIO_ACT_TRACK_PREV)data={{"action","previous"}};
                   else data={{"action","volume"},{"volume",e.volume}};
-                  (void)request("/v1/watch/music/control",&data,e.remote_epoch);continue;
+                  (void)request(rio_gateway_routes::music_control,&data,e.remote_epoch);continue;
                 }
                 const char* cmd=e.action==RIO_ACT_CONTINUE?"resume":e.action==RIO_ACT_STOP?"cancel":nullptr;
                 if(!cmd||!e.id)continue;
                 json body={{"request_id",e.request_id},{"action",cmd},{"task_id",e.id},{"session_epoch",e.remote_epoch}};
-                auto r=request("/v1/actions",&body);
+                auto r=request(rio_gateway_routes::actions,&body);
                 bool accepted=false,rejected=false;
                 try{if(!media_is(r,"application/json"))throw std::runtime_error("invalid response type");auto ack=parse_snapshot_json(r.body);
                     const bool ok=ack.at("ok").get<bool>();
@@ -548,9 +559,9 @@ struct RioGatewayHost::Impl {
                 }catch(const std::exception&){}
                 {std::lock_guard lk(mutex);acks.push_back({e.local_epoch,e.id,e.nonce,accepted,false,!accepted&&!rejected});}
             }
-            auto r=request("/v1/snapshot");
+            auto r=request(rio_gateway_routes::snapshot);
             std::optional<Snap> next; if(r.status==200&&media_is(r,"application/json"))try{next=decode(parse_snapshot_json(r.body));}catch(const std::exception&){}
-            if(next){auto start=std::chrono::steady_clock::now();auto w=request("/v1/watch/snapshot",nullptr,next->epoch);
+            if(next){auto start=std::chrono::steady_clock::now();auto w=request(rio_gateway_routes::watch_snapshot,nullptr,next->epoch);
                 if(w.status==200&&media_is(w,"application/json"))try{next->watch=parse_snapshot_json(w.body);next->watch["_local_gateway_latency_ms"]=std::min<int64_t>(600000,std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count());}catch(const std::exception&){}}
 
             {std::lock_guard lk(mutex);pending=std::move(next);result=pending?Result::Online:r.transport_unavailable?Result::TransportLost:Result::Offline;received++;}

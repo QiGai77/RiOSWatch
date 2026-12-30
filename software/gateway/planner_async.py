@@ -6,12 +6,18 @@ from collections import OrderedDict
 import hashlib
 import threading
 
-if __package__:
-    from .lifecycle import RequestLedger
-    from .rio_gateway import APIError, REQUEST
-else:
-    from lifecycle import RequestLedger
-    from rio_gateway import APIError, REQUEST
+from pathlib import Path
+import sys
+
+_SOFTWARE_DIR = str(Path(__file__).resolve().parents[1])
+if _SOFTWARE_DIR not in sys.path:
+    sys.path.insert(0, _SOFTWARE_DIR)
+from gateway.http_utils import register_gateway_module
+
+register_gateway_module(__name__, "planner_async")
+
+from gateway.lifecycle import RequestLedger
+from gateway.http_utils import APIError, REQUEST
 
 
 def plan_notice_id(rid: str) -> str:

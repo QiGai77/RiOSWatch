@@ -9,21 +9,21 @@ import hmac
 import json
 import re
 from pathlib import Path
+import sys
 
-if __package__:
-    from .rio_gateway import (
-        APIError,
-        checked_id,
-        publish_json_archive,
-        replace_verified_json_settings,
-    )
-else:
-    from rio_gateway import (
-        APIError,
-        checked_id,
-        publish_json_archive,
-        replace_verified_json_settings,
-    )
+_SOFTWARE_DIR = str(Path(__file__).resolve().parents[1])
+if _SOFTWARE_DIR not in sys.path:
+    sys.path.insert(0, _SOFTWARE_DIR)
+from gateway.http_utils import register_gateway_module
+
+register_gateway_module(__name__, "approval_fsm")
+
+from gateway.http_utils import (
+    APIError,
+    checked_id,
+    publish_json_archive,
+    replace_verified_json_settings,
+)
 
 MAX_PROPOSALS = 64
 

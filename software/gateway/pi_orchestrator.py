@@ -5,12 +5,18 @@ import copy
 from collections import OrderedDict
 import threading
 
-if __package__:
-    from .rio_gateway import APIError, REQUEST
-    from .tool_executor import verify_explicit_user_inputs
-else:
-    from rio_gateway import APIError, REQUEST
-    from tool_executor import verify_explicit_user_inputs
+from pathlib import Path
+import sys
+
+_SOFTWARE_DIR = str(Path(__file__).resolve().parents[1])
+if _SOFTWARE_DIR not in sys.path:
+    sys.path.insert(0, _SOFTWARE_DIR)
+from gateway.http_utils import register_gateway_module
+
+register_gateway_module(__name__, "pi_orchestrator")
+
+from gateway.http_utils import APIError, REQUEST
+from gateway.tool_executor import verify_explicit_user_inputs
 
 
 class PiRunOrchestrator:

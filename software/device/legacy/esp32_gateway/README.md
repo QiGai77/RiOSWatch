@@ -52,7 +52,7 @@ The native host retains those capabilities.
 Host decoder test (actual parser; no Wi-Fi):
 ```sh
 g++ -std=c++17 -DLV_CONF_INCLUDE_SIMPLE -I. -Iinclude -Ithird_party/lvgl \
-    device/esp32_gateway/wire_test.cpp -o /tmp/rios-mcu-wire-test
+    device/legacy/esp32_gateway/wire_test.cpp -o /tmp/rios-mcu-wire-test
 /tmp/rios-mcu-wire-test
 ```
 

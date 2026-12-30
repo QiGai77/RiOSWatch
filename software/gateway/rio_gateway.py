@@ -68,7 +68,7 @@ register_gateway_module(__name__, "rio_gateway")
 
 def _import_sibling(module_name, attr_name):
     """Import a sibling gateway module matching the active package context."""
-    target = f"{__package__}.{module_name}" if __package__ else module_name
+    target = f"gateway.{module_name}"
     return getattr(importlib.import_module(target), attr_name)
 
 

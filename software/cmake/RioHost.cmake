@@ -1,5 +1,5 @@
 if(NOT RIO_PLATFORM_ONLY)
-  add_executable(rios_watch src/platform_host.cpp)
+  add_executable(rios_watch src/platform/platform_host.cpp)
   target_compile_definitions(rios_watch PRIVATE RIO_SVG_DEFAULT_PATH="${CMAKE_SOURCE_DIR}/assets/svg_design/rio_svg_assets.bin")
   target_link_libraries(rios_watch PRIVATE rios_app_core)
 

@@ -33,4 +33,4 @@ Fresh provisioned layout, not OTA migration from V2. Two independent 4 MiB OTA s
 ```
 bash device/rtos/test-host.sh
 ```
-Requires root src/rio_fitness.cpp and frozen include contract. Real physical board and real production TLS/update release still required.
+Requires root src/services/rio_fitness.cpp and frozen include contract. Real physical board and real production TLS/update release still required.

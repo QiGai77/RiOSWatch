@@ -5,10 +5,17 @@ import copy
 import json
 import re
 
-if __package__:
-    from .rio_gateway import APIError, checked_id, checked_name
-else:
-    from rio_gateway import APIError, checked_id, checked_name
+from pathlib import Path
+import sys
+
+_SOFTWARE_DIR = str(Path(__file__).resolve().parents[1])
+if _SOFTWARE_DIR not in sys.path:
+    sys.path.insert(0, _SOFTWARE_DIR)
+from gateway.http_utils import register_gateway_module
+
+register_gateway_module(__name__, "tool_executor")
+
+from gateway.http_utils import APIError, checked_id, checked_name
 
 SYSTEM = (
     "You are RiOS, a short-response assistant. Select at most one tool only when the "
@@ -213,10 +220,7 @@ def validate_pi_call(gateway, action, target, messages):
     # Connector reads are exact and separately owner-reviewed.
     if not hasattr(gateway, "connector_registry"):
         raise APIError(503, "connector_not_configured")
-    if __package__:
-        from .connectors.native import normalize_pi_proposal
-    else:
-        from connectors.native import normalize_pi_proposal
+    from gateway.connectors.native import normalize_pi_proposal
     kind, scope, params = normalize_pi_proposal(gateway, action, target, messages)
     return "connector", kind, scope, params
 
@@ -233,10 +237,7 @@ def _validate_pi_workspace_list(gateway, target, messages):
         raise APIError(502, "unprovided_workspace")
     connect = getattr(gateway, "connect_client", None)
     if connect is not None:
-        if __package__:
-            from .connect_v2 import validate_direct
-        else:
-            from connect_v2 import validate_direct
+        from gateway.connect_v2 import validate_direct
         if "workspace.list" not in connect.capabilities():
             raise APIError(503, "connect_capability_unavailable")
         params = {"path": "." if root_alias else target}
@@ -300,10 +301,7 @@ def _execute_companion_handoff(gateway, proposal, companion, on_companion_ref=No
 
 def _execute_connector(gateway, proposal):
     """Submit an owner-approved connector or MCP action."""
-    if __package__:
-        from .connectors.native import submit_approved_connector
-    else:
-        from connectors.native import submit_approved_connector
+    from gateway.connectors.native import submit_approved_connector
     tid = checked_id(submit_approved_connector(gateway, proposal))
     return tid, "submitted"
 

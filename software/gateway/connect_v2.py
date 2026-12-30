@@ -29,6 +29,7 @@ from companion.connect.gateway_client import CompanionClientError, ConnectClient
 from gateway.agent_planner import Planner, Proposal, unique_dict
 from gateway.http_utils import (
     APIError,
+    register_gateway_module,
     MAX_BODY,
     MAX_FILE,
     REQUEST,
@@ -46,6 +47,8 @@ from gateway.rio_gateway import (
     RiOSTLSServer,
     provider_from_environment,
 )
+
+register_gateway_module(__name__, "connect_v2")
 
 DIRECT = {
     "电脑截图": ("windows.screenshot", {}),

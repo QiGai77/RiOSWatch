@@ -50,6 +50,9 @@ RiOS 是一个 **Agent-first 圆屏智能手表软件原型**。用语音交代�
 
 ## 系统架构
 
+[维护者：当前源码目录、状态所有权、协议与构建验收规则](docs/ARCHITECTURE.md)。
+
+
 ```mermaid
 flowchart TD
     W["RiOS Watch<br/>ESP32-S3 · FreeRTOS · LVGL"] <-->|"已认证 HTTPS · 音频 / 状态 / 文件"| G["私有 Gateway<br/>会话 · 权限 · 任务 · 结果校验"]

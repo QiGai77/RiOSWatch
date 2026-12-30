@@ -9,48 +9,36 @@ import re
 import threading
 import time
 
-if __package__:
-    from .approval_fsm import (
-        MAX_PROPOSALS, PERSONAL_SCOPE_RE, READ_ONLY_ACTIONS,
-        CancelReceiptStore, Proposal, ProposalStore, TrustPolicyStore,
-        verify_decision_payload, verify_proposal_digest,
-    )
-    from .fast_path import execute_fast_path, match_fast_path
-    from .lifecycle import RequestLedger
-    from .pi_orchestrator import PiRunOrchestrator
-    from .planner_async import AsyncPlanCoordinator, plan_notice_id
-    from .rio_gateway import (
-        APIError, REQUEST, bounded_context, bounded_history,
-        checked_id, checked_name, context_size, publish_json_archive,
-        replace_verified_json_settings, valid_voice_transcript,
-    )
-    from .tool_executor import (
-        CAPABILITIES, NAME_SCHEMA, STEPS_SCHEMA, SYSTEM,
-        execute_approved_proposal, parse_json_strict, schema,
-        tool_schemas, unique_dict, validate_call, validate_pi_call,
-        verify_explicit_user_inputs,
-    )
-else:
-    from approval_fsm import (
-        MAX_PROPOSALS, PERSONAL_SCOPE_RE, READ_ONLY_ACTIONS,
-        CancelReceiptStore, Proposal, ProposalStore, TrustPolicyStore,
-        verify_decision_payload, verify_proposal_digest,
-    )
-    from fast_path import execute_fast_path, match_fast_path
-    from lifecycle import RequestLedger
-    from pi_orchestrator import PiRunOrchestrator
-    from planner_async import AsyncPlanCoordinator, plan_notice_id
-    from rio_gateway import (
-        APIError, REQUEST, bounded_context, bounded_history,
-        checked_id, checked_name, context_size, publish_json_archive,
-        replace_verified_json_settings, valid_voice_transcript,
-    )
-    from tool_executor import (
-        CAPABILITIES, NAME_SCHEMA, STEPS_SCHEMA, SYSTEM,
-        execute_approved_proposal, parse_json_strict, schema,
-        tool_schemas, unique_dict, validate_call, validate_pi_call,
-        verify_explicit_user_inputs,
-    )
+from pathlib import Path
+import sys
+
+_SOFTWARE_DIR = str(Path(__file__).resolve().parents[1])
+if _SOFTWARE_DIR not in sys.path:
+    sys.path.insert(0, _SOFTWARE_DIR)
+from gateway.http_utils import register_gateway_module
+
+register_gateway_module(__name__, "agent_planner")
+
+from gateway.approval_fsm import (
+    MAX_PROPOSALS, PERSONAL_SCOPE_RE, READ_ONLY_ACTIONS,
+    CancelReceiptStore, Proposal, ProposalStore, TrustPolicyStore,
+    verify_decision_payload, verify_proposal_digest,
+)
+from gateway.fast_path import execute_fast_path, match_fast_path
+from gateway.lifecycle import RequestLedger
+from gateway.pi_orchestrator import PiRunOrchestrator
+from gateway.planner_async import AsyncPlanCoordinator, plan_notice_id
+from gateway.http_utils import (
+    APIError, REQUEST, bounded_context, bounded_history,
+    checked_id, checked_name, context_size, publish_json_archive,
+    replace_verified_json_settings, valid_voice_transcript,
+)
+from gateway.tool_executor import (
+    CAPABILITIES, NAME_SCHEMA, STEPS_SCHEMA, SYSTEM,
+    execute_approved_proposal, parse_json_strict, schema,
+    tool_schemas, unique_dict, validate_call, validate_pi_call,
+    verify_explicit_user_inputs,
+)
 
 MAX_PLANS = 128
 
