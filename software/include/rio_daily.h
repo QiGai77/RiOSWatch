@@ -39,6 +39,11 @@ typedef struct {
 #include <cstdlib>
 #include <cstring>
 namespace rio_daily {
+// One saturation rule shared by the state machine and both LVGL skins.
+inline constexpr uint64_t stopwatch_limit_ms = 359999990ULL;
+inline constexpr bool stopwatch_limit_reached(uint32_t seconds, uint8_t centiseconds) {
+    return uint64_t(seconds) * 1000 + uint64_t(centiseconds) * 10 >= stopwatch_limit_ms;
+}
 inline void calc_reset(RioCalc& c){c={};c.display[0]='0';c.display[1]=0;c.len=1;}
 inline void calc_error(RioCalc& c){calc_reset(c);std::strcpy(c.display,"Error");c.len=5;c.failed=true;}
 inline bool calc_format(RioCalc& c,double n){

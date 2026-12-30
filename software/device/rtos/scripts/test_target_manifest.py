@@ -16,7 +16,8 @@ class Board(unittest.TestCase):
     def test_native_manifest_exact_and_rejects_missing_duplicate(self):
         actual = native_app_sources(ROOT)
         self.assertIn(ROOT / "src/app/rio_app.cpp", actual)
-        self.assertIn(ROOT / "src/apps/rio_svg_live_apps.cpp", actual)
+        self.assertIn(ROOT / "src/app/remote/rio_app_remote.cpp", actual)
+        self.assertIn(ROOT / "src/apps/rio_svg_live_refresh.cpp", actual)
         self.assertNotIn(ROOT / "src/platform/platform_host.cpp", actual)
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)

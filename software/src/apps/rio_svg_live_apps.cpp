@@ -1,125 +1,45 @@
-#include "rio_ui_i18n.h"
-#include "rio_svg_live_apps.h"
-#include "rio_app.h"
-#include "rio_local_music.h"
-#include "../assets/rio_font_cjk.h"
-#include <cstdio>
-#include <cstring>
-#include <cmath>
-#include <algorithm>
-#include <new>
-#include <vector>
-LV_FONT_DECLARE(rio_google_sans_14)
-LV_FONT_DECLARE(rio_google_sans_16)
-LV_FONT_DECLARE(rio_google_sans_18)
-LV_FONT_DECLARE(rio_google_sans_20)
-LV_FONT_DECLARE(rio_google_sans_42)
-LV_FONT_DECLARE(rio_google_sans_bold_16)
-LV_FONT_DECLARE(rio_google_sans_bold_26)
+// Native view implementation, separated by responsibility.
+#include "rio_svg_live_apps_internal.h"
+
 namespace rio_svg_live_apps {
-using namespace rio_svg_native;
-const uint32_t ink=0xE8E7ED,sub=0x9A9CA6,dim=0x6E707A,blue=0xA8C7FA,mint=0xA4DCC5,amber=0xFFD39C,yellow=0xFDD663,lilac=0xD4B9F8,red=0xF28B82,green=0x9FE6B8,pink=0xF2B8D0,cyan=0x8FD8E8,card=0x16171C;
-enum Cmd:unsigned {BACK=1000,TOGGLE=1001,MINUS,PLUS,RESET,LAP,PREV,NEXT,TYPE,SOURCE,HISTORY,ANSWER,HANGUP,VOL_DOWN,VOL_UP};
-struct Binding{struct View*v;unsigned cmd;};
-struct View{rio_svg_native::View* scene=nullptr;lv_obj_t*layer=nullptr;RioCallbacks cb{};RioModel m{};unsigned id=0;lv_obj_t* primary=nullptr,*detail=nullptr,*caption=nullptr,*extra=nullptr,*alt=nullptr,*ring=nullptr,*visual=nullptr,*ctrl[5]{},*ct[5]{},*metric[3]{},*forecast[5]{},*forecast_time[5]{},*rings[5]{},*rim_event[RIO_MAX_EVENTS]{},*agenda[RIO_MAX_EVENTS]{},*route[RIO_FITNESS_POINTS]{};lv_point_precise_t route_points[RIO_FITNESS_POINTS][2]{};lv_obj_t*bubble=nullptr;Binding bindings[16]{};unsigned binding_count=0;uint8_t battery_history[16]{};unsigned history_count=0;uint32_t history_tick=0;float fraction=0;};
-static void plain(lv_obj_t*o){lv_obj_remove_style_all(o);lv_obj_remove_flag(o,LV_OBJ_FLAG_SCROLLABLE);lv_obj_remove_flag(o,LV_OBJ_FLAG_CLICKABLE);lv_obj_set_style_pad_all(o,0,0);}
-static void vis(lv_obj_t*o,bool on){if(!o)return;if(on)lv_obj_remove_flag(o,LV_OBJ_FLAG_HIDDEN);else lv_obj_add_flag(o,LV_OBJ_FLAG_HIDDEN);}
-static void move(lv_obj_t*o,int x,int y,int w,int h){lv_obj_set_pos(o,x,y);lv_obj_set_size(o,w,h);}
-static const lv_font_t* font(int sz){static lv_font_t f14=rio_google_sans_14,f16=rio_google_sans_16,f18=rio_google_sans_18,f20=rio_google_sans_20,f42=rio_google_sans_42,b16=rio_google_sans_bold_16,b26=rio_google_sans_bold_26;for(auto*p:{&f14,&f16,&f18,&f20,&f42,&b16,&b26})p->fallback=&rio_font_cjk;switch(sz){case 14:return &f14;case 16:return &f16;case 17:return &b16;case 18:return &f18;case 20:return &f20;case 26:return &b26;default:return &f42;}}
-static lv_obj_t* box(lv_obj_t*p,int x,int y,int w,int h,uint32_t c,int r=22){auto*b=lv_obj_create(p);plain(b);move(b,x,y,w,h);lv_obj_set_style_radius(b,r,0);lv_obj_set_style_bg_color(b,lv_color_hex(c),0);lv_obj_set_style_bg_opa(b,LV_OPA_COVER,0);return b;}
-static lv_obj_t* label(lv_obj_t*p,int x,int y,int w,int sz,uint32_t c,const char*s,lv_text_align_t align=LV_TEXT_ALIGN_CENTER){auto*l=lv_label_create(p);plain(l);lv_obj_set_pos(l,x,y);lv_obj_set_width(l,w);lv_obj_set_style_text_align(l,align,0);lv_obj_set_style_text_color(l,lv_color_hex(c),0);lv_obj_set_style_text_font(l,font(sz),0);lv_label_set_long_mode(l,LV_LABEL_LONG_DOT);lv_label_set_text(l,rio_ui_i18n::caption(s));return l;}
-static void txt(lv_obj_t*o,const char*s){if(o&&strcmp(lv_label_get_text(o),s))lv_label_set_text(o,s);}
-static void send(View*v,RioAction a,uint32_t val=0){if(v->cb.dispatch)v->cb.dispatch(a,val,v->cb.ctx);}
-static void op(View*v,unsigned op){send(v,RIO_ACT_APP_ACTION,(unsigned(v->m.app)<<16)|op);}
-static void handle(View*v,unsigned c){auto a=v->m.app;if(c==BACK){send(v,RIO_ACT_BACK);return;}if(c==VOL_UP||c==VOL_DOWN){send(v,c==VOL_UP?RIO_ACT_VOLUME_UP:RIO_ACT_VOLUME_DOWN);return;}
- switch(a){
- case RIO_APP_TIMER:if(c==TOGGLE)op(v,v->m.timer_ringing?5:1);if(c==RESET)op(v,2);if(c==PLUS)op(v,3);if(c==MINUS)op(v,4);break;
- case RIO_APP_ALARM:if(c==TOGGLE)op(v,v->m.alarm_ringing?5:1);if(c==PLUS)op(v,3);if(c==MINUS)op(v,4);if(c==RESET)op(v,2);break;
- case RIO_APP_STOPWATCH:if(c==TOGGLE)op(v,1);if(c==LAP)op(v,3);if(c==RESET)op(v,2);break;
- case RIO_APP_WEATHER:if(c==TOGGLE)op(v,1);break;
- case RIO_APP_CALENDAR:if(c==TOGGLE)op(v,1);break;
- case RIO_APP_MUSIC:if(c==TOGGLE)send(v,RIO_ACT_PLAY_PAUSE);if(c==PREV)send(v,RIO_ACT_TRACK_PREV);if(c==NEXT)send(v,RIO_ACT_TRACK_NEXT);if(c==HISTORY)send(v,RIO_ACT_PLAYLIST);break;
- case RIO_APP_LOCAL_MUSIC:if(c==TOGGLE&&!rio_local_view().speaker_busy)op(v,1);if(c==PREV)op(v,2);if(c==NEXT)op(v,3);if(c==RESET)op(v,4);break;
- case RIO_APP_PHONE:if(c==ANSWER&&rio_phone_can_answer(&v->m.watch_services.phone))send(v,RIO_ACT_PHONE_ANSWER,v->m.watch_services_seq);if(c==HANGUP&&rio_phone_can_hangup(&v->m.watch_services.phone))send(v,RIO_ACT_PHONE_HANGUP,v->m.watch_services_seq);break;
- case RIO_APP_WORKOUT:if(c==TOGGLE)op(v,1);if(c==RESET)op(v,2);if(c==TYPE)op(v,4);if(c==SOURCE)op(v,3);if(c==HISTORY)op(v,5);if(c==NEXT)op(v,6);if(c==PREV)op(v,7);break;
- case RIO_APP_HEALTH:if(c==HISTORY)send(v,RIO_ACT_DETAIL,RIO_APP_HEALTH_HISTORY);break;
- default:break;
- }}
-static void event(lv_event_t*e){auto*b=static_cast<Binding*>(lv_event_get_user_data(e));handle(b->v,b->cmd);}
-static lv_obj_t* button(View*v,int x,int y,int w,int h,const char*t,unsigned cmd,uint32_t bg=card,uint32_t fg=ink,lv_obj_t**out=nullptr){auto*b=lv_button_create(v->layer);plain(b);move(b,x,y,w,h);lv_obj_set_style_bg_color(b,lv_color_hex(bg),0);lv_obj_set_style_bg_opa(b,LV_OPA_COVER,0);lv_obj_set_style_radius(b,h/2,0);lv_obj_add_flag(b,LV_OBJ_FLAG_CLICKABLE);auto*l=label(b,3,(h-19)/2,w-6,17,fg,t);if(out)*out=l;if(v->binding_count<16){auto&bd=v->bindings[v->binding_count++];bd={v,cmd};lv_obj_add_event_cb(b,event,LV_EVENT_CLICKED,&bd);}return b;}
-static void ctl(View*v,unsigned i,int x,int y,int w,int h,const char*t,unsigned cmd,uint32_t bg=card,uint32_t fg=ink){v->ctrl[i]=button(v,x,y,w,h,t,cmd,bg,fg,&v->ct[i]);}
-static void enable(lv_obj_t*o,bool yes){if(!o)return;if(yes)lv_obj_clear_state(o,LV_STATE_DISABLED);else lv_obj_add_state(o,LV_STATE_DISABLED);lv_obj_set_style_opa(o,yes?255:100,0);}
-static lv_obj_t* arc(lv_obj_t*p,int d,int wid,uint32_t color,int range=100){auto*o=lv_arc_create(p);plain(o);lv_obj_set_size(o,d,d);lv_obj_center(o);lv_arc_set_rotation(o,270);lv_arc_set_bg_angles(o,0,360);lv_arc_set_range(o,0,range);lv_obj_set_style_arc_width(o,wid,LV_PART_MAIN);lv_obj_set_style_arc_color(o,lv_color_hex(0x182027),LV_PART_MAIN);lv_obj_set_style_arc_width(o,wid,LV_PART_INDICATOR);lv_obj_set_style_arc_color(o,lv_color_hex(color),LV_PART_INDICATOR);lv_obj_set_style_arc_rounded(o,true,LV_PART_INDICATOR);lv_obj_set_style_bg_opa(o,0,LV_PART_KNOB);lv_arc_set_value(o,0);return o;}
-static void title(View*v,const char*s){label(v->layer,124,51,218,20,ink,s);}
-static bool number(const RioServiceNumber&n){return n.status==RIO_DATA_AVAILABLE&&std::isfinite(n.value);}
-static void fmt_time(char*out,size_t n,uint32_t seconds){snprintf(out,n,"%02u:%02u",unsigned(seconds/60),unsigned(seconds%60));}
-static int local_min(int64_t utc,int offset){int64_t val=(utc+int64_t(offset)*60)%86400;if(val<0)val+=86400;return int(val/60);}
-static void time_format(char*out,size_t n,int64_t utc,int offset){auto x=local_min(utc,offset);snprintf(out,n,"%02d:%02d",x/60,x%60);}
-static void sand_draw(lv_event_t*e){auto*v=static_cast<View*>(lv_event_get_user_data(e));auto*ly=lv_event_get_layer(e);lv_area_t a{};lv_obj_get_coords(static_cast<lv_obj_t*>(lv_event_get_target(e)),&a);
- auto tri=[&](int x,int y,int x2,int y2,int x3,int y3,uint32_t c){lv_draw_triangle_dsc_t d;lv_draw_triangle_dsc_init(&d);d.color=lv_color_hex(c);d.opa=255;d.p[0]={a.x1+x,a.y1+y};d.p[1]={a.x1+x2,a.y1+y2};d.p[2]={a.x1+x3,a.y1+y3};lv_draw_triangle(ly,&d);};
- float f=std::clamp(v->fraction,0.f,1.f);int upper=int(std::sqrt(f)*66),lower=int(std::sqrt(1.f-f)*67);
- if(upper)tri(71-upper,111-upper*109/66,71+upper,111-upper*109/66,71,111,yellow);
- if(lower){int ty=229-lower*109/67;tri(71-lower,ty,71+lower,ty,138,229,0xDAB85B);tri(71-lower,ty,138,229,4,229,0xDAB85B);}
- if(v->m.timer_running&&f>0.0f&&f<1.0f){lv_draw_line_dsc_t l;lv_draw_line_dsc_init(&l);l.p1={a.x1+71,a.y1+111};l.p2={a.x1+71,a.y1+229-lower*109/67};l.color=lv_color_hex(yellow);l.width=3;lv_draw_line(ly,&l);}
+bool crown_turn(View *v, int delta) {
+    if (!v || !delta)
+        return false;
+    switch (v->m.app) {
+    case RIO_APP_ALARM:
+    case RIO_APP_TIMER:
+        for (int i = 0; i < std::min(12, std::abs(delta)); i++)
+            handle(v, delta > 0 ? PLUS : MINUS);
+        return true;
+    case RIO_APP_WORKOUT:
+        if (v->m.fitness.history_open) {
+            handle(v, delta > 0 ? NEXT : PREV);
+            return true;
+        }
+        return false;
+    case RIO_APP_LOCAL_MUSIC:
+        handle(v, delta > 0 ? NEXT : PREV);
+        return true;
+    default:
+        return false;
+    }
 }
-static const lv_point_precise_t hourglass[]={{2,2},{142,2},{74,111},{74,118},{142,229},{2,229},{70,118},{70,111},{2,2}};
-static void destroy(lv_event_t*e){delete static_cast<View*>(lv_event_get_user_data(e));}
-unsigned screen(const RioModel&m){if(m.page!=RIO_APP_DETAIL&&m.page!=RIO_MUSIC)return screen_count;if(m.device_profile==RIO_PROFILE_WAVESHARE_146&&m.app==RIO_APP_CALENDAR)return screen_count;const char*id=nullptr;switch(m.app){
-case RIO_APP_CALENDAR:id="3-island-apps/09-calendar-halo";break;case RIO_APP_TIMER:id="3-island-apps/10-timer-hourglass";break;case RIO_APP_ALARM:id="3-island-apps/11-alarm-sunrise";break;case RIO_APP_STOPWATCH:id="3-island-apps/12-stopwatch-rings";break;case RIO_APP_WEATHER:id="3-island-apps/13-weather-sunpath";break;case RIO_APP_MUSIC:case RIO_APP_LOCAL_MUSIC:id="3-island-apps/14-music-vinyl";break;case RIO_APP_HEALTH:id="3-island-apps/15-heart-pulse-bezel";break;case RIO_APP_PHONE:id=m.watch_services.phone.state==RIO_CALL_RINGING?"3-island-apps/06-call-expanded":"3-island-apps/16-call-voice-ring";break;case RIO_APP_WORKOUT:id="3-island-apps/17-workout-route";break;case RIO_APP_BATTERY:id="3-island-apps/20-battery";break;case RIO_APP_WORLD_CLOCK:id="4-onboarding/18-world-daynight";break;case RIO_APP_NOISE:id="4-onboarding/19-noise-ripples";break;case RIO_APP_LEVEL:id="4-onboarding/20-level-liquid";break;default:break;}return id?find_screen(id):screen_count;}
-View* create(rio_svg_native::View*scene,unsigned id,const RioModel&m,RioCallbacks cb){auto*v=new(std::nothrow) View;if(!v)return nullptr;v->scene=scene;v->id=id;v->m=m;v->cb=cb;auto*root_=root(scene);const auto&s=screens[id];
- // Source fixtures are NEVER used as live numeric or device state. Retain only
- // non-data artwork for sunrise and vinyl; everything else is reconstructed from actual services.
- for(unsigned i=0;i<s.count;i++){const auto&n=s.nodes[i];bool keep=n.kind==LABEL&&n.slot&&!strcmp(n.slot,"time");
-  if(m.app==RIO_APP_ALARM&&n.kind==ART&&i<=8)keep=true;
-  if((m.app==RIO_APP_MUSIC||m.app==RIO_APP_LOCAL_MUSIC)&&n.kind!=LABEL&&i>=1&&i<=18)keep=true;
-  vis(node(scene,i),keep);
- }
- v->layer=lv_obj_create(root_);plain(v->layer);move(v->layer,0,0,466,466);lv_obj_set_style_bg_opa(v->layer,0,0);lv_obj_add_event_cb(v->layer,destroy,LV_EVENT_DELETE,v);
- switch(m.app){
- case RIO_APP_TIMER:{auto*o=lv_line_create(v->layer);plain(o);lv_line_set_points(o,hourglass,9);lv_obj_set_pos(o,160,84);lv_obj_set_style_line_width(o,2,0);lv_obj_set_style_line_color(o,lv_color_hex(0x41434A),0);v->visual=lv_obj_create(v->layer);plain(v->visual);move(v->visual,160,86,145,230);lv_obj_set_style_bg_opa(v->visual,0,0);lv_obj_add_event_cb(v->visual,sand_draw,LV_EVENT_DRAW_MAIN,v);v->primary=label(v->layer,100,324,266,42,ink,"--:--");v->detail=label(v->layer,70,378,326,14,sub,"Timer");ctl(v,0,112,400,62,34,"-1",MINUS);ctl(v,1,180,396,106,40,"Start",TOGGLE,blue,0x102436);ctl(v,2,292,400,62,34,"+1",PLUS);if(m.device_profile==RIO_PROFILE_WAVESHARE_146)ctl(v,3,324,72,64,30,"Reset",RESET);break;}
- case RIO_APP_ALARM:v->primary=label(v->layer,80,83,306,42,ink,"--:--");v->detail=label(v->layer,70,154,326,14,sub,"Daily alarm");ctl(v,0,98,340,74,44,"-5 min",MINUS);ctl(v,1,179,335,108,52,"Enable",TOGGLE,amber,0x322209);ctl(v,2,294,340,74,44,"+5 min",PLUS);break;
- case RIO_APP_STOPWATCH:{uint32_t colors[]={green,blue,red,lilac,0xF1F1F4};for(int i=0;i<5;i++)v->rings[i]=arc(v->layer,436-i*39,9,colors[i],3600);v->primary=label(v->layer,95,179,276,42,ink,"00:00");v->detail=label(v->layer,90,247,286,14,sub,"Stopwatch");ctl(v,0,171,288,55,55,"Lap",LAP);ctl(v,1,239,288,55,55,"Start",TOGGLE,red,0x3C1616);ctl(v,2,183,355,100,36,"Reset",RESET);break;}
- case RIO_APP_CALENDAR:{const uint32_t colors[]={blue,mint,red,lilac};for(unsigned i=0;i<RIO_MAX_EVENTS;i++)v->rim_event[i]=arc(v->layer,438,12,colors[i],1440);v->detail=label(v->layer,95,143,276,14,red,"Calendar");v->primary=label(v->layer,70,175,326,26,ink,"No events");v->caption=label(v->layer,70,221,326,16,sub,"");v->extra=label(v->layer,70,260,326,14,sub,"");for(unsigned i=0;i<RIO_MAX_EVENTS;i++){v->agenda[i]=label(v->layer,83,111+48*i,300,16,ink,"",LV_TEXT_ALIGN_LEFT);vis(v->agenda[i],false);}ctl(v,0,155,334,156,43,"Agenda",TOGGLE);break;}
- case RIO_APP_WEATHER:v->ring=arc(v->layer,430,4,yellow,1440);v->primary=label(v->layer,70,132,326,42,ink,"--°");v->detail=label(v->layer,65,206,336,16,sub,"Weather");v->caption=label(v->layer,70,235,326,14,dim,"");for(int i=0;i<5;i++){v->forecast[i]=label(v->layer,78+i*62,301,60,18,ink,"—");v->forecast_time[i]=label(v->layer,78+i*62,325,60,14,dim,"");}ctl(v,0,150,378,166,40,"Refresh",TOGGLE);break;
- case RIO_APP_LOCAL_MUSIC:case RIO_APP_MUSIC:v->ring=arc(v->layer,444,5,pink,100);v->primary=label(v->layer,80,386,306,16,ink,"No track");v->detail=label(v->layer,90,408,286,14,sub,"");ctl(v,0,136,274,55,49,"<",PREV);ctl(v,1,202,269,62,62,"Play",TOGGLE,0xE8E7ED,0x16171C);ctl(v,2,275,274,55,49,">",NEXT);if(m.app==RIO_APP_LOCAL_MUSIC)ctl(v,3,189,337,88,32,"Stop",RESET);break;
- case RIO_APP_BATTERY:v->ring=arc(v->layer,450,9,green);v->detail=label(v->layer,90,101,286,18,green,"Battery");v->primary=label(v->layer,80,144,306,42,ink,"—%");v->caption=label(v->layer,70,216,326,14,sub,"");v->extra=label(v->layer,70,368,326,14,dim,"Session history");for(int i=0;i<16;i++){v->route[i]=box(v->layer,108+i*16,330,10,1,0x32584B,3);vis(v->route[i],false);}break;
- case RIO_APP_HEALTH:v->ring=arc(v->layer,432,4,red,220);label(v->layer,94,93,278,20,red,"Heart rate");v->primary=label(v->layer,90,167,286,42,ink,"—");v->detail=label(v->layer,75,233,316,16,sub,"BPM");v->caption=label(v->layer,70,272,326,14,sub,"");ctl(v,0,160,354,146,42,"History",HISTORY);break;
- case RIO_APP_NOISE:for(int i=0;i<5;i++)v->rings[i]=arc(v->layer,400-i*32,2,i<2?yellow:green,160);v->primary=label(v->layer,90,188,286,42,ink,"—");v->detail=label(v->layer,80,245,306,16,green,"dBFS");v->caption=label(v->layer,75,280,316,14,sub,"Digital level");break;
- case RIO_APP_LEVEL:{v->visual=box(v->layer,0,233,466,233,0x304A54,0);v->bubble=box(v->layer,217,217,32,32,cyan,16);auto*target=arc(v->layer,62,1,sub,360);lv_arc_set_value(target,360);lv_obj_align(target,LV_ALIGN_CENTER,0,0);v->primary=label(v->layer,80,115,306,42,ink,"—°");v->detail=label(v->layer,70,179,326,14,sub,"Accelerometer");break;}
- case RIO_APP_WORLD_CLOCK:{v->ring=arc(v->layer,444,35,0x4F566E,1440);v->primary=label(v->layer,80,153,306,42,ink,"--:--");v->detail=label(v->layer,70,219,326,18,sub,"Local time");v->caption=label(v->layer,70,257,326,14,sub,"");v->extra=label(v->layer,70,293,326,14,sub,"");break;}
- case RIO_APP_WORKOUT:{v->ring=arc(v->layer,448,8,green,100);v->primary=label(v->layer,75,59,316,42,ink,"— km");v->detail=label(v->layer,70,115,326,14,green,"Workout");for(int i=0;i<3;i++)v->metric[i]=label(v->layer,80+104*i,308,98,20,ink,"—");label(v->layer,80,336,98,14,sub,"Pace");label(v->layer,184,336,98,14,sub,"BPM");label(v->layer,288,336,98,14,sub,"Time");for(unsigned i=0;i<RIO_FITNESS_POINTS;i++){v->route[i]=lv_line_create(v->layer);plain(v->route[i]);lv_obj_set_style_line_width(v->route[i],4,0);lv_obj_set_style_line_color(v->route[i],lv_color_hex(green),0);lv_obj_set_style_line_rounded(v->route[i],true,0);vis(v->route[i],false);}ctl(v,0,88,370,90,38,"Mode",TYPE);ctl(v,1,183,366,100,46,"Start",TOGGLE,mint,0x142820);ctl(v,2,289,370,89,38,"GPS",SOURCE);ctl(v,3,183,416,100,30,"History",HISTORY);ctl(v,4,289,370,89,38,"End",RESET,red,0x3C1616);break;}
- case RIO_APP_PHONE:v->primary=label(v->layer,65,122,336,26,ink,"Phone");v->detail=label(v->layer,65,175,336,16,sub,"Connecting");v->caption=label(v->layer,65,210,336,14,sub,"");ctl(v,0,133,248,82,64,"Answer",ANSWER,green,0x143022);ctl(v,1,251,248,82,64,"End",HANGUP,red,0x401E1C);break;
- default:break;}
- button(v,70,58,44,34,"<",BACK,0x141519,sub);
- // The existing source clock is above all native arcs; on a 412px round
- // display a slim black clock island avoids intersecting the battery/world/stopwatch rims.
- for(unsigned n=0;n<s.count;n++)if(s.nodes[n].kind==LABEL&&s.nodes[n].slot&&!strcmp(s.nodes[n].slot,"time")){
-  auto*clock=node(scene,n);lv_obj_set_style_bg_color(clock,lv_color_black(),0);
-  lv_obj_set_style_bg_opa(clock,m.app==RIO_APP_BATTERY?LV_OPA_TRANSP:LV_OPA_COVER,0);lv_obj_set_style_radius(clock,10,0);
-  lv_obj_move_foreground(clock);break;
- }
- refresh(v,m);return v;
+
+bool crown_click(View *v) {
+    if (!v)
+        return false;
+    switch (v->m.app) {
+    case RIO_APP_TIMER:
+    case RIO_APP_ALARM:
+    case RIO_APP_STOPWATCH:
+    case RIO_APP_LOCAL_MUSIC:
+    case RIO_APP_MUSIC:
+    case RIO_APP_WEATHER:
+        handle(v, TOGGLE);
+        return true;
+    default:
+        return false;
+    }
 }
-void refresh(View*v,const RioModel&m){if(!v)return;v->m=m;char a[128],b[128],p[48];const auto&s=m.watch_services;switch(m.app){
- case RIO_APP_TIMER:fmt_time(a,sizeof a,m.timer_seconds);txt(v->primary,a);txt(v->detail,m.timer_ringing?"Time is up":m.timer_running?"Counting down":m.timer_active?"Paused · tap + / − to adjust":"Timer · tap + / − to adjust");v->fraction=m.timer_total_seconds?float(m.timer_seconds)/m.timer_total_seconds:1.f;lv_obj_invalidate(v->visual);txt(v->ct[1],m.timer_ringing?"Dismiss":m.timer_running?"Pause":"Start");enable(v->ctrl[0],!m.timer_running&&!m.timer_ringing);enable(v->ctrl[2],!m.timer_running&&!m.timer_ringing);if(m.device_profile==RIO_PROFILE_WAVESHARE_146)enable(v->ctrl[1],m.timer_seconds||m.timer_ringing);break;
- case RIO_APP_ALARM:snprintf(a,sizeof a,"%02u:%02u",m.alarm_minutes/60,m.alarm_minutes%60);txt(v->primary,a);txt(v->detail,m.alarm_ringing?"Alarm ringing":m.alarm_enabled?"Daily alarm enabled":"Daily alarm off");txt(v->ct[1],m.alarm_ringing?"Dismiss":m.alarm_enabled?"Disable":"Enable");break;
- case RIO_APP_STOPWATCH:{const bool limited=m.stopwatch_seconds==359999&&m.stopwatch_centi==99;if(m.stopwatch_seconds>=3600)snprintf(a,sizeof a,"%lu:%02lu:%02lu.%02u",(unsigned long)m.stopwatch_seconds/3600,(unsigned long)m.stopwatch_seconds/60%60,(unsigned long)m.stopwatch_seconds%60,unsigned(m.stopwatch_centi));else snprintf(a,sizeof a,"%02lu:%02lu.%02u",(unsigned long)m.stopwatch_seconds/60,(unsigned long)m.stopwatch_seconds%60,unsigned(m.stopwatch_centi));txt(v->primary,a);snprintf(a,sizeof a,"%u recorded laps",unsigned(m.stopwatch_lap_count));txt(v->detail,limited?"Limit reached · Reset":a);for(unsigned i=0;i<5;i++){const bool valid=i<m.stopwatch_lap_count||i==m.stopwatch_lap_count;vis(v->rings[i],valid);const auto dur=i<m.stopwatch_lap_count?m.stopwatch_laps[i]:m.stopwatch_seconds*100+m.stopwatch_centi-m.stopwatch_lap_base;lv_arc_set_value(v->rings[i],int((dur/10)%3600));}txt(v->ct[1],m.stopwatch_running?"Pause":"Start");enable(v->ctrl[0],m.stopwatch_running);enable(v->ctrl[1],!limited);break;}
- case RIO_APP_CALENDAR:{int next=-1;for(unsigned i=0;i<RIO_MAX_EVENTS;i++){bool valid=s.calendar_status==RIO_DATA_AVAILABLE&&i<s.calendar_count&&m.civil_time_valid;vis(v->rim_event[i],valid);if(valid){auto&e=s.calendar[i];if(next<0&&e.ends_at>m.utc_seconds)next=i;int start=local_min(e.starts_at,m.utc_offset_minutes),end=local_min(e.ends_at,m.utc_offset_minutes);lv_arc_set_bg_angles(v->rim_event[i],0,360);lv_arc_set_angles(v->rim_event[i],start/4,std::max(start+1,end)/4);}}
-  if(next>=0){auto&e=s.calendar[next];txt(v->primary,e.title);char st[16],en[16];time_format(st,sizeof st,e.starts_at,m.utc_offset_minutes);time_format(en,sizeof en,e.ends_at,m.utc_offset_minutes);snprintf(a,sizeof a,"%s – %s",st,en);txt(v->caption,a);snprintf(a,sizeof a,"%u calendar events",s.calendar_count);txt(v->extra,a);txt(v->detail,e.starts_at<=m.utc_seconds?"IN PROGRESS":"NEXT");}else{txt(v->primary,s.calendar_status==RIO_DATA_AVAILABLE?"No upcoming events":"Calendar unavailable");txt(v->caption,"");txt(v->extra,"");txt(v->detail,"Calendar");}
-  bool agenda=m.calendar_agenda&&s.calendar_status==RIO_DATA_AVAILABLE&&s.calendar_count;for(auto*o:{v->primary,v->detail,v->caption,v->extra})vis(o,!agenda);for(unsigned i=0;i<RIO_MAX_EVENTS;i++){bool show=agenda&&i<s.calendar_count;vis(v->agenda[i],show);if(show){auto&e=s.calendar[i];char st[16];time_format(st,sizeof st,e.starts_at,m.civil_time_valid?m.utc_offset_minutes:0);snprintf(a,sizeof a,"%s%s  %s",st,m.civil_time_valid?"":" UTC",e.title);txt(v->agenda[i],a);}}txt(v->ct[0],m.calendar_agenda?"Overview":"Agenda");break;}
- case RIO_APP_WEATHER:{bool valid=s.weather.status==RIO_DATA_AVAILABLE||s.weather.status==RIO_DATA_STALE;if(valid){snprintf(a,sizeof a,"%.0f°",s.weather.temperature_c);txt(v->primary,a);txt(v->detail,s.weather.description);snprintf(a,sizeof a,"%s%s",s.weather.location,s.weather.status==RIO_DATA_STALE?" · stale":"");if(s.weather.sunset_at){char time[12];time_format(time,sizeof time,s.weather.sunset_at,s.weather.offset_valid?s.weather.local_offset_minutes:m.utc_offset_minutes);snprintf(a,sizeof a,"%s · sunset %s",s.weather.location,time);}txt(v->caption,a);}else{txt(v->primary,"--°");txt(v->detail,"Weather unavailable");txt(v->caption,"Select location on gateway");}for(unsigned i=0;i<5;i++){bool has=valid&&i<s.weather.hourly_count;vis(v->forecast[i],has);vis(v->forecast_time[i],has);if(has){auto&h=s.weather.hourly[i];snprintf(a,sizeof a,"%.0f°",h.temperature_c);txt(v->forecast[i],a);time_format(a,sizeof a,h.utc_seconds,s.weather.offset_valid?s.weather.local_offset_minutes:m.utc_offset_minutes);txt(v->forecast_time[i],a);}}if(m.civil_time_valid&&s.weather.sunrise_at&&s.weather.sunset_at){int span=int(std::min<int64_t>(1440,(s.weather.sunset_at-s.weather.sunrise_at)/60));lv_arc_set_range(v->ring,0,std::max(1,span));lv_arc_set_value(v->ring,int(std::clamp<int64_t>((m.utc_seconds-s.weather.sunrise_at)/60,0,span)));}else lv_arc_set_value(v->ring,0);break;}
- case RIO_APP_MUSIC:case RIO_APP_LOCAL_MUSIC:{bool playing=false,source_available=false,speaker_busy=false;uint32_t pos=0,dur=0;if(m.app==RIO_APP_LOCAL_MUSIC){auto l=rio_local_view();playing=l.state==RioPlayState::Playing;speaker_busy=l.speaker_busy;if(l.track){source_available=true;txt(v->primary,l.track->title);txt(v->detail,speaker_busy?"Speaker busy":l.state==RioPlayState::Error?"Audio read failed":l.track->artist);pos=l.position_ms;dur=l.duration_ms;}else{txt(v->primary,"No local track");txt(v->detail,"Add authorized local audio");}}else if(s.music_status==RIO_DATA_AVAILABLE&&s.music_selected_valid){source_available=m.online&&!m.demo;playing=s.music_playing;txt(v->primary,s.music_selected.title);txt(v->detail,s.music_selected.artist);dur=s.music_selected.duration_ms;if(s.music_position_ms>=0)pos=uint32_t(s.music_position_ms);}else{txt(v->primary,"No music source");txt(v->detail,"Connect music service");}lv_arc_set_value(v->ring,dur?int(std::min<uint64_t>(100,uint64_t(pos)*100/dur)):0);txt(v->ct[1],playing?"Pause":"Play");if(m.device_profile==RIO_PROFILE_WAVESHARE_146)for(unsigned i=0;i<4;i++)enable(v->ctrl[i],source_available&&(i!=1||!speaker_busy));break;}
- case RIO_APP_BATTERY:{if(m.device_profile==RIO_PROFILE_WAVESHARE_146){txt(v->detail,"Battery voltage");if(m.local_sensors.valid&RIO_SENSOR_VOLTAGE){snprintf(a,sizeof a,"%.2f V",m.local_sensors.battery_mv/1000.f);txt(v->primary,a);txt(v->caption,"Charge level not measured");}else{txt(v->primary,"-- V");txt(v->caption,"No local reading");}txt(v->extra,"ADC terminal voltage");lv_arc_set_value(v->ring,0);for(auto*bar:v->route)if(bar)vis(bar,false);break;}float bval=-1;bool ch=false;if(m.local_sensors.valid&RIO_SENSOR_BATTERY)bval=m.local_sensors.battery_pct;else if(number(s.battery_pct))bval=s.battery_pct.value;else if(m.battery<=100&&!m.demo)bval=m.battery;ch=(m.local_sensors.valid&RIO_SENSOR_CHARGING)?m.local_sensors.charging:(number(s.charging)&&s.charging.value>.5f);txt(v->detail,ch?"Charging":"Battery");if(bval>=0){snprintf(a,sizeof a,"%.0f%%",bval);txt(v->primary,a);lv_arc_set_value(v->ring,int(bval));txt(v->caption,"Measured battery level");if(!v->history_count||lv_tick_elaps(v->history_tick)>=60000){v->history_tick=lv_tick_get();if(v->history_count==16){memmove(v->battery_history,v->battery_history+1,15);--v->history_count;}v->battery_history[v->history_count++]=uint8_t(bval);}}else{txt(v->primary,"—%");txt(v->caption,"Sensor unavailable");lv_arc_set_value(v->ring,0);}for(unsigned i=0;i<16;i++){vis(v->route[i],i<v->history_count);if(i<v->history_count){int h=std::max(2,int(v->battery_history[i])*70/100);move(v->route[i],108+16*i,330-h,10,h);}}break;}
- case RIO_APP_HEALTH:{bool ok=m.local_sensors.valid&RIO_SENSOR_HEART;float hr=m.local_sensors.heart_bpm;if(ok){snprintf(a,sizeof a,"%.0f",hr);txt(v->primary,a);lv_arc_set_value(v->ring,int(std::clamp(hr,0.f,220.f)));txt(v->detail,"BPM · measured");}else{txt(v->primary,"—");txt(v->detail,"Heart sensor unavailable");lv_arc_set_value(v->ring,0);}snprintf(a,sizeof a,"SpO₂ %s",m.local_sensors.valid&RIO_SENSOR_SPO2?"measured":"unavailable");if(m.local_sensors.valid&RIO_SENSOR_SPO2)snprintf(a,sizeof a,"SpO₂ %.0f%%",m.local_sensors.spo2_pct);txt(v->caption,a);break;}
- case RIO_APP_NOISE:{bool ok=(m.local_sensors.valid&RIO_SENSOR_NOISE)||number(s.noise_dbfs);float x=(m.local_sensors.valid&RIO_SENSOR_NOISE)?m.local_sensors.noise_dbfs:s.noise_dbfs.value;if(ok){snprintf(a,sizeof a,"%.1f",x);txt(v->primary,a);txt(v->detail,"dBFS · measured");for(int i=0;i<5;i++)lv_arc_set_value(v->rings[i],int(std::clamp(x+160.f,0.f,160.f)));}else{txt(v->primary,"—");txt(v->detail,"Microphone unavailable");for(auto*o:v->rings)lv_arc_set_value(o,0);}break;}
- case RIO_APP_LEVEL:{bool ok=m.local_sensors.valid&RIO_SENSOR_ACCEL;float x=m.local_sensors.accel_x_g,y=m.local_sensors.accel_y_g,z=m.local_sensors.accel_z_g;if(!ok&&m.device_profile!=RIO_PROFILE_WAVESHARE_146&&number(s.accel_x_g)&&number(s.accel_y_g)&&number(s.accel_z_g)){ok=true;x=s.accel_x_g.value;y=s.accel_y_g.value;z=s.accel_z_g.value;}const float norm=std::sqrt(x*x+y*y+z*z);if(ok&&norm>=.8f&&norm<=1.2f){float deg=std::acos(std::clamp(z/norm,-1.f,1.f))*180.f/3.14159265f;snprintf(a,sizeof a,"%.1f°",deg);txt(v->primary,a);txt(v->detail,(m.local_sensors.valid&RIO_SENSOR_ACCEL)?"Local IMU":"Remote reading");lv_obj_set_pos(v->bubble,217+int(std::clamp(x,-1.f,1.f)*88),217+int(std::clamp(y,-1.f,1.f)*88));lv_obj_set_y(v->visual,233+int(std::clamp(y,-1.f,1.f)*90));vis(v->visual,true);vis(v->bubble,true);}else{txt(v->primary,"—°");txt(v->detail,ok?"Hold still":"Accelerometer unavailable");vis(v->visual,false);vis(v->bubble,false);}break;}
- case RIO_APP_WORLD_CLOCK:if(m.civil_time_valid){time_format(a,sizeof a,m.utc_seconds,m.utc_offset_minutes);txt(v->primary,a);char utc[16],bj[16],tokyo[16];time_format(utc,sizeof utc,m.utc_seconds,0);time_format(bj,sizeof bj,m.utc_seconds,480);time_format(tokyo,sizeof tokyo,m.utc_seconds,540);snprintf(a,sizeof a,"UTC %s · Beijing %s",utc,bj);txt(v->caption,a);snprintf(a,sizeof a,"Tokyo %s",tokyo);txt(v->extra,a);lv_arc_set_value(v->ring,local_min(m.utc_seconds,m.utc_offset_minutes));}else{txt(v->primary,"--:--");txt(v->caption,"Clock unavailable");txt(v->extra,"");}break;
- case RIO_APP_WORKOUT:{const auto&f=m.fitness;const auto&h=f.history_open?f.history:f.current;if(h.distance_valid){snprintf(a,sizeof a,"%.2f km",h.distance_cm/100000.f);txt(v->primary,a);}else txt(v->primary,"— km");const char* mode=f.mode==RIO_WORKOUT_RUN?"Run":f.mode==RIO_WORKOUT_CYCLE?"Cycle":"Walk";snprintf(a,sizeof a,"%s · %s",mode,f.status[0]?f.status:"Ready");txt(v->detail,a);if(f.pace_valid)snprintf(a,sizeof a,"%lu'%02lu\"",(unsigned long)f.pace_sec_km/60,(unsigned long)f.pace_sec_km%60);else strcpy(a,"—");txt(v->metric[0],a);if(m.local_sensors.valid&RIO_SENSOR_HEART)snprintf(a,sizeof a,"%.0f",m.local_sensors.heart_bpm);else strcpy(a,"—");txt(v->metric[1],a);fmt_time(a,sizeof a,h.active_seconds);txt(v->metric[2],a);lv_arc_set_value(v->ring,0); // no fixed fictitious goal
-  RioRoutePoint pts[RIO_FITNESS_POINTS]{};size_t n=rio_app_fitness_copy_route(pts,RIO_FITNESS_POINTS);double lx=0,hx=0,ly=0,hy=0;if(n){lx=hx=pts[0].lon_e6;ly=hy=pts[0].lat_e6;for(size_t i=1;i<n;i++){lx=std::min(lx,double(pts[i].lon_e6));hx=std::max(hx,double(pts[i].lon_e6));ly=std::min(ly,double(pts[i].lat_e6));hy=std::max(hy,double(pts[i].lat_e6));}}double span=std::max({hx-lx,hy-ly,1.0});for(unsigned i=0;i<RIO_FITNESS_POINTS;i++){bool seg=i+1<n&&!pts[i+1].break_before;vis(v->route[i],seg);if(seg){for(unsigned j=0;j<2;j++)v->route_points[i][j]={int(233+(pts[i+j].lon_e6-(lx+hx)/2)*156/span),int(226-(pts[i+j].lat_e6-(ly+hy)/2)*156/span)};lv_line_set_points(v->route[i],v->route_points[i],2);}}
-  bool active=f.state!=RIO_WORKOUT_IDLE;vis(v->ctrl[2],!active);vis(v->ctrl[4],active);enable(v->ctrl[0],!active&&!f.history_open);txt(v->ct[1],f.state==RIO_WORKOUT_RUNNING?"Pause":f.state==RIO_WORKOUT_PAUSED?"Resume":"Start");txt(v->ct[3],f.history_open?"Close history":"History");enable(v->ctrl[3],!active);break;}
- case RIO_APP_PHONE:{const auto&f=s.phone;txt(v->primary,f.state==RIO_CALL_RINGING?"Incoming call":f.state==RIO_CALL_ACTIVE?"Call active":f.connected?"Phone connected":"Phone unavailable");txt(v->detail,f.connected?"Paired phone":"Pair in companion");txt(v->caption,f.pending?"Waiting for phone":f.control?"Controls available":"");enable(v->ctrl[0],rio_phone_can_answer(&f));enable(v->ctrl[1],rio_phone_can_hangup(&f));break;}
- default:break;}
-}
-bool crown_turn(View*v,int delta){if(!v||!delta)return false;switch(v->m.app){case RIO_APP_ALARM:case RIO_APP_TIMER:for(int i=0;i<std::min(12,std::abs(delta));i++)handle(v,delta>0?PLUS:MINUS);return true;case RIO_APP_WORKOUT:if(v->m.fitness.history_open){handle(v,delta>0?NEXT:PREV);return true;}return false;case RIO_APP_LOCAL_MUSIC:handle(v,delta>0?NEXT:PREV);return true;default:return false;}}
-bool crown_click(View*v){if(!v)return false;switch(v->m.app){case RIO_APP_TIMER:case RIO_APP_ALARM:case RIO_APP_STOPWATCH:case RIO_APP_LOCAL_MUSIC:case RIO_APP_MUSIC:case RIO_APP_WEATHER:handle(v,TOGGLE);return true;default:return false;}}
+
 }

@@ -1,3 +1,12 @@
+#include "rio_daily.h"
+#include "rio_local_music.h"
+static_assert(!rio_daily::stopwatch_limit_reached(359999, 98));
+static_assert(rio_daily::stopwatch_limit_reached(359999, 99));
+static_assert(rio_daily::stopwatch_limit_reached(360000, 0));
+static_assert(!rio_music_control_enabled(false, false, false));
+static_assert(!rio_music_control_enabled(true, true, true));
+static_assert(rio_music_control_enabled(true, false, true));
+static_assert(rio_music_control_enabled(true, true, false));
 #include "rio_app.h"
 #include "rio_host.h"
 #include "rio_chat_text.h"
