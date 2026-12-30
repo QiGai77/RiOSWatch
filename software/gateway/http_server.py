@@ -333,6 +333,12 @@ class Handler(BaseHTTPRequestHandler):
             path = self.path
             if method == "GET" and path == "/v1/snapshot":
                 self.send_json(200, gateway.snapshot())
+            elif path == "/v1/tasks/history":
+                _require_session(self, gateway)
+                _reject_browser_origin(self)
+                if method != "GET":
+                    raise APIError(405, "method_not_allowed")
+                self.send_json(200, gateway.task_history())
             elif path == "/v1/skills/status":
                 _require_session(self, gateway)
                 _reject_browser_origin(self)

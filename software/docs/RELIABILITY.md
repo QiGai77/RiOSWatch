@@ -18,6 +18,12 @@ Demo 在临时目录启动本机 HTTP Gateway，使用随机凭据和固定的�
 - Run bash scripts/verify-ci.sh for the full native suite on Linux with the prerequisites in HOST_BUILD.md. The 412 × 412 host panel covers 22 app routes and checks virtual voltage, accelerometer validity, expiry and recovery. See build-host/waveshare-all for PNGs and frames.json. Hashes identify renders from one run. Pixel-perfect visual equivalence and physical usability require separate review.
 - The [target guide](../device/boards/waveshare_146/README.md) explains compile-only limits and optional real-board telemetry. No physical result is inferred.
 
+## Across Gateway exits
+
+Worker admission now commits a bounded task identity/outcome receipt before the thread starts. A previous run that lost its process lease without a terminal receipt is reported as **unconfirmed**, not completed or cancelled. Known terminal outcomes survive restarts; recovered notices use the existing idempotent, owner-configured notice feed. A live peer using the same workspace is not reclassified. Recovery never dispatches an old worker, revives an approval, or reuses an old service epoch.
+
+With the current bearer token and `X-RIO-Session`, read `GET /v1/tasks/history` for up to 64 recent metadata records from a 512-entry journal. `run_id` and `task_id` together identify a record; numeric IDs alone are only meaningful in their live run. `current_run` distinguishes current versus historical records, and `started`/`updated` are Unix milliseconds. No prompt, tool arguments, credentials or old approval digest are stored in this journal. Terminal records may be evicted only after their notice is settled; a full journal with no safe eviction fails worker admission closed. This is a read-only recovery history, not automatic checkpoint resume or cross-epoch artifact access.
+
 ## Review a candidate
 
 Run python scripts/release_evidence.py tasks50.json build-host/waveshare-all/frames.json OUTPUT.zip from a clean checkout of the tested revision. The command checks that both reports belong to the exact clean tracked revision, requires finite timings, and re-hashes the actual host executable and all 27 rendered PNG pixel buffers before packaging the reports, panel provenance, revision and checksums. Stale reports and mutated captures fail closed. Keep firmware build evidence from the matching target job alongside it. No tag, publishing, flashing or owner configuration is involved.

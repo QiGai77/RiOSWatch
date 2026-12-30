@@ -131,10 +131,15 @@ class Gateway:
             companion=companion if companion is not None else CompanionClient.from_env(),
         )
         try:
+            from gateway.task_recovery import TaskRecovery
+            self.task_recovery = TaskRecovery(root, self.run)
             personal_cls = _import_sibling("personal_context", "PersonalContext")
             self.personal = personal_cls(self, root)
             self.watch.notifications.personal = self.personal.reminders
+            self.task_recovery.recover(self.personal.reminders, force=True)
         except BaseException:
+            if hasattr(self, "task_recovery"):
+                self.task_recovery.close()
             self.voice_provider.close()
             self.watch.close()
             raise
@@ -152,10 +157,12 @@ class Gateway:
             if tid not in self.task_alerted and task["state"] not in STATES:
                 try:
                     event = {**task, "state": "unconfirmed"} if task.get("outcome_unconfirmed") else task
+                    self.task_recovery.finish(tid, event["state"])
                     recorded = personal.reminders.record_task(self.run.name, event) and personal.automations.record_terminal(
                         self.run.name, event
                     )
                     if recorded:
+                        self.task_recovery.marked_noticed(self.run.name, tid)
                         self.task_alerted.add(tid)
                     else:
                         break
@@ -208,8 +215,19 @@ class Gateway:
                 self.bump()
             else:
                 self.cv.notify_all()
+            # Retry terminal receipts before relinquishing the live-run lease.
+            self._record_terminal_alerts()
+            self.task_recovery.close()
+
+    def task_history(self):
+        self.task_recovery.recover(self.personal.reminders)
+        try:
+            return {"ok": True, **self.task_recovery.history()}
+        except (OSError, sqlite3.Error):
+            raise APIError(503, "task_history_unavailable") from None
 
     def snapshot(self):
+        self.task_recovery.recover(self.personal.reminders)
         with self.cv:
             tasks = []
             for task in self.tasks.values():
@@ -338,6 +356,14 @@ class Gateway:
 
     def _start_worker(self, tid, worker, *args):
         # Caller must hold the condition until thread registration is complete.
+        # Fail closed before the worker is started if its crash receipt cannot
+        # be persisted. A known local rejection cannot dispatch remotely.
+        try:
+            self.task_recovery.begin(self.tasks[tid])
+        except (OSError, sqlite3.Error):
+            self.tasks[tid].update(state="failed", subtitle="Task recovery storage unavailable")
+            self.bump()
+            return
         self.live_workers.add(tid)
 
         def run():
