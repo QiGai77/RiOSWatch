@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from scripts import release_evidence as evidence
-from waveshare_all_pages import check_png
+from waveshare_all_pages import APPS, check_png
 
 
 def write_json(path, value):
@@ -37,7 +37,7 @@ class EvidenceTest(unittest.TestCase):
             raw=bytearray((412*3+1)*412)
             for y in range(1,411):raw[y*(412*3+1)+4:y*(412*3+1)+10]=b'\x80'*6
             png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',412,412,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b'')
-            captures=['00-home.png','level-stale.png','battery-invalid.png']+[f'capture-{i}.png' for i in range(24)]
+            captures=['00-home.png','battery-fresh.png','battery-invalid.png','level-fresh.png','level-stale.png']+[f'{i:02d}-{name.lower()}.png' for i,(_,name,_) in enumerate(APPS,1)]
             for name in captures:(dest/name).write_bytes(png)
             write_json(frames,{name:check_png(dest/name) for name in captures})
             metadata=dict(**identity,scope='native host panel',frames_sha256=hashlib.sha256(frames.read_bytes()).hexdigest(),host_binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())

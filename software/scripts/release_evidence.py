@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from scripts.evidence_identity import snapshot
 sys.path.insert(0,str(ROOT/"tests"))
-from waveshare_all_pages import check_png
+from waveshare_all_pages import APPS, check_png
 
 
 def bundle(tasks, frames, output):
@@ -31,8 +31,10 @@ def bundle(tasks, frames, output):
                 isinstance(row["seconds"],bool) or not math.isfinite(row["seconds"]) or row["seconds"]<0 for row in rows)):
         raise ValueError("incomplete or mismatched acceptance report")
     images = json.loads(data["frames.json"])
-    if (len(images) != 27 or not {"00-home.png", "level-stale.png", "battery-invalid.png"} <= images.keys()
-            or not all(re.fullmatch("[0-9a-f]{64}", value) for value in images.values())):
+    expected_frames={"00-home.png", "battery-fresh.png", "battery-invalid.png", "level-fresh.png", "level-stale.png"}
+    expected_frames.update(f"{i:02d}-{name.lower()}.png" for i,(_,name,_) in enumerate(APPS,1))
+    if (set(images) != expected_frames or
+            not all(isinstance(value,str) and re.fullmatch("[0-9a-f]{64}", value) for value in images.values())):
         raise ValueError("invalid panel evidence")
     meta=json.loads(data["frames-meta.json"])
     if (meta.get("scope")!="native host panel" or meta.get("checkout")!=identity["checkout"] or
@@ -43,7 +45,7 @@ def bundle(tasks, frames, output):
     if not binary or hashlib.sha256(binary.read_bytes()).hexdigest()!=meta.get("host_binary_sha256"):
         raise ValueError("missing or mismatched tested host binary")
     for name, expected in images.items():
-        if not re.fullmatch(r"[a-z0-9-]+\.png",name) or check_png(frames.parent/name)!=expected:
+        if check_png(frames.parent/name)!=expected:
             raise ValueError(f"panel capture integrity mismatch: {name}")
     if snapshot()!=identity:raise ValueError("source revision changed while bundling")
     data["build.json"] = json.dumps(dict(version=version, checkout=identity["checkout"],
