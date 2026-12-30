@@ -6,10 +6,14 @@
 #include <cstdio>
 #include <vector>
 bool verify(void* ctx,const uint8_t* msg,size_t n,const uint8_t* sig,size_t len){auto* m=EVP_MD_CTX_new();bool ok=EVP_DigestVerifyInit(m,nullptr,EVP_sha256(),nullptr,(EVP_PKEY*)ctx)==1&&EVP_DigestVerify(m,sig,len,msg,n)==1;EVP_MD_CTX_free(m);return ok;}
-void put32(uint8_t* b,uint32_t n){for(int i=0;i<4;i++)b[i]=uint8_t(n>>(8*i));}
-int main(){
+int main(int argc,char** argv){
  auto* g=EVP_PKEY_CTX_new_id(EVP_PKEY_EC,nullptr);assert(g&&EVP_PKEY_keygen_init(g)==1&&EVP_PKEY_CTX_set_ec_paramgen_curve_nid(g,NID_X9_62_prime256v1)==1);EVP_PKEY* k=nullptr;assert(EVP_PKEY_keygen(g,&k)==1);EVP_PKEY_CTX_free(g);
- uint8_t m[96]{};memcpy(m,"RIOOTA3",7);memcpy(m+8,"RIO-S3-TEST",11);put32(m+40,101);put32(m+44,2800000);put32(m+48,3);m[52]=1;
+ uint8_t m[96]{};
+ assert(argc==2);
+ auto* input=std::fopen(argv[1],"rb");
+ assert(input && std::fread(m,1,sizeof m,input)==sizeof m);
+ assert(std::fgetc(input)==EOF);
+ std::fclose(input);
  auto* c=EVP_MD_CTX_new();size_t sn=0;assert(EVP_DigestSignInit(c,nullptr,EVP_sha256(),nullptr,k)==1&&EVP_DigestSign(c,nullptr,&sn,m,sizeof m)==1);std::vector<uint8_t> sig(sn);assert(EVP_DigestSign(c,sig.data(),&sn,m,sizeof m)==1);EVP_MD_CTX_free(c);
  RioOtaPolicy p{"RIO-S3-TEST",100,2,4194304};RioOtaManifest out{};
  auto check=[&](bool yes=true,bool bv=true,uint8_t batt=60){return rio_ota_accept(m,sizeof m,sig.data(),sn,p,verify,k,yes,bv,batt,out);};

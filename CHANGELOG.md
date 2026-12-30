@@ -8,6 +8,8 @@ All notable changes to RiOS Watch are documented in this file.
 - Add offline doctor, demo, and 50-scenario acceptance commands, route and import checks, and virtual ADC/IMU regression on the native panel.
 - Collect checksummed review evidence. This is an unreleased software candidate.
 
+- Use the resolved Google Sans faces directly in document and mini-app labels and avoid linking five redundant Montserrat font tables.
+- Fix OTA manifest NUL padding and validate the Python-generated wire format with the C++ policy fixture.
 - Track linked program, OTA image, static RAM and UI pack sizes against the 0.2.0 build. Fail the target build on resource regressions beyond the reviewed limits.
 - Include optional heap, stack and UI counters in the existing Waveshare self-test. Physical validation remains pending.
 - Run target CI on LVGL configuration and product version changes.
