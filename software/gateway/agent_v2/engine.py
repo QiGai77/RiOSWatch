@@ -6,7 +6,7 @@ not tool calls. No implicit network traffic, shell, or provider-side file upload
 """
 from __future__ import annotations
 import copy, hashlib, hmac, html, io, json, os, re, secrets, sqlite3, threading, time, urllib.request, urllib.parse
-import urllib.error, zipfile, http.client
+import urllib.error, zipfile, http.client, math, stat
 from pathlib import Path
 from xml.sax.saxutils import escape
 from ..rio_gateway import APIError, MAX_TASKS, MAX_ACTIVE, STATES, checked_name, checked_id, safe_open, NoRedirect, publish_verified_artifact, publish_json_archive, provider_response_length
@@ -19,6 +19,8 @@ MAX_PROPOSALS=64
 MAX_JOB_RESULTS=32768
 MAX_TEXT=12000
 MAX_REQUESTS=512
+# Six bounded workflow steps, escaped JSON overhead, and reviewed metadata.
+MAX_ARCHIVE_BYTES=512*1024
 RE_ID=re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
 SHA=re.compile(r"[a-f0-9]{64}\Z")
 OUT_SUFFIX={".md",".txt",".py",".js",".ts",".c",".h",".cpp",".json",".csv",".html",".css",".sh",".ps1",".docx"}
@@ -70,6 +72,26 @@ def strict_object(pairs):
         if key in out:raise ValueError("duplicate key")
         out[key]=val
     return out
+
+def read_archive(path):
+    """Read only a bounded, regular private archive; corruption fails closed."""
+    before=path.lstat()
+    if not stat.S_ISREG(before.st_mode) or not 0<before.st_size<=MAX_ARCHIVE_BYTES:
+        raise ValueError("invalid archive file")
+    flags=os.O_RDONLY|getattr(os,"O_BINARY",0)|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0)
+    fd=os.open(path,flags)
+    try:
+        opened=os.fstat(fd)
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_size!=before.st_size or
+                (opened.st_dev,opened.st_ino)!=(before.st_dev,before.st_ino)):
+            raise ValueError("archive changed during open")
+        with os.fdopen(fd,"rb",closefd=False) as f:
+            raw=f.read(MAX_ARCHIVE_BYTES+1)
+        if len(raw)!=opened.st_size:raise ValueError("archive changed during read")
+    finally:os.close(fd)
+    def reject_constant(_value):raise ValueError("invalid archive number")
+    return json.loads(raw.decode("utf-8"),object_pairs_hook=strict_object,parse_constant=reject_constant)
+
 
 def fitted(value,max_bytes):
     return value.encode("utf-8")[:max_bytes].decode("utf-8","ignore")
@@ -214,6 +236,61 @@ def make_docx(value):
         z.writestr("[Content_Types].xml",content_types);z.writestr("_rels/.rels",rels);z.writestr("word/document.xml",doc)
     return out.getvalue()
 
+# Archive payloads are never live authority. Validate their schema before using
+# them to display history or reconstruct an approved retry.
+FROZEN_PROPOSAL_KEYS=("proposal_id","session_epoch","plan","expires_at","retry_from","start_index","data_flows")
+
+
+def archived_proposal(record,pid):
+    if type(record) is not dict or not set(FROZEN_PROPOSAL_KEYS+ ("digest","state","_deadline"))<=record.keys():
+        raise ValueError("invalid proposal archive")
+    state=record["state"]
+    # The immutable proposal digest intentionally excludes mutable state. A
+    # corrupted terminal archive must never become a pending authorization.
+    if state not in ("approved","rejected","expired") or record["proposal_id"]!=pid:
+        raise ValueError("nonterminal or mismatched proposal archive")
+    fields=set(FROZEN_PROPOSAL_KEYS+("digest","state","_deadline"))
+    if state=="approved":
+        fields.add("job_id");checked_id(record.get("job_id"))
+    if set(record)!=fields:raise ValueError("unexpected proposal archive fields")
+    if type(record["session_epoch"]) is not int or record["session_epoch"]<=0 or type(record["expires_at"]) is not int:
+        raise ValueError("invalid proposal epoch or expiry")
+    if type(record["_deadline"]) not in (int,float) or not math.isfinite(record["_deadline"]):
+        raise ValueError("invalid proposal deadline")
+    plan=validate_plan(record["plan"])
+    index=record["start_index"];retry=record["retry_from"]
+    if retry is not None:checked_id(retry)
+    if type(index) is not int or not 0<=index<len(plan["steps"]) or (retry is None and index!=0):
+        raise ValueError("invalid proposal prefix")
+    flows=record["data_flows"]
+    if type(flows) is not list or len(flows)>MAX_STEPS+1 or any(type(flow) is not dict for flow in flows):
+        raise ValueError("invalid data flows")
+    digest=record["digest"]
+    frozen={k:record[k] for k in FROZEN_PROPOSAL_KEYS}
+    if not isinstance(digest,str) or not SHA.fullmatch(digest) or not hmac.compare_digest(digest,sha(canonical(frozen))):
+        raise ValueError("archive digest mismatch")
+    return record
+
+
+def archived_job(record):
+    exact(record,("proposal_id","plan","results","error","failed_step","retry_count"))
+    proposal=record["proposal_id"]
+    if not isinstance(proposal,str) or not re.fullmatch(r"(?:[a-f0-9]{24}|v1:[1-9][0-9]{0,9})",proposal):
+        raise ValueError("invalid archived job proposal")
+    plan=validate_plan(record["plan"])
+    results=record["results"]
+    if type(results) is not list or len(results)>=len(plan["steps"]) or any(len(canonical(v))>MAX_JOB_RESULTS for v in results):
+        raise ValueError("invalid archived result prefix")
+    index=record["failed_step"]
+    if index is not None and (type(index) is not int or index!=len(results)):
+        raise ValueError("inconsistent failed step")
+    error=record["error"]
+    if error is not None:string(error,96)
+    if type(record["retry_count"]) is not int or not 0<=record["retry_count"]<=2:
+        raise ValueError("invalid retry count")
+    return record
+
+
 class Engine:
     """Shares gateway task IDs, lifecycle, attachments and authentication."""
     def __init__(self,gateway,model=None,search=None,clock=time.monotonic,wall=time.time):
@@ -293,9 +370,10 @@ class Engine:
         p=self.proposals.get(pid)
         if p is not None:return p
         try:
-            with (self.g.run/"agent-v2-history"/f"{pid}.json").open(encoding="utf-8") as f:return json.load(f)
+            if not isinstance(pid,str) or not re.fullmatch(r"[a-f0-9]{24}",pid):err("bad_proposal_id")
+            return archived_proposal(read_archive(self.g.run/"agent-v2-history"/f"{pid}.json"),pid)
         except FileNotFoundError:err("proposal_not_found",404)
-        except (ValueError,OSError):err("proposal_archive_failed",503)
+        except (ValueError,OSError,APIError,TypeError,RecursionError,OverflowError):err("proposal_archive_failed",503)
 
     def _job_path(self,tid):
         return self.g.run/str(checked_id(tid))/".agent-v2-job.json"
@@ -310,9 +388,9 @@ class Engine:
         j=self.jobs.get(tid)
         if j is not None:return j
         try:
-            with self._job_path(tid).open(encoding="utf-8") as f:return json.load(f)
+            return archived_job(read_archive(self._job_path(tid)))
         except FileNotFoundError:err("job_not_found",404)
-        except (ValueError,OSError):err("job_archive_failed",503)
+        except (ValueError,OSError,APIError,TypeError,RecursionError,OverflowError):err("job_archive_failed",503)
 
     def _retry_marker(self,tid):
         return self.g.run/str(checked_id(tid))/".agent-v2-retry-approved"
@@ -365,7 +443,7 @@ class Engine:
             if prior is not None:return prior
             try:
                 p=self.proposal(pid)
-                if self._public(p)["state"]!="pending":err("proposal_not_pending",409)
+                if self.proposals.get(pid) is not p or self._public(p)["state"]!="pending":err("proposal_not_pending",409)
                 exact_proposal={k:p[k] for k in ("proposal_id","session_epoch","plan","expires_at","retry_from","start_index","data_flows")}
                 if not hmac.compare_digest(p["digest"],data["digest"]) or not hmac.compare_digest(p["digest"],sha(canonical(exact_proposal))):err("digest_mismatch",409)
                 if data["decision"]=="reject":
