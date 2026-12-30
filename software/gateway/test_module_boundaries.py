@@ -1,0 +1,50 @@
+"""Versioned and dual-import contract of the modular gateway/Planner."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULES = ("http_utils", "providers", "http_server", "rio_gateway", "approval_fsm",
+           "tool_executor", "planner_async", "pi_orchestrator", "agent_planner",
+           "connect_v2", "phone_link")
+
+
+class ModuleBoundaries(unittest.TestCase):
+    def test_compatibility_imports_have_one_identity_in_both_orders(self):
+        # Fresh interpreters rule out an accidentally pre-imported alias.
+        # Exercise entry through the planner first, before loading the gateway.
+        for first in ("agent_planner", "gateway.agent_planner", "approval_fsm", "gateway.approval_fsm"):
+            with self.subTest(first=first):
+                code = f"""
+import importlib
+importlib.import_module({first!r})
+for name in {MODULES!r}:
+    assert importlib.import_module(name) is importlib.import_module('gateway.'+name), name
+from gateway import rio_gateway, agent_planner, approval_fsm, http_utils, http_server
+assert rio_gateway.APIError is http_utils.APIError
+assert rio_gateway.Handler is http_server.Handler
+assert agent_planner.Proposal is approval_fsm.Proposal
+assert agent_planner.Planner is importlib.import_module('agent_planner').Planner
+"""
+                env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(ROOT), str(ROOT / "gateway"))),
+                           RIO_PI_ENABLE_LIVE="0")
+                run = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env,
+                                     text=True, capture_output=True, timeout=20)
+                self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_public_http_version_and_launchers(self):
+        from gateway.rio_gateway import Handler
+        self.assertEqual(Handler.server_version, "RiOSGateway/" + (ROOT / "VERSION").read_text().strip())
+        for script in (ROOT / "rios.py", ROOT / "gateway/rio_gateway.py"):
+            with self.subTest(script=script.name):
+                run = subprocess.run([sys.executable, str(script), "--help"], cwd=ROOT,
+                                     text=True, capture_output=True, timeout=15)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn("--workspace", run.stdout)
+
+
+
+if __name__ == "__main__":
+    unittest.main()
