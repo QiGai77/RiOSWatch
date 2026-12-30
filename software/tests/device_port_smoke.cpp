@@ -1,4 +1,5 @@
 #include "rio_device_port.h"
+#include "../device/boards/waveshare_146/bsp/rio_waveshare_touch.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -13,7 +14,7 @@ struct Fake {
  const uint8_t* held=nullptr;
  uint32_t stride=0,width=0,height=0,hash=0,starts=0,waits=0,volume_calls=0,touch_calls=0;
  uint8_t volume=255;bool muted=false,down=false,invalid_touch=false;
- int32_t tx=233,ty=233;
+ int32_t tx=233,ty=233;unsigned hdp_length=0;
 };
 #define CHECK(cond) do{if(!(cond)){std::fprintf(stderr,"FAIL: %s:%d %s\n",__FILE__,__LINE__,#cond);std::exit(1);}}while(0)
 uint32_t hash(const uint8_t* p,uint32_t stride,uint32_t row,uint32_t h){
@@ -42,6 +43,12 @@ bool wait_done(void* ctx){
 }
 bool touch(int32_t* x,int32_t* y,bool* down,void* ctx){
  auto& f=*static_cast<Fake*>(ctx);++f.touch_calls;*x=f.tx;*y=f.ty;*down=f.down;
+ if(f.hdp_length){
+  uint8_t raw[64]{};raw[4]=1;raw[5]=uint8_t(f.tx);raw[6]=uint8_t(f.ty);raw[7]=uint8_t(((f.tx>>8)<<4)|(f.ty>>8));raw[8]=f.down?1:0;
+  auto sample=rio_ws146::decode_touch_report(1,raw,f.hdp_length);
+  if(sample.report==rio_ws146::TouchReport::Fault)return false;
+  *down=sample.report==rio_ws146::TouchReport::Contact;if(*down){*x=sample.x;*y=sample.y;}
+ }
  return !f.invalid_touch;
 }
 void volume(uint8_t v,bool mute,void* ctx){
@@ -107,8 +114,24 @@ int main(int argc,char** argv){
  CHECK(ev.clicked==0&&ev.lost==2);fake.tx=200;poll_n(10);CHECK(ev.pressed==2);
  fake.down=false;poll_n(10);CHECK(ev.clicked==0);
  fake.down=true;poll_n(10);fake.down=false;poll_n(10);
- CHECK(ev.pressed==3&&ev.clicked==1);lv_obj_delete(hit);
+ CHECK(ev.pressed==3&&ev.clicked==1);
+ fake.down=true;poll_n(10);CHECK(ev.pressed==4);CHECK(rio_device_reconcile_elapsed(61000));fake.down=false;poll_n(10);CHECK(ev.clicked==1);
+ fake.down=true;poll_n(10);fake.down=false;poll_n(10);CHECK(ev.clicked==2);
+ // The Waveshare BSP decoder is used in the real LVGL input path:
+ // no synthetic click when a held touch receives an invalid point length.
+ fake.hdp_length=10;fake.down=true;poll_n(10);auto prior_lost=ev.lost;
+ fake.hdp_length=7;poll_n(10);CHECK(ev.clicked==2&&ev.lost==prior_lost+1);
+ fake.hdp_length=10;poll_n(10);CHECK(ev.clicked==2);
+ fake.down=false;poll_n(10);CHECK(ev.clicked==2);
+ fake.down=true;poll_n(10);fake.down=false;poll_n(10);CHECK(ev.clicked==3);
+ fake.hdp_length=0;lv_obj_delete(hit);
  CHECK(!rio_device_poll(60001));
+ // A known long monotonic gap reaches the actual active countdown instead
+ // of being discarded or charged to a timer started at its end.
+ rio_app_dispatch(RIO_ACT_DETAIL,RIO_APP_TIMER,nullptr);poll_n(4);auto timer_cmd=[](unsigned op){rio_app_dispatch(RIO_ACT_APP_ACTION,(uint32_t(RIO_APP_TIMER)<<16)|op,nullptr);};
+ timer_cmd(2);CHECK(rio_device_poll(0));timer_cmd(1);CHECK(rio_device_poll(0));CHECK(rio_app_model()->timer_seconds==300);
+ CHECK(rio_device_reconcile_elapsed(61000));CHECK(rio_app_model()->timer_seconds==239);
+ timer_cmd(2);CHECK(rio_device_poll(0));timer_cmd(1);CHECK(rio_device_reconcile_elapsed(61000));CHECK(rio_app_model()->timer_seconds==300);
  stats=rio_device_stats();
  CHECK(!stats.transfer_pending&&!fake.held);
  std::printf("PASS %s: %u accepted/completed, %u failures, %u starts, %u waits, %u touch reads\n",

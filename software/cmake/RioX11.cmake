@@ -1,0 +1,30 @@
+# Optional true local Linux/X11 window. Default build is dependency-free headless.
+option(RIO_ENABLE_X11 "Build optional X11 window host" OFF)
+option(RIO_X11_SMOKE "CTest includes opening our own short-lived X11 test window" OFF)
+set(RIO_X11_INCLUDE_DIR "" CACHE PATH "Override X11 development headers")
+set(RIO_X11_LIBRARY "" CACHE FILEPATH "Override X11 library")
+
+if(RIO_ENABLE_X11 AND NOT RIO_PLATFORM_ONLY)
+  if(NOT RIO_X11_INCLUDE_DIR OR NOT RIO_X11_LIBRARY)
+    find_package(X11 REQUIRED)
+    set(RIO_X11_INCLUDE_DIR "${X11_INCLUDE_DIR}")
+    set(RIO_X11_LIBRARY "${X11_X11_LIB}")
+  endif()
+
+  add_executable(rios_watch_x11 native/platform_x11.cpp)
+  target_compile_definitions(rios_watch_x11 PRIVATE RIO_SVG_DEFAULT_PATH="${CMAKE_SOURCE_DIR}/assets/svg_design/rio_svg_assets.bin")
+  target_include_directories(rios_watch_x11 PRIVATE "${RIO_X11_INCLUDE_DIR}")
+  target_link_libraries(rios_watch_x11 PRIVATE rios_app_core rios_host_backend "${RIO_X11_LIBRARY}")
+
+  if(RIO_ENABLE_GATEWAY)
+    target_sources(rios_watch_x11 PRIVATE native/rio_gateway_host.cpp)
+    target_include_directories(rios_watch_x11 PRIVATE native "${RIO_JSON_DIR}/single_include")
+    target_compile_definitions(rios_watch_x11 PRIVATE RIO_ENABLE_GATEWAY=1)
+    target_link_libraries(rios_watch_x11 PRIVATE PkgConfig::RIO_CURL OpenSSL::Crypto)
+  endif()
+
+  if(RIO_X11_SMOKE)
+    add_test(NAME x11_window_smoke COMMAND rios_watch_x11 --demo --smoke "${CMAKE_BINARY_DIR}/x11-watch.png")
+    set_tests_properties(x11_window_smoke PROPERTIES TIMEOUT 15)
+  endif()
+endif()

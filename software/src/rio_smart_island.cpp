@@ -20,7 +20,7 @@ LV_FONT_DECLARE(rio_google_sans_42)
 namespace {
 enum Kind:uint8_t{CALL,ALARM,APPROVAL,TIMER,TRANSFER,NAV,CALENDAR,NOTICE,MUSIC,TASK,WORKOUT,CHARGING};
 constexpr uint32_t ink=0xE8E7ED,muted=0xA1A3AC,mint=0xA4DCC5,red=0xF28B82,amber=0xFFD366,blue=0xA8C7FA,pink=0xF1B3D3,lilac=0xCDB5FF;
-struct Item{Kind kind=TASK;uint32_t id=0,seq=0,scope=0;int priority=0;uint32_t color=blue;char title[80]{},sub[160]{},value[24]{};bool answer=false,hangup=false;bool playing=false;int progress=-1;char elapsed[24]{},duration[24]{},distance[24]{},pace[24]{},heart[24]{};};
+struct Item{Kind kind=TASK;uint32_t id=0,seq=0,scope=0;int priority=0;uint32_t color=blue;char title[80]{},sub[160]{},value[24]{};bool answer=false,hangup=false;bool playing=false,speaker_busy=false;int progress=-1;char elapsed[24]{},duration[24]{},distance[24]{},pace[24]{},heart[24]{};};
 lv_color_t co(uint32_t c){return rio_theme::color(c);}
 void pos(lv_obj_t*o,int x,int y,int w,int h){lv_obj_align(o,LV_ALIGN_TOP_LEFT,x,y);lv_obj_set_size(o,w,h);}
 void visible(lv_obj_t*o,bool v){if(v)lv_obj_remove_flag(o,LV_OBJ_FLAG_HIDDEN);else lv_obj_add_flag(o,LV_OBJ_FLAG_HIDDEN);}
@@ -39,7 +39,7 @@ void send(RioCallbacks c,RioAction a,uint32_t n=0){if(c.dispatch)c.dispatch(a,n,
 struct Row{lv_obj_t*bg{},*icon{},*glyph{},*title{},*sub{},*value{};};
 enum class Act:uint8_t{None,Compact,List,Row,Primary,Secondary,Middle,Detail,Fold,Settings};
 struct Binding{struct RioSmartIsland*i{};Act op{};unsigned row{};lv_obj_t*o{};};
-struct Touch{Act op=Act::None;uint32_t scope=0,id=0,seq=0;Kind kind=TASK;unsigned row=0;bool answer=false,hang=false,playing=false;lv_point_t start{};};
+struct Touch{Act op=Act::None;uint32_t scope=0,id=0,seq=0;Kind kind=TASK;unsigned row=0;bool answer=false,hang=false,playing=false,speaker_busy=false;lv_point_t start{};};
 }
 struct RioSmartIsland{
  lv_obj_t*root{},*pill{},*pillIcon{},*pillGlyph{},*pillTitle{},*pillSub{},*pillValue{},*batteryBar{},*batteryFill{},*more{},*moreText{},*scrim{},*card{},*heading{},*detailIcon{},*detailGlyph{},*detailTitle{},*detailSub{},*detailValue{},*primary{},*primaryText{},*secondary{},*secondaryText{},*hint{},*gear{},*middle{},*middleText{},*detail{},*detailText{},*trackBar{},*trackFill{},*metric[3]{},*metricName[3]{},*metricValue[3]{};
@@ -53,6 +53,7 @@ const char* secondary_name(const Item&t){switch(t.kind){case ALARM:return t.id==
 void button(lv_obj_t*o,lv_obj_t*l,int x,int y,int w,int h,const char*name,uint32_t c,uint32_t tc){pos(o,x,y,w,h);lv_obj_set_style_radius(o,h/2,0);pos(l,0,(h-20)/2,w,24);text(l,name);bg(o,c);fg(l,tc);}
 void layout(RioSmartIsland&i){
  Item*t=selected(i);i.shown=t!=nullptr;visible(i.root,i.shown);if(!t)return;
+ lv_obj_remove_state(i.primary,LV_STATE_DISABLED);
  visible(i.pill,!i.expanded);visible(i.more,!i.expanded&&i.count>1);visible(i.scrim,i.expanded);visible(i.card,i.expanded);visible(i.hint,i.expanded);visible(i.gear,i.expanded&&i.list);
  int w=i.count>1?218:248,x=i.count>1?110:109;pos(i.pill,x,50,w,48);pos(i.pillTitle,48,t->sub[0]?6:15,w-110,20);pos(i.pillSub,48,25,w-104,16);pos(i.pillValue,w-64,15,55,22);
  bg(i.pillIcon,t->color);text(i.pillGlyph,symbol(t->kind));text(i.pillTitle,t->title);text(i.pillSub,t->sub);text(i.pillValue,t->value);fg(i.pillValue,t->color);char b[32];if(i.count>1){unsigned next=(i.focus+1)%i.count;auto&other=i.item[next];if(i.count==2){lv_obj_set_style_text_font(i.moreText,&lv_font_montserrat_20,0);text(i.moreText,symbol(other.kind));fg(i.moreText,other.color);}else{lv_obj_set_style_text_font(i.moreText,&rio_google_sans_bold_16,0);snprintf(b,sizeof b,"+%u",i.count-1);text(i.moreText,b);fg(i.moreText,ink);}}
@@ -89,10 +90,11 @@ void layout(RioSmartIsland&i){
    for(int n=0;n<2;n++){visible(i.metric[n],true);pos(i.metric[n],n?166:24,132,150,24);text(i.metricValue[n],n?t->duration:t->elapsed);pos(i.metricValue[n],0,0,150,24);lv_obj_set_style_text_font(i.metricValue[n],&rio_google_sans_14,0);lv_obj_set_style_text_align(i.metricValue[n],n?LV_TEXT_ALIGN_RIGHT:LV_TEXT_ALIGN_LEFT,0);visible(i.metricName[n],false);}
    visible(i.middle,true);visible(i.detail,true);
    button(i.secondary,i.secondaryText,64,170,56,56,LV_SYMBOL_PREV,0x25262B,ink);
-   button(i.primary,i.primaryText,137,166,66,66,t->playing?LV_SYMBOL_PAUSE:LV_SYMBOL_PLAY,ink,0x22242A);
+   button(i.primary,i.primaryText,137,166,66,66,t->speaker_busy?"Busy":t->playing?LV_SYMBOL_PAUSE:LV_SYMBOL_PLAY,t->speaker_busy?0x25262B:ink,t->speaker_busy?muted:0x22242A);
    button(i.middle,i.middleText,220,170,56,56,LV_SYMBOL_NEXT,0x25262B,ink);
    button(i.detail,i.detailText,284,184,36,30,LV_SYMBOL_RIGHT,0x25262B,ink);
    for(auto*l:{i.primaryText,i.secondaryText,i.middleText,i.detailText})lv_obj_set_style_text_font(l,&lv_font_montserrat_20,0);
+   if(t->speaker_busy){lv_obj_add_state(i.primary,LV_STATE_DISABLED);lv_obj_set_style_text_font(i.primaryText,&rio_google_sans_14,0);}
   }else if(t->kind==TIMER){
    visible(i.detailIcon,false);pos(i.detailTitle,24,28,292,24);pos(i.detailValue,24,61,292,63);lv_obj_set_style_text_font(i.detailValue,&rio_google_sans_42,0);fg(i.detailValue,ink);pos(i.detailSub,24,126,292,24);
    visible(i.trackBar,t->progress>=0);pos(i.trackBar,24,158,292,6);bg(i.trackFill,amber);lv_obj_set_width(i.trackFill,292*std::max(0,t->progress)/100);
@@ -120,12 +122,12 @@ void open(RioSmartIsland&i,Item&t){switch(t.kind){
  case TRANSFER:send(i.cb,RIO_ACT_DETAIL,RIO_APP_FILES);break;
  case NAV:/* Direction is displayed live on the island; there is no map app yet. */i.expanded=true;i.list=false;changed(i);break;
  }}
-Touch intent(RioSmartIsland&i,Act op,unsigned row){Touch p{};p.op=op;p.row=row;auto*t=selected(i);if(op==Act::Row){if(i.offset+row>=i.count)return {};t=&i.item[i.offset+row];}if(t){p.id=t->id;p.seq=t->seq;p.scope=t->scope;p.kind=t->kind;p.answer=t->answer;p.hang=t->hangup;p.playing=t->playing;}else p.op=Act::None;return p;}
-bool same(const Touch&a,const Touch&b){return a.op!=Act::None&&a.op==b.op&&a.id==b.id&&a.kind==b.kind&&a.scope==b.scope&&a.seq==b.seq&&a.answer==b.answer&&a.hang==b.hang&&a.playing==b.playing;}
+Touch intent(RioSmartIsland&i,Act op,unsigned row){Touch p{};p.op=op;p.row=row;auto*t=selected(i);if(op==Act::Row){if(i.offset+row>=i.count)return {};t=&i.item[i.offset+row];}if(t){p.id=t->id;p.seq=t->seq;p.scope=t->scope;p.kind=t->kind;p.answer=t->answer;p.hang=t->hangup;p.playing=t->playing;p.speaker_busy=t->speaker_busy;}else p.op=Act::None;return p;}
+bool same(const Touch&a,const Touch&b){return a.op!=Act::None&&a.op==b.op&&a.id==b.id&&a.kind==b.kind&&a.scope==b.scope&&a.seq==b.seq&&a.answer==b.answer&&a.hang==b.hang&&a.playing==b.playing&&a.speaker_busy==b.speaker_busy;}
 void action(RioSmartIsland&i,Act a,unsigned row){auto*t=selected(i);if(!t)return;switch(a){
  case Act::Compact:i.expanded=true;i.list=false;break;case Act::List:i.expanded=true;i.list=true;break;case Act::Row:if(i.offset+row<i.count){i.focus=i.offset+row;i.list=false;i.expanded=true;}break;
  case Act::Primary:
-  if(t->kind==MUSIC){if(t->seq==1)send(i.cb,RIO_ACT_ISLAND_CONTROL,(uint32_t(RIO_APP_LOCAL_MUSIC)<<16)|1);else send(i.cb,RIO_ACT_PLAY_PAUSE);}
+  if(t->kind==MUSIC){if(t->seq==1){if(!t->speaker_busy&&!rio_local_view().speaker_busy)send(i.cb,RIO_ACT_ISLAND_CONTROL,(uint32_t(RIO_APP_LOCAL_MUSIC)<<16)|1);}else send(i.cb,RIO_ACT_PLAY_PAUSE);}
   else if(t->kind==TIMER||t->kind==WORKOUT)send(i.cb,RIO_ACT_ISLAND_CONTROL,(uint32_t(t->kind==TIMER?RIO_APP_TIMER:RIO_APP_WORKOUT)<<16)|1);
   else open(i,*t);break;
  case Act::Detail:open(i,*t);break;
@@ -178,13 +180,13 @@ RioSmartState rio_smart_island_refresh(RioSmartIsland*i,const RioModel*m,bool ta
  if(m->online&&m->island_navigation.valid&&m->island_navigation.ttl_ms){snprintf(b,sizeof b,"%u m",unsigned(m->island_navigation.distance_m));add(*i,NAV,85,blue,m->island_navigation.id,0,m->island_navigation.instruction,m->island_navigation.street,b);}
  if(m->online&&m->civil_time_valid&&s.calendar_status==RIO_DATA_AVAILABLE){const RioCalendarEvent* e=nullptr;for(unsigned n=0;n<s.calendar_count;n++){const auto&v=s.calendar[n];if(v.starts_at>=m->utc_seconds&&v.starts_at-m->utc_seconds<=900&&(!e||v.starts_at<e->starts_at))e=&v;}if(e){snprintf(b,sizeof b,"%lld min",(long long)((e->starts_at-m->utc_seconds+59)/60));add(*i,CALENDAR,78,red,hash(e->title)^uint32_t(e->starts_at),0,e->title,"Upcoming event",b);}}
  if((m->island_mask&RIO_ISLAND_NOTICES)&&m->online&&!m->dnd&&s.notifications_status==RIO_DATA_AVAILABLE){for(unsigned n=0;n<s.notification_count;n++)if(!s.notifications[n].read){auto&v=s.notifications[n];add(*i,NOTICE,65,lilac,v.id,m->watch_services_seq,v.title,v.body,"New");break;}}
- auto localMusic=rio_local_view();if((m->island_mask&RIO_ISLAND_MUSIC)&&(localMusic.state==RioPlayState::Playing||localMusic.state==RioPlayState::Paused)&&localMusic.track){snprintf(b,sizeof b,"%u:%02u",unsigned(localMusic.position_ms/60000),unsigned(localMusic.position_ms/1000%60));add(*i,MUSIC,54,pink,uint32_t(localMusic.index+1),1,localMusic.track->title?localMusic.track->title:"Local music",localMusic.track->artist?localMusic.track->artist:"",b);
- auto& q=i->item[i->count-1];q.playing=localMusic.state==RioPlayState::Playing;snprintf(q.elapsed,sizeof q.elapsed,"%s",b);if(localMusic.duration_ms){snprintf(q.duration,sizeof q.duration,"%u:%02u",unsigned(localMusic.duration_ms/60000),unsigned(localMusic.duration_ms/1000%60));q.progress=int(std::min<uint64_t>(100,uint64_t(localMusic.position_ms)*100/localMusic.duration_ms));}}else if((m->island_mask&RIO_ISLAND_MUSIC)&&(m->playing||(m->online&&s.music_status==RIO_DATA_AVAILABLE&&(s.music_playing||(had&&prior==MUSIC&&s.music_selected_valid))))){const char*title=s.music_selected_valid?s.music_selected.title:m->track;const char*artist=s.music_selected_valid?s.music_selected.artist:m->artist;if(title[0]){if(s.music_position_ms>=0)snprintf(b,sizeof b,"%lld:%02lld",(long long)(s.music_position_ms/60000),(long long)(s.music_position_ms/1000%60));else b[0]=0;add(*i,MUSIC,54,pink,s.music_selected_valid&&s.music_selected.id?s.music_selected.id:hash(title),0,title,artist,b);auto&q=i->item[i->count-1];q.playing=m->playing||s.music_playing;snprintf(q.elapsed,sizeof q.elapsed,"%s",b);
+ auto localMusic=rio_local_view();if((m->island_mask&RIO_ISLAND_MUSIC)&&(localMusic.state==RioPlayState::Playing||localMusic.state==RioPlayState::Paused)&&localMusic.track){snprintf(b,sizeof b,"%u:%02u",unsigned(localMusic.position_ms/60000),unsigned(localMusic.position_ms/1000%60));add(*i,MUSIC,54,pink,uint32_t(localMusic.index+1),1,localMusic.track->title?localMusic.track->title:"Local music",localMusic.speaker_busy?"Speaker busy":localMusic.track->artist?localMusic.track->artist:"",b);
+ auto& q=i->item[i->count-1];q.playing=localMusic.state==RioPlayState::Playing;q.speaker_busy=localMusic.speaker_busy;snprintf(q.elapsed,sizeof q.elapsed,"%s",b);if(localMusic.duration_ms){snprintf(q.duration,sizeof q.duration,"%u:%02u",unsigned(localMusic.duration_ms/60000),unsigned(localMusic.duration_ms/1000%60));q.progress=int(std::min<uint64_t>(100,uint64_t(localMusic.position_ms)*100/localMusic.duration_ms));}}else if((m->island_mask&RIO_ISLAND_MUSIC)&&(m->playing||(m->online&&s.music_status==RIO_DATA_AVAILABLE&&(s.music_playing||(had&&prior==MUSIC&&s.music_selected_valid))))){const char*title=s.music_selected_valid?s.music_selected.title:m->track;const char*artist=s.music_selected_valid?s.music_selected.artist:m->artist;if(title[0]){if(s.music_position_ms>=0)snprintf(b,sizeof b,"%lld:%02lld",(long long)(s.music_position_ms/60000),(long long)(s.music_position_ms/1000%60));else b[0]=0;add(*i,MUSIC,54,pink,s.music_selected_valid&&s.music_selected.id?s.music_selected.id:hash(title),0,title,artist,b);auto&q=i->item[i->count-1];q.playing=m->playing||s.music_playing;snprintf(q.elapsed,sizeof q.elapsed,"%s",b);
  if(s.music_selected_valid&&s.music_selected.duration_ms>0&&s.music_position_ms>=0){auto d=s.music_selected.duration_ms;snprintf(q.duration,sizeof q.duration,"%lld:%02lld",(long long)d/60000,(long long)d/1000%60);q.progress=int(std::min<int64_t>(100,int64_t(s.music_position_ms)*100/d));}}}
  if(task_present&&(m->island_mask&RIO_ISLAND_TASKS)&&!m->approval_valid){
  for(unsigned n=0;n<m->task_count;n++){const auto&t=m->tasks[n];if(!t.id||!t.title[0])continue;
-  if(t.progress>=0&&t.state==RIO_TASK_RUNNING)snprintf(b,sizeof b,"%d%%",t.progress);else snprintf(b,sizeof b,"%s",t.state==RIO_TASK_DONE?"Done":t.state==RIO_TASK_FAILED?"Failed":t.state==RIO_TASK_WAITING?"Next":t.state==RIO_TASK_PAUSED?"Paused":"Live");
-  uint32_t color=t.state==RIO_TASK_FAILED?red:t.state==RIO_TASK_WAITING?muted:mint;int priority=t.state==RIO_TASK_FAILED?70:t.state==RIO_TASK_RUNNING?60:t.state==RIO_TASK_WAITING?50:43;add(*i,TASK,priority,color,t.id,0,t.title,t.subtitle,b);
+  if(t.progress>=0&&t.state==RIO_TASK_RUNNING)snprintf(b,sizeof b,"%d%%",t.progress);else snprintf(b,sizeof b,"%s",t.outcome_unconfirmed?"Check":t.state==RIO_TASK_DONE?"Done":t.state==RIO_TASK_FAILED?"Failed":t.state==RIO_TASK_WAITING?"Next":t.state==RIO_TASK_PAUSED?"Paused":"Live");
+  uint32_t color=t.outcome_unconfirmed?amber:t.state==RIO_TASK_FAILED?red:t.state==RIO_TASK_WAITING?muted:mint;int priority=t.state==RIO_TASK_FAILED?70:t.state==RIO_TASK_RUNNING?60:t.state==RIO_TASK_WAITING?50:43;add(*i,TASK,priority,color,t.id,0,t.title,t.outcome_unconfirmed?"Outcome unconfirmed":t.subtitle,b);
  }
  }
  if(i->count<12&&(m->island_mask&RIO_ISLAND_WORKOUT)&&m->fitness.state!=RIO_WORKOUT_IDLE){auto&f=m->fitness;const char*title=f.mode==RIO_WORKOUT_RUN?"Outdoor run":f.mode==RIO_WORKOUT_CYCLE?"Cycling":"Walking";if(f.current.distance_valid)snprintf(a,sizeof a,"%.2f km · %u:%02u",f.current.distance_cm/100000.0,f.current.active_seconds/60,f.current.active_seconds%60);else snprintf(a,sizeof a,"%u:%02u active",f.current.active_seconds/60,f.current.active_seconds%60);if(m->local_sensors.valid&RIO_SENSOR_HEART)snprintf(b,sizeof b,"%d",int(std::lround(m->local_sensors.heart_bpm)));else b[0]=0;add(*i,WORKOUT,52,mint,f.current.id,0,title,a,b);

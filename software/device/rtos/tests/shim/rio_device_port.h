@@ -56,6 +56,7 @@ bool rio_device_init(const RioDeviceConfig* cfg);
  * Long deep-sleep gaps require clock/timer reconciliation by platform.
  * Returns false for uninitialized/reentrant use or elapsed_ms > 60000. */
 bool rio_device_poll(uint32_t elapsed_ms);
+bool rio_device_reconcile_elapsed(uint32_t elapsed_ms);
 void rio_device_set_service(RioServiceHook hook,void* ctx,bool connected);
 RioDeviceStats rio_device_stats(void);
 /* No teardown/reinit API: current application controller is a singleton.

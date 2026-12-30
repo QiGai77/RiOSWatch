@@ -25,6 +25,7 @@ typedef enum {RIO_APP_CLOCK,RIO_APP_WEATHER,RIO_APP_CALENDAR,RIO_APP_ALARM,RIO_A
 typedef struct {
  uint32_t id; RioTaskKind kind; RioTaskState state; int progress; /* -1 is indeterminate, 0..100 measured */
  char title[64],subtitle[96]; uint8_t shots,files; bool can_resume,can_stop; uint8_t pending; /* local: 0 none, 1 resume, 2 stop; ignore inbound */
+ bool outcome_unconfirmed; /* terminal compatibility state is FAILED, outcome is not proven */
 } RioTask;
 typedef struct {uint32_t id,task_id,expires_in_ms; char action[40],scope[96];uint8_t agent_step;} RioApproval;
 #define RIO_MAX_NOTIFICATIONS 8
@@ -34,7 +35,7 @@ typedef struct {RioDataStatus status;float value;} RioServiceNumber;
 #define RIO_WEATHER_HOURS 5
 typedef struct {int64_t utc_seconds;float temperature_c;int16_t weather_code;} RioWeatherHour;
 typedef struct {RioDataStatus status;char location[64],description[96];float temperature_c;int16_t weather_code;uint8_t hourly_count;RioWeatherHour hourly[RIO_WEATHER_HOURS];bool offset_valid;int16_t local_offset_minutes;int64_t sunrise_at,sunset_at;} RioWeather;
-typedef struct {uint32_t id;bool read;char app[48],title[80],body[160],received_at[32]; char offline_key[33];} RioNotification;
+typedef struct {uint32_t id;bool read;char app[48],title[80],body[160],received_at[32]; char offline_key[33];uint64_t wake_identity;} RioNotification;
 typedef struct {uint32_t id,duration_ms;char title[64],artist[64];} RioTrack;
 #define RIO_MAX_EVENTS 4
 typedef struct {char title[80];int64_t starts_at,ends_at;} RioCalendarEvent;
@@ -78,7 +79,7 @@ typedef struct {
  uint32_t service_epoch,watch_services_seq;RioWatchServices watch_services; RioApproval approval; bool approval_valid,approval_decision_pending,conversation_active;
  RioCalc calc; RioLocalSensors local_sensors; RioFitnessView fitness; bool flashlight,dnd,calendar_agenda,display_control_available,alert_output_available,prefs_storage_available,prefs_storage_error; uint8_t brightness;
  RioApp app; uint16_t timer_seconds, timer_total_seconds, alarm_minutes; bool alarm_enabled, timer_running, timer_active, stopwatch_running; uint32_t stopwatch_seconds;uint8_t stopwatch_centi,stopwatch_lap_count;uint32_t stopwatch_laps[5],stopwatch_lap_base;
- RioChatMessage chat[RIO_MAX_CHAT_MESSAGES];uint8_t chat_count;bool chat_busy,profile_busy;char chat_model[96],chat_base[180],chat_style[64];uint32_t chat_turn,chat_session_revision;char chat_draft[513],chat_outgoing[513],chat_status[96];
+ RioChatMessage chat[RIO_MAX_CHAT_MESSAGES];uint8_t chat_count;bool chat_busy,profile_busy;char chat_model[96],chat_base[180],chat_style[64];uint32_t chat_turn,chat_session_revision,profile_action_request_id,profile_action_origin_epoch;char chat_draft[513],chat_outgoing[513],chat_status[96];
 } RioModel;
 typedef void (*RioDispatch)(RioAction action, uint32_t value, void *ctx);
 typedef struct {RioDispatch dispatch;void* ctx;void (*chat_draft)(const char*,void*);} RioCallbacks;

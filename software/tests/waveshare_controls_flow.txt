@@ -1,0 +1,43 @@
+# Real 412px physical touches: local timer reset, alarm, stopwatch.
+dispatch DETAIL 4
+assert-timer 300
+tap 126 369
+assert-timer 240
+tap 286 369
+assert-timer 300
+tap 206 368
+wait 1100
+assert-timer 299
+tap 206 368
+wait 1500
+assert-timer 299
+tap 315 77
+assert-timer 300
+crown
+assert-page HOME
+dispatch DETAIL 3
+assert-alarm-minutes 420
+tap 119 320
+assert-alarm-minutes 415
+tap 293 320
+assert-alarm-minutes 420
+tap 206 319
+assert-alarm-enabled 1
+tap 206 319
+assert-alarm-enabled 0
+crown
+dispatch DETAIL 5
+tap 236 279
+wait 1100
+assert-stopwatch 1
+tap 176 279
+assert-stopwatch-laps 1
+tap 236 279
+wait 1500
+assert-stopwatch 1
+tap 206 330
+assert-stopwatch 0
+assert-stopwatch-laps 0
+crown
+assert-page HOME
+quit

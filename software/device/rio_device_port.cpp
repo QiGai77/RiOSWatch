@@ -80,6 +80,12 @@ void apply_audio() {
   c.volume(last_volume,last_mute,c.driver_ctx);
  }
 }
+bool poll_elapsed(uint32_t elapsed,uint32_t graphics_elapsed){
+ if(!stats.initialized||polling)return false;
+ polling=true;lv_tick_inc(graphics_elapsed);lv_timer_handler();rio_app_tick(elapsed);
+ // Drain before returning; no DMA-owned buffer crosses sleep or a new poll.
+ if(pending)drain(display);apply_audio();polling=false;return true;
+}
 }
 extern "C" {
 uint32_t rio_device_buffer_bytes(uint16_t rows) {
@@ -115,17 +121,15 @@ bool rio_device_init(const RioDeviceConfig* cfg) {
  return true;
 }
 bool rio_device_poll(uint32_t elapsed_ms) {
- if(!stats.initialized||polling||elapsed_ms>limit)return false;
- polling=true;
- lv_tick_inc(elapsed_ms);
- lv_timer_handler();
- rio_app_tick(elapsed_ms);
- // Drain the final outstanding transfer before returning; DMA may overlap earlier
- // LVGL blocks but never crosses into platform sleep or next call unfinished.
- if(pending)drain(display);
- apply_audio();
- polling=false;
- return true;
+ if(elapsed_ms>limit)return false;return poll_elapsed(elapsed_ms,elapsed_ms);
+}
+bool rio_device_reconcile_elapsed(uint32_t elapsed_ms){
+ if(!stats.initialized||polling)return false;
+ if(elapsed_ms<=limit)return poll_elapsed(elapsed_ms,elapsed_ms);
+ // A finger down before a scheduling discontinuity is no longer proof of
+ // the same intentional gesture. Suppress that contact until a true release.
+ if(pointer&&touch_down){lv_indev_wait_release(pointer);touch_blocked=true;touch_down=false;}
+ return poll_elapsed(elapsed_ms,limit);
 }
 void rio_device_set_service(RioServiceHook hook,void* ctx,bool connected) {
  if(!stats.initialized||polling)return;

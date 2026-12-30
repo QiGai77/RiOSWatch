@@ -248,7 +248,7 @@ void add_card(ChatView* h,const RioModel* m){
  }
  if(const auto* chosen=chosen_task(m)){
   auto* card=box(h->scroll,0,0,342,120,0x252830,24);lv_obj_add_flag(card,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(card,tasks_event,LV_EVENT_CLICKED,h);
-  text(card,task_status(chosen->state),18,11,190,&font14,0xA8C7FA);
+  text(card,chosen->outcome_unconfirmed?"UNCONFIRMED":task_status(chosen->state),18,11,190,&font14,chosen->outcome_unconfirmed?0xFFD39C:0xA8C7FA);
   if(chosen->progress>=0&&chosen->progress<=100&&chosen->state==RIO_TASK_RUNNING){
    auto* track=box(card,166,17,102,6,0x444958,3);
    if(chosen->progress)box(track,0,0,102*chosen->progress/100,6,0x94E2BC,3);
@@ -266,7 +266,7 @@ uint32_t signature(const RioModel* m){
  auto string=[&](const char* p){for(const unsigned char* c=reinterpret_cast<const unsigned char*>(p);*c;++c)value(*c);value(0);};
  value(m->online);value(m->chat_draft[0]!=0);value(m->chat_session_revision);value(m->chat_count);value(m->chat_busy);value(m->approval_valid);value(m->demo);
  if(m->approval_valid){value(m->approval.id);value(m->approval.task_id);string(m->approval.action);string(m->approval.scope);}
- else if(const auto* t=chosen_task(m)){value(t->id);value(t->state);value(t->kind);value(uint32_t(t->progress));string(t->title);string(t->subtitle);}
+ else if(const auto* t=chosen_task(m)){value(t->id);value(t->state);value(t->outcome_unconfirmed);value(t->kind);value(uint32_t(t->progress));string(t->title);string(t->subtitle);}
  for(uint8_t i=0;i<m->chat_count;++i){value(m->chat[i].role);string(m->chat[i].text);}
  return s;
 }

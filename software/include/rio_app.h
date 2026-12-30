@@ -13,6 +13,8 @@ void rio_app_dispatch(RioAction action,uint32_t value,void* ctx);
 void rio_app_tick(uint32_t elapsed_ms);
 /* UI-thread edge-triggered request for an existing configured transport. */
 bool rio_app_take_reconnect_request(void);
+/* One-shot wake for a genuinely new authenticated, non-DND notice. UI task only. */
+bool rio_app_take_notice_wake(void);
 /* Optional owner-authorized adapter activity feeds; expiry and scope are enforced. */
 bool rio_app_set_island_transfer_scoped(uint32_t epoch,const RioIslandTransfer*);
 bool rio_app_set_island_navigation_scoped(uint32_t epoch,const RioIslandNavigation*);
@@ -52,7 +54,8 @@ bool rio_app_set_attachments(const RioAttachment* entries,uint8_t count);
  * executes on the UI thread: enqueue work; never block or execute inline.
  * ID space is nonzero uint32; new IDs in each epoch must never be reused. */
 bool rio_app_set_service_session(RioServiceHook hook,void* ctx,bool connected,uint32_t epoch);
-/* Only a trusted adapter may retain generic opted-in cues across transport loss and
+/* Only a trusted adapter may retain generic opted-in cues and bounded submitted
+ * reminder replay identities (not their raw draft bytes) across transport loss and
  * reconnect to the same authenticated remote epoch/config. Never retain on sign-out,
  * credential or identity change. All other service data is cleared as before. */
 bool rio_app_set_service_session_transport(RioServiceHook hook,void* ctx,bool connected,uint32_t epoch);
@@ -65,9 +68,13 @@ bool rio_app_approval_result(uint32_t epoch,uint32_t id,bool accepted);
 bool rio_app_revoke_approval_scoped(uint32_t epoch,uint32_t id);
 uint32_t rio_app_pending_request_id(uint32_t task_id);
 bool rio_app_task_action_result(uint32_t epoch,uint32_t task_id,uint32_t request_id,bool accepted);
+bool rio_app_task_action_unconfirmed(uint32_t epoch,uint32_t task_id,uint32_t request_id);
 /* RGB565 native endian, exact size width*height*2, max 160x160. Copied only
  * into the currently requested, authorized task+image ID; no arbitrary path. */
-bool rio_app_set_preview_rgb565(uint32_t epoch,uint32_t task_id,uint32_t attachment_id,uint16_t width,uint16_t height,const uint8_t* bytes,uint32_t size_bytes);
+uint32_t rio_app_preview_request_id(void);
+uint8_t rio_app_preview_status(void); /* 0 none, 1 waiting, 2 ready, 3 unavailable */
+bool rio_app_set_preview_rgb565(uint32_t epoch,uint32_t task_id,uint32_t attachment_id,uint32_t request_id,uint16_t width,uint16_t height,const uint8_t* bytes,uint32_t size_bytes);
+bool rio_app_preview_failed(uint32_t epoch,uint32_t task_id,uint32_t attachment_id,uint32_t request_id);
 bool rio_app_set_conversation_active(uint32_t epoch,bool active);
 uint32_t rio_app_conversation_id(void);
 bool rio_app_end_conversation_scoped(uint32_t epoch,uint32_t conversation_id);

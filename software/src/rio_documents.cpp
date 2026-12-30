@@ -73,7 +73,7 @@ void issue(RioDocOp op,const char* node=nullptr,uint16_t p=0){
 void ask_page(){issue(RIO_DOC_PAGE,nullptr,page);}
 void normal_view(){fullscreen=false;chrome=false;size=zoom==1?240:320;ask_page();}
 void open_summary(){if(!doc.pages||pending.op||fullscreen)return;summary_view=true;summary_ready=false;summary={};issue(RIO_DOC_SUMMARY);}
-void close_summary(){summary_view=summary_ready=false;summary={};if(pending.op==RIO_DOC_SUMMARY){pending={};remaining=0;}msg("");if(!ready&&!pending.op)ask_page();}
+void close_summary(){summary_view=summary_ready=false;summary={};if(pending.op==RIO_DOC_SUMMARY){pending={};remaining=0;release();}msg("");if(!ready&&!pending.op)ask_page();}
 void full_view(){fullscreen=true;chrome=false;size=466;ask_page();}
 void set_zoom(int z){zoom=uint8_t(std::clamp(z,1,3));tile_x=tile_y=0;size=fullscreen?466:zoom==1?240:320;ask_page();}
 void next_page(int delta){int p=int(page)+delta;if(p>=0&&p<doc.pages){page=uint16_t(p);tile_x=tile_y=0;ask_page();}}
@@ -134,7 +134,7 @@ extern "C" {
 void rio_documents_enter(uint32_t ep,RioDocDispatch cb,RioDocBack b,void* c){rio_documents_close();active=true;epoch=ep;dispatch=cb;back=b;ctx=c;resource=true;mode=ep?Mode::Directory:Mode::Offline;msg(ep?"Loading…":"Connect RIO gateway");if(ep)issue(RIO_DOC_ROOT);}
 void rio_documents_enter_attachment(uint32_t ep,uint32_t task,uint32_t aid,RioDocDispatch cb,RioDocBack b,void* c){rio_documents_close();active=true;epoch=ep;dispatch=cb;back=b;ctx=c;resource=false;doc.task=task;doc.attachment=aid;mode=ep?Mode::Document:Mode::Offline;msg(ep?"Opening document…":"Connect RIO gateway");if(ep&&task&&aid)issue(RIO_DOC_MANIFEST);}
 void rio_documents_close(){active=false;pending={};epoch=remaining=0;listing={};selected=0;page_direction=1;doc={};summary={};summary_view=summary_ready=false;summary_scroll=nullptr;rootid[0]=0;page=tile_x=tile_y=0;zoom=1;size=240;fullscreen=chrome=have_start=false;resource=true;mode=Mode::Offline;dispatch=nullptr;back=nullptr;ctx=nullptr;release();}
-void rio_documents_tick(uint32_t ms){if(remaining){if(ms>=remaining){pending={};remaining=0;msg("Request timed out");}else remaining-=ms;}}
+void rio_documents_tick(uint32_t ms){if(remaining){if(ms>=remaining){if(pending.op==RIO_DOC_SUMMARY)release();pending={};remaining=0;msg("Request timed out");}else remaining-=ms;}}
 bool rio_documents_pending(uint32_t ep,uint32_t nonce,RioDocRequest* out){if(!out||!active||!pending.op||ep!=epoch||nonce!=pending.nonce)return false;*out=pending;return true;}
 bool rio_documents_root_result(const RioDocRequest* r,const char* id){if(!same(r)||r->op!=RIO_DOC_ROOT||!ident(id))return false;text(rootid,id);finish();dir(rootid,0);return true;}
 bool rio_documents_list_result(const RioDocRequest* r,const RioDocList* v){if(!same(r)||r->op!=RIO_DOC_LIST||!v||!ident(v->id)||strcmp(v->id,r->node)||!ident(v->parent,true)||v->page!=r->page||!v->pages||v->page>=v->pages||v->total>512||v->count>RIO_DOC_ROWS)return false;
@@ -152,7 +152,10 @@ bool rio_documents_summary_result(const RioDocRequest* r,const RioDocSummary* v)
 bool rio_documents_frame_result(const RioDocRequest* r,const RioDocFrame* f,const uint8_t* raw){if(!same(r)||r->op!=RIO_DOC_PAGE||!f||!raw||!f->sha_verified||f->task!=r->task||f->attachment!=r->attachment||f->page!=r->page||f->pages!=doc.pages||f->zoom!=r->zoom||f->x!=r->x||f->y!=r->y||f->width!=r->size||f->height!=r->size||f->bytes!=uint32_t(r->size)*r->size*2)return false;
  if(!allocate(f->bytes)){finish();msg("Display memory unavailable");return false;}
  clear_picture();memcpy(pixels,raw,f->bytes);image={};image.header.magic=LV_IMAGE_HEADER_MAGIC;image.header.cf=LV_COLOR_FORMAT_RGB565;image.header.w=f->width;image.header.h=f->height;image.header.stride=f->width*2;image.data_size=f->bytes;image.data=pixels;ready=true;finish();return true;}
-bool rio_documents_error(const RioDocRequest* r,const char* s){if(!same(r))return false;finish();msg(s?s:"Preview unavailable");return true;}
+bool rio_documents_error(const RioDocRequest* r,const char* s){if(!same(r))return false;
+ // A summary may be rejected because the attachment disappeared or no longer
+ // matches its manifest. Never reveal the previous page without revalidation.
+ if(pending.op==RIO_DOC_SUMMARY)release();finish();msg(s?s:"Preview unavailable");return true;}
 bool rio_documents_back(){if(!active)return false;if(summary_view){close_summary();return true;}if(mode==Mode::Document&&fullscreen){normal_view();return true;}if(mode==Mode::Document&&resource){clear_picture();doc={};pending={};mode=Mode::Directory;dirty=true;msg("");return true;}
  if(mode==Mode::Directory&&listing.parent[0]){dir(listing.parent,0);return true;}return false;}
 bool rio_documents_turn(int delta){if(!active||!delta)return false;if(summary_view){if(summary_scroll)lv_obj_scroll_by(summary_scroll,0,delta>0?-44:44,LV_ANIM_OFF);return true;}if(mode==Mode::Directory){if(!pending.op){
@@ -181,7 +184,13 @@ void rio_documents_refresh(lv_obj_t* root){if(!root||root!=view)return;
   button(root,"Back to page",153,398,160,48,0x303B4C,6);return;
  }
  if(mode==Mode::Document&&fullscreen){
-  if(ready){picture=lv_image_create(root);lv_image_set_src(picture,&image);lv_image_set_scale(picture,256);lv_obj_center(picture);attach_touch(picture);}
+  if(ready){picture=lv_image_create(root);lv_image_set_src(picture,&image);
+   // At 1x, a whole document must fit within the circular Waveshare panel.
+   // 178/256 gives a 324px logical square (inside the 466px circle), keeping
+   // all four page corners visible. Zoomed tiles still use the whole display
+   // and remain pannable; the original reference profile is unchanged.
+   const bool fit=model&&model->device_profile==RIO_PROFILE_WAVESHARE_146&&zoom==1;
+   lv_image_set_scale(picture,fit?178:256);lv_obj_center(picture);attach_touch(picture);}
   else {auto* cover=lv_obj_create(root);lv_obj_set_size(cover,466,466);lv_obj_set_pos(cover,0,0);lv_obj_set_style_bg_opa(cover,LV_OPA_TRANSP,0);lv_obj_set_style_border_width(cover,0,0);attach_touch(cover);}
   if(chrome){
    button(root,"Exit full",164,26,138,44,0x2C3548,5);

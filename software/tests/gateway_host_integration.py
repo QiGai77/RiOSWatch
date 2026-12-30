@@ -14,6 +14,7 @@ import urllib.request
 import urllib.error
 import shutil
 import wave
+import socket
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -54,6 +55,37 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
     server.gateway.connector_registry=ConnectorRegistry({GITHUB:TOKEN},transport=connector_fixture)
     server.gateway.personal.automations.put({"id":"fixture-schedule","kind":"schedule","title":"Future reminder","interval_s":3600,"first_due":int(time.time())+3600,"action":{"kind":"reminder"},"confirm":True})
     server.gateway.personal.automations.put({"id":"fixture-hook","kind":"hook","title":"Fixture hook","event":"completed","match":"never_matched_fixture","confirm":True})
+    # A decision can fail before it reaches the planner, leaving the exact
+    # authenticated proposal pending. A malformed acknowledgement is also not
+    # proof of acceptance. Only explicit re-review may send another decision.
+    decision_attempts=[];handler=server.RequestHandlerClass
+    hold_weather=threading.Event();weather_entered=threading.Event();weather_release=threading.Event();weather_calls=[];weather_before_stop=[];priority_task=[0];weather_lock=threading.Lock()
+    image_path=[None];image_entered=threading.Event();image_release=threading.Event();bad_image_path=[None];bad_image_bytes=[b""];lost_stop_task=[0];lost_stop_receipts=[]
+    class DecisionFault(handler):
+        def send_json(self,status,value):
+            if self.path=="/v1/actions" and status==200 and value.get("task_id")==lost_stop_task[0]:
+                lost_stop_receipts.append(value);self.close_connection=True;self.connection.shutdown(socket.SHUT_RDWR);return
+            return super().send_json(status,value)
+        def route(self,method):
+            if method=="GET" and self.path==bad_image_path[0]:
+                raw=bad_image_bytes[0];return self.send_payload(200,raw,"application/octet-stream",{"X-SHA256":hashlib.sha256(raw).hexdigest(),"X-Width":"160junk","X-Height":"160"})
+            if method=="GET" and self.path==image_path[0]:
+                image_entered.set();image_release.wait(5)
+            if method=="POST" and self.path=="/v1/watch/weather/refresh" and hold_weather.is_set():
+                self.data()
+                with weather_lock:
+                    weather_calls.append(time.monotonic());first=len(weather_calls)==1
+                    if weather_release.is_set() and server.gateway.task_record(priority_task[0])["state"]!="cancelled":weather_before_stop.append(len(weather_calls))
+                if first:weather_entered.set();weather_release.wait(5)
+                return self.send_json(200,{"ok":True})
+            if method=="POST" and self.path=="/v1/proposals/2/decision":
+                decision_attempts.append(self.path)
+                if len(decision_attempts)==1:
+                    self.data();return self.send_json(503,{"ok":False,"error":"fixture_lost_decision"})
+                if len(decision_attempts)==2:
+                    self.data();return self.send_json(200,{"ok":True,"proposal":{"id":2,"session_epoch":server.gateway.epoch,"digest":"0"*64,"state":"rejected"}})
+            return super().route(method)
+    server.RequestHandlerClass=DecisionFault
     worker=threading.Thread(target=server.serve_forever,daemon=True)
     worker.start()
     endpoint=f"http://127.0.0.1:{server.server_address[1]}"
@@ -97,6 +129,27 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
         run(["assert-online 1","assert-tasks 2",f"assert-task-state {a} PAUSED","dispatch TASKS",f"dispatch SELECT_TASK {a}","plus","gateway-sync","gateway-sync",f"assert-task-state {a} RUNNING",f"dispatch SELECT_TASK {b}","minus","gateway-sync","gateway-sync",f"assert-task-state {b} CANCELLED","snapshot native-tasks.png"],"control")
         wait(a,"completed")
         assert state(b)=="cancelled"
+        # Hold one real auxiliary HTTP request, then fill the ordinary native
+        # queue. Stop must reach the real local Gateway before further weather
+        # refreshes. No external weather provider or unrelated task is used.
+        server.gateway.delay=.5;priority_task[0]=req("/v1/tasks",{"name":"priority.txt","kind":"generate","steps":20,"request_id":"priority-test"},epoch=epoch)["task_id"]
+        wait(priority_task[0],"running");hold_weather.set();marker=root/"priority-queued.png"
+        process=subprocess.Popen([str(host),"--panel-pixels","--gateway",endpoint,"--interactive"],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        try:
+            tid=priority_task[0];process.stdin.write(f"assert-online 1\nassert-task-state {tid} RUNNING\ndispatch DETAIL 1\ndispatch APP_ACTION 65537\n");process.stdin.flush();assert weather_entered.wait(5),"weather did not start"
+            process.stdin.write("\n".join(["dispatch APP_ACTION 65537"]*16+["dispatch TASKS",f"dispatch SELECT_TASK {tid}",f"dispatch STOP {tid}",f"snapshot {marker.name}"])+"\n");process.stdin.flush()
+            deadline=time.monotonic()+2
+            while not marker.exists() and process.poll() is None and time.monotonic()<deadline:time.sleep(.01)
+            assert marker.exists(),"queued control marker missing";deadline=time.monotonic()+.9
+            while state(tid)!="cancelled" and time.monotonic()<deadline:time.sleep(.025)
+            assert state(tid)=="cancelled" and not weather_release.is_set(),"in-flight weather request starved actual task Stop"
+            weather_release.set()
+            assert not weather_before_stop,weather_before_stop
+            stdout,stderr=process.communicate(f"gateway-sync\nassert-task-state {tid} CANCELLED\nquit\n",timeout=10);assert process.returncode==0,stdout+stderr
+            print("PASS actual native Stop wins over saturated auxiliary weather queue")
+        finally:
+            weather_release.set();hold_weather.clear();server.gateway.delay=.35
+            if process.poll() is None:process.kill();process.communicate()
         snap=req("/v1/snapshot")
         attachment=next(x for x in snap["attachments"] if x["task_id"]==a)
         raw=req(f"/v1/tasks/{a}/attachments/{attachment['id']}",epoch=epoch)
@@ -110,9 +163,53 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
         shot=next(x for x in req("/v1/snapshot")["attachments"] if x["task_id"]==img)
         preview=req(f"/v1/tasks/{img}/attachments/{shot['id']}/preview",epoch=epoch)
         assert len(preview)==51200
-        lines=["assert-online 1",f"assert-task-state {img} DONE","dispatch TASKS",f"dispatch SELECT_TASK {img}",f"dispatch SHOTS {img}",f"dispatch OPEN_ATTACHMENT {shot['id']}","gateway-sync","gateway-sync","snapshot native-preview.png"]
+        lines=["assert-online 1",f"assert-task-state {img} DONE","dispatch TASKS",f"dispatch SELECT_TASK {img}",f"dispatch SHOTS {img}",f"dispatch OPEN_ATTACHMENT {shot['id']}","gateway-sync","gateway-sync","assert-preview 2","snapshot native-preview.png"]
         run(lines,"preview")
         assert (root/"native-preview.png").stat().st_size>1000
+        # A malformed legacy image header must not be accepted by stoul
+        # prefix parsing, nor leave the owner looking at Waiting forever.
+        bad_image_path[0]=f"/v1/tasks/{img}/attachments/{shot['id']}/preview";bad_image_bytes[0]=preview
+        process=subprocess.Popen([str(host),"--panel-pixels","--gateway",endpoint,"--interactive"],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        try:
+            marker=root/"native-preview-unavailable.png"
+            commands=["assert-online 1","dispatch TASKS",f"dispatch SELECT_TASK {img}",f"dispatch SHOTS {img}",f"dispatch OPEN_ATTACHMENT {shot['id']}","gateway-sync","gateway-sync","gateway-sync","assert-preview 3",f"snapshot {marker.name}"]
+            process.stdin.write("\n".join(commands)+"\n");process.stdin.flush();deadline=time.monotonic()+5
+            while not marker.exists() and process.poll() is None and time.monotonic()<deadline:time.sleep(.025)
+            assert marker.exists(),"explicit legacy preview error not shown"
+            bad_image_path[0]=None
+            stdout,stderr=process.communicate("tap 206 269\ngateway-sync\ngateway-sync\ngateway-sync\nassert-preview 2\nsnapshot native-preview-retry.png\nquit\n",timeout=12)
+            assert process.returncode==0,stdout+stderr
+            print("PASS malformed legacy image header rejected; actual 412 retry restores verified preview")
+        finally:
+            bad_image_path[0]=None
+            if process.poll() is None:process.kill();process.communicate()
+        # Legacy image attachment previews share the document worker too.
+        # This real gateway image conversion must not hold the task Stop lane.
+        server.gateway.delay=.5;slow_image_task=req("/v1/tasks",{"name":"slow-preview-cancel.txt","kind":"generate","steps":20,"request_id":"slow-image-control"},epoch=epoch)["task_id"]
+        wait(slow_image_task,"running");image_path[0]=f"/v1/tasks/{img}/attachments/{shot['id']}/preview"
+        process=subprocess.Popen([str(host),"--panel-pixels","--gateway",endpoint,"--interactive"],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        try:
+            process.stdin.write(f"assert-online 1\nassert-task-state {slow_image_task} RUNNING\ndispatch TASKS\ndispatch SELECT_TASK {img}\ndispatch SHOTS {img}\ndispatch OPEN_ATTACHMENT {shot['id']}\n");process.stdin.flush()
+            assert image_entered.wait(5),"actual image preview HTTP did not start"
+            process.stdin.write(f"dispatch BACK\ndispatch TASKS\ndispatch SELECT_TASK {slow_image_task}\ndispatch STOP {slow_image_task}\n");process.stdin.flush()
+            deadline=time.monotonic()+.9
+            while state(slow_image_task)!="cancelled" and time.monotonic()<deadline:time.sleep(.02)
+            assert state(slow_image_task)=="cancelled" and not image_release.is_set(),"legacy image preview starved task stop"
+            image_release.set();stdout,stderr=process.communicate(f"gateway-sync\ngateway-sync\nassert-task-state {slow_image_task} CANCELLED\nquit\n",timeout=10)
+            assert process.returncode==0,stdout+stderr
+            print("PASS actual legacy image attachment request held; task Stop reaches real Gateway before preview release")
+        finally:
+            image_release.set();image_path[0]=None;server.gateway.delay=.35
+            if process.poll() is None:process.kill();process.communicate()
+        # Gateway actually applied Stop before its HTTP receipt was lost.
+        # UI may not call this "rejected"; authoritative snapshot confirms the
+        # task's real terminal state and no automatic duplicate command.
+        server.gateway.delay=.5;lost_stop_task[0]=req("/v1/tasks",{"name":"lost-task-ack.txt","kind":"generate","steps":20,"request_id":"lost-stop-ack"},epoch=epoch)["task_id"]
+        wait(lost_stop_task[0],"running");tid=lost_stop_task[0]
+        run(["assert-online 1",f"assert-task-state {tid} RUNNING","dispatch TASKS",f"dispatch SELECT_TASK {tid}",f"dispatch STOP {tid}","gateway-sync","gateway-sync",f"assert-task-state {tid} CANCELLED",'assert-status "Task state confirmed"'],"lost-stop-ack")
+        assert state(tid)=="cancelled" and len(lost_stop_receipts)==1
+        lost_stop_task[0]=0;server.gateway.delay=.35
+        print("PASS real stop committed with lost HTTP receipt; one request and authoritative state confirmed, not rejected")
         run(["assert-online 0","assert-tasks 0","assert-state OFFLINE"],"denied",secrets.token_urlsafe(32))
         # Personal Agent task alerts from the two completed tasks are now real
         # persistent notices. Verify them and acknowledge before the independent
@@ -138,7 +235,8 @@ with tempfile.TemporaryDirectory(prefix="rios-gateway-acceptance-") as temp:
         run(["assert-online 1",'gateway-chat "Generate approved.txt"',"gateway-chat-sync","gateway-sync","assert-approval 1","dispatch TASKS","dispatch APPROVAL_VIEW 1","assert-page APPROVAL_DETAIL","snapshot native-approval.png","dispatch APPROVE 1","gateway-sync","gateway-sync","assert-approval 0"],"approve")
         approved=next(t for t in req("/v1/snapshot")["tasks"] if t["title"]=="Generate approved.txt")
         wait(approved["id"],"completed")
-        run(["assert-online 1",'gateway-chat "Generate rejected.txt"',"gateway-chat-sync","gateway-sync","assert-approval 2","dispatch TASKS","dispatch APPROVAL_VIEW 2","dispatch REJECT 2","gateway-sync","gateway-sync","assert-approval 0"],"reject")
+        run(["assert-online 1",'gateway-chat "Generate rejected.txt"',"gateway-chat-sync","gateway-sync","assert-approval 2","dispatch TASKS","dispatch APPROVAL_VIEW 2","dispatch REJECT 2","gateway-sync","gateway-sync","assert-approval 2","snapshot decision-unconfirmed.png","dispatch APPROVAL_VIEW 2","dispatch REJECT 2","gateway-sync","gateway-sync","assert-approval 2","dispatch APPROVAL_VIEW 2","dispatch REJECT 2","gateway-sync","gateway-sync","assert-approval 0"],"reject")
+        assert len(decision_attempts)==3,decision_attempts
         assert not any("rejected.txt" in t["title"] for t in req("/v1/snapshot")["tasks"])
         # DOT-inspired type page: real Seed tap, user bubble, real /v1/plan text reply, keyboard, provider failure.
         run(["assert-online 1","tap 233 180","assert-page TYPE","chat-type \"hello chat\"","chat-send","assert-chat 1 1","assert-chat-last 0 \"hello chat\"","snapshot type-thinking.png","gateway-chat-sync",

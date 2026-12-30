@@ -11,6 +11,10 @@ RioAudioOutput sink{};
 FILE* file=nullptr;
 uint32_t samples=0,cursor=0;
 bool active=false;
+// One bounded atomic FIFO couples pending commands with speaker ownership.
+// Playback requested during a blocking voice/alert operation is discarded
+// at submission, not deferred until the shared worker eventually wakes.
+constexpr unsigned command_mask=7,queue_bits=24,queue_mask=(1u<<queue_bits)-1,preempted_bit=1u<<31;
 std::atomic<unsigned> command{0},position{0},duration{0},index_now{0};
 std::atomic<RioPlayState> state{RioPlayState::Missing};
 
@@ -57,24 +61,51 @@ bool rio_local_configure(const RioLocalTrack* tracks,size_t n,RioAudioOutput out
 
 void rio_local_command(unsigned op){
  if(!total||!op||op>4)return;
- if(op==4){command=4;return;}
- unsigned empty=0;command.compare_exchange_strong(empty,op);
+ unsigned prior=command.load();
+ for(;;){
+  const unsigned pending=prior&queue_mask;
+  // Stop supersedes all pending ordinary taps. No delayed resume may
+  // cross it, even if the queue was saturated before owner Stop.
+  if(op==4){if(command.compare_exchange_weak(prior,(prior&preempted_bit)|4u))return;continue;}
+  if((pending&command_mask)==4||(op==1&&(prior&preempted_bit)))return;
+  unsigned shift=0;while(shift<queue_bits&&((pending>>shift)&command_mask))shift+=3;
+  if(shift==queue_bits)return; // fixed eight-entry storage; no allocation
+  if(command.compare_exchange_weak(prior,prior|(op<<shift)))return;
+ }
+}
+static unsigned take_command(bool preempt){
+ unsigned prior=command.load();
+ for(;;){
+  unsigned pending=prior&queue_mask;
+  if(preempt){
+   // Reject every queued play toggle before yielding the worker to
+   // voice/alert. Navigation can still be applied without the DAC.
+   unsigned kept=0,shift=0;
+   for(;pending;pending>>=3){unsigned op=pending&command_mask;if(op!=1){kept|=op<<shift;shift+=3;}}
+   pending=kept;
+  }
+  const unsigned op=pending&command_mask;
+  const unsigned next=(preempt?preempted_bit:0)|(pending>>3);
+  if(command.compare_exchange_weak(prior,next))return op;
+ }
 }
 
 void rio_local_poll(bool preempt){
  if(!total)return;
- unsigned op=command.exchange(0);
+ unsigned op=take_command(preempt);
  if(op==4){close_stream(true);cursor=0;position=0;state=RioPlayState::Ready;return;}
- if(preempt||(op==1&&active)){
-  if(active){close_stream(true);state=RioPlayState::Paused;}
-  return;
- }
+ // Navigation is safe even while voice or a local alert owns the speaker.
+ // Apply it without opening the DAC or deferring a playback command.
  if(op==2||op==3){
-  bool resume=active;close_stream(true);cursor=0;position=duration=0;
+  bool resume=active&&!preempt;close_stream(true);cursor=0;position=duration=0;
   selected=(selected+(op==3?1:total-1))%total;
   index_now=selected;state=RioPlayState::Ready;
   if(!resume)return;
   op=1;
+ }
+ if(preempt||(op==1&&active)){
+  if(active){close_stream(true);state=RioPlayState::Paused;}
+  return;
  }
  if(op==1&&!open_stream()){fail();return;}
  if(!active)return;
@@ -90,7 +121,7 @@ void rio_local_poll(bool preempt){
 }
 void rio_local_shutdown(){rio_local_command(4);rio_local_poll(true);}
 RioLocalMusicView rio_local_view(){
- RioLocalMusicView v{nullptr,"",state.load(),position.load(),duration.load(),index_now.load(),total};
+ RioLocalMusicView v{nullptr,"",state.load(),position.load(),duration.load(),index_now.load(),total,bool(command.load()&preempted_bit)};
  if(v.index>=total)return v;
  v.track=&list[v.index];
  size_t lo=0,hi=v.track->lines;

@@ -64,8 +64,7 @@ void rgb(uint16_t p,uint8_t* out) {
 uint16_t pixel_at(int x,int y,bool panel){
   if(!panel)return fb[y*RIO_W+x];
   // SPD2010 board sampling; the real circular panel has no visible corners.
-  const int dx=2*x+1-rio_ws146::physical,dy=2*y+1-rio_ws146::physical;
-  if(dx*dx+dy*dy>rio_ws146::physical*rio_ws146::physical)return 0;
+  if(!rio_ws146::inside_panel(x,y))return 0;
   return fb[rio_ws146::sample(y)*RIO_W+rio_ws146::sample(x)];
 }
 std::vector<uint8_t> png_bytes(bool panel) {
@@ -182,6 +181,7 @@ namespace {
 using namespace rio_host;
 static bool panel_pixels=false;
 int input_coord(int p){if(!panel_pixels)return p;if(p<0||p>=rio_ws146::physical)throw std::runtime_error("physical touch out of range");return rio_ws146::touch_coord(p);}
+void validate_touch(int x,int y){if(panel_pixels&&!rio_ws146::inside_panel(x,y))throw std::runtime_error("touch outside circular panel");}
 static constexpr const char* pages[]={"HOME","TASKS","APPS","APP_DETAIL","ATTACHMENTS","MUSIC","APPROVAL_DETAIL"};
 static constexpr const char* states[]={"IDLE","LISTENING","THINKING","SPEAKING","SEARCH","CODE","DOCUMENT","COMPUTER","PHONE","REMINDER","PLAYING","DONE","APPROVAL","OFFLINE"};
 static constexpr const char* apps[]={"CLOCK","WEATHER","CALENDAR","ALARM","TIMER","STOPWATCH","MUSIC","SETTINGS","BATTERY","WORLD_CLOCK","NOTIFICATIONS","LEVEL","NOISE","CAMERA","ABOUT","CALCULATOR","FLASHLIGHT","CONTROLS","HEALTH","FILES","WORKOUT","HEALTH_HISTORY","MINI_APPS","PHONE","LOCAL_MUSIC","CONNECTORS","SKILLS","AUTOMATIONS"};
@@ -218,9 +218,9 @@ int run_line(const std::string& line,bool demo){
   std::string op;if(!(in>>op)||op[0]=='#')return 0;
   if(op=="quit")return 1;
   if(op=="wait"){advance_app(duration(in));}
-  else if(op=="tap"){int x=arg<int>(in),y=arg<int>(in);tap(input_coord(x),input_coord(y),gateway_tick);advance_app(120);}
-  else if(op=="hold"){int x=arg<int>(in),y=arg<int>(in);hold(input_coord(x),input_coord(y),duration(in),gateway_tick);advance_app(120);}
-  else if(op=="swipe"){int x1=arg<int>(in),y1=arg<int>(in),x2=arg<int>(in),y2=arg<int>(in);swipe(input_coord(x1),input_coord(y1),input_coord(x2),input_coord(y2),duration(in),gateway_tick);advance_app(150);}
+  else if(op=="tap"){int x=arg<int>(in),y=arg<int>(in);validate_touch(x,y);tap(input_coord(x),input_coord(y),gateway_tick);advance_app(120);}
+  else if(op=="hold"){int x=arg<int>(in),y=arg<int>(in);validate_touch(x,y);hold(input_coord(x),input_coord(y),duration(in),gateway_tick);advance_app(120);}
+  else if(op=="swipe"){int x1=arg<int>(in),y1=arg<int>(in),x2=arg<int>(in),y2=arg<int>(in);validate_touch(x1,y1);validate_touch(x2,y2);swipe(input_coord(x1),input_coord(y1),input_coord(x2),input_coord(y2),duration(in),gateway_tick);advance_app(150);}
   else if(op=="snapshot"){auto f=strarg(in);if(!snapshot(f,panel_pixels))throw std::runtime_error("snapshot failed "+f);std::cout<<"SNAPSHOT "<<f<<" flushes="<<flush_count()<<'\n';}
   else if(op=="crown"){rio_app_input_crown_click();advance_app(120);}
   else if(op=="turn"){rio_app_input_crown_turn(arg<int>(in));advance_app(120);}
@@ -228,7 +228,7 @@ int run_line(const std::string& line,bool demo){
   else if(op=="minus"){rio_app_input_minus();advance_app(120);}
   else if(op=="talk"){std::string mode=arg<std::string>(in);if(mode!="down"&&mode!="up")throw std::runtime_error("talk down|up");rio_app_input_talk(mode=="down");advance_app(120);}
   else if(op=="dispatch"){
-    std::string name=arg<std::string>(in);int a=name=="AGENT_SETTINGS"?int(RIO_ACT_AGENT_SETTINGS):name=="ONBOARDING"?int(RIO_ACT_OPEN_ONBOARDING):name=="ISLAND_CONTROL"?int(RIO_ACT_ISLAND_CONTROL):name=="ONBOARDING_PREF"?int(RIO_ACT_ONBOARDING_PREF):name=="ONBOARDING_DONE"?int(RIO_ACT_ONBOARDING_DONE):index_of(actions,name);uint32_t value=0;
+    std::string name=arg<std::string>(in);int a=name=="AGENT_SETTINGS"?int(RIO_ACT_AGENT_SETTINGS):name=="ONBOARDING"?int(RIO_ACT_OPEN_ONBOARDING):name=="ISLAND_CONTROL"?int(RIO_ACT_ISLAND_CONTROL):name=="TASK_RETRY_DRAFT"?int(RIO_ACT_TASK_RETRY_DRAFT):name=="ONBOARDING_PREF"?int(RIO_ACT_ONBOARDING_PREF):name=="ONBOARDING_DONE"?int(RIO_ACT_ONBOARDING_DONE):index_of(actions,name);uint32_t value=0;
     if(in>>std::ws&&!in.eof()){value=arg<uint32_t>(in);}
     rio_app_dispatch(RioAction(a),value,nullptr);advance_app(120);
   }
@@ -276,6 +276,7 @@ int run_line(const std::string& line,bool demo){
   else if(op=="gateway-chat"){if(!gateway||!gateway->chat(strarg(in)))throw std::runtime_error("chat unavailable");advance_app(50);}
   else if(op=="gateway-chat-sync"){if(!gateway||!gateway->chat_sync())throw std::runtime_error("chat timeout");advance_app(50);}
   else if(op=="assert-online"){int v=arg<int>(in);assert_true(rio_app_model()->online==(v!=0),"gateway online");}
+  else if(op=="assert-notice-wake"){auto n=arg<int>(in);assert_true(rio_app_take_notice_wake()==(n!=0),"one-shot online notice wake");}
   else if(op=="assert-offline-cues"){auto n=arg<unsigned>(in);assert_true(rio_app_model()->offline_cue_count==n,"cached generic offline cues");}
   else if(op=="assert-offline-alert"){auto n=arg<int>(in);assert_true(rio_app_model()->offline_ringing==(n!=0),"offline reminder alert");}
   else if(op=="assert-approval"){uint32_t id=arg<uint32_t>(in);const auto*m=rio_app_model();assert_true(id?(m->approval_valid&&m->approval.id==id):!m->approval_valid,"approval id");}
@@ -292,11 +293,28 @@ int run_line(const std::string& line,bool demo){
   else if(op=="assert-doc-full"){auto on=arg<unsigned>(in);auto z=arg<unsigned>(in);auto d=rio_documents_status();assert_true(d.active&&d.document&&d.ready&&!d.waiting&&d.fullscreen==(on!=0)&&d.zoom==z&&(!on||d.viewport==466),"document fullscreen ready");}
   else if(op=="assert-mini-apps"){assert_true(rio_miniapps_count()==arg<unsigned>(in),"installed mini apps");}
   else if(op=="assert-mini-counter"){auto id=arg<std::string>(in);uint32_t got=0;auto want=arg<uint32_t>(in);assert_true(rio_miniapps_counter(id.c_str(),&got)&&got==want,"mini counter state");}
+  else if(op=="assert-status"){auto expected=strarg(in);assert_true(expected==rio_app_model()->status,"status expected="+expected+" actual="+rio_app_model()->status);}
+  else if(op=="assert-preview"){auto state=arg<unsigned>(in);assert_true(rio_app_preview_status()==state,"legacy preview state");}
+  else if(op=="assert-doc-unready"){const auto d=rio_documents_status();assert_true(d.active&&d.document&&!d.ready&&!d.waiting&&!d.summary,"document preview unavailable");}
   else if(op=="assert-doc"){auto mode=arg<std::string>(in);auto page=arg<unsigned>(in);auto d=rio_documents_status();assert_true(d.active&&!d.waiting&&(mode=="document"?d.document&&d.ready:!d.document)&&d.page==page,"document view ready");}
+  else if(op=="assert-calendar-widget"){
+#if LV_USE_CALENDAR
+    auto visible_calendar=[](auto&& self,lv_obj_t* root)->bool{
+      if(lv_obj_has_flag(root,LV_OBJ_FLAG_HIDDEN))return false;
+      if(lv_obj_check_type(root,&lv_calendar_class))return true;
+      for(uint32_t i=0;i<lv_obj_get_child_count(root);i++)if(self(self,lv_obj_get_child(root,i)))return true;
+      return false;
+    };
+    assert_true(visible_calendar(visible_calendar,lv_screen_active()),"local calendar widget");
+#else
+    throw std::runtime_error("local calendar not enabled");
+#endif
+  }
   else if(op=="assert-page"){auto v=arg<std::string>(in);assert_true(rio_app_model()->page==(v=="MINI_APPS"?int(RIO_MINI_APPS):v=="DOCUMENTS"?int(RIO_DOCUMENTS):v=="TYPE"?int(RIO_TYPE):v=="ISLAND_SETTINGS"?int(RIO_ISLAND_SETTINGS):v=="AGENT_SETTINGS"?int(RIO_AGENT_SETTINGS):v=="ONBOARDING"?int(RIO_ONBOARDING):index_of(pages,v)),v);}
   else if(op=="assert-state"){auto v=arg<std::string>(in);assert_true(rio_app_model()->state==index_of(states,v),v);}
   else if(op=="assert-app"){auto v=arg<std::string>(in);assert_true(rio_app_model()->app==(v=="MINI_APPS"?int(RIO_APP_MINI_APPS):v=="PHONE"?int(RIO_APP_PHONE):v=="FILES"?int(RIO_APP_FILES):index_of(apps,v)),v);}
   else if(op=="assert-task"){auto id=arg<uint32_t>(in);assert_true(rio_app_model()->selected_task==id,"task "+std::to_string(id));}
+  else if(op=="assert-task-unconfirmed"){uint32_t id=arg<uint32_t>(in);bool want=arg<int>(in)!=0;const auto*m=rio_app_model();bool found=false;for(unsigned k=0;k<m->task_count;k++)if(m->tasks[k].id==id){found=true;assert_true(m->tasks[k].outcome_unconfirmed==want,"task outcome unconfirmed");}assert_true(found,"task identity");}
   else if(op=="assert-task-state"){
     auto id=arg<uint32_t>(in);auto state=arg<std::string>(in);bool ok=false;
     const auto*m=rio_app_model();for(unsigned i=0;i<m->task_count;++i)if(m->tasks[i].id==id)
@@ -316,6 +334,7 @@ int run_line(const std::string& line,bool demo){
   else if(op=="assert-alarm-ringing"){int n=arg<int>(in);assert_true(rio_app_model()->alarm_ringing==(n!=0),"alarm ringing");}
   else if(op=="assert-timer-ringing"){int n=arg<int>(in);assert_true(rio_app_model()->timer_ringing==(n!=0),"timer ringing");}
   else if(op=="assert-stopwatch"){int n=arg<int>(in);assert_true(rio_app_model()->stopwatch_seconds==unsigned(n),"stopwatch");}
+  else if(op=="assert-dnd"){int n=arg<int>(in);assert_true(rio_app_model()->dnd==(n!=0),"do not disturb");}
   else if(op=="assert-muted"){int n=arg<int>(in);assert_true(rio_app_model()->muted==(n!=0),"mute");}
   else if(op=="assert-alarm-enabled"){int n=arg<int>(in);assert_true(rio_app_model()->alarm_enabled==(n!=0),"alarm enabled");}
   else if(op=="assert-alarm-minutes"){int n=arg<int>(in);assert_true(rio_app_model()->alarm_minutes==unsigned(n),"alarm minutes");}

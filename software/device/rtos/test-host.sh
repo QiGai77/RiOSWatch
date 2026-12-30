@@ -7,6 +7,16 @@ g++ -std=c++17 -O2 -pthread -Itests/shim -Ifirmware -I../../include ../../src/ri
 "$out/runtime"
 "$out/runtime" invalid_prefs
 "$out/runtime" ptt_stress
+"$out/runtime" speaker_alert
+"$out/runtime" music_voice_block
+"$out/runtime" power_idle
+"$out/runtime" long_gap
+"$out/runtime" clock_queue_race
+"$out/runtime" gateway_start_retry
+"$out/runtime" prefs_retry
+"$out/runtime" prefs_permanent_failure
+"$out/runtime" fitness_retry
+"$out/runtime" fitness_permanent_failure
 g++ -std=c++17 -O2 -Ifirmware tests/voice_http_host.cpp -o "$out/voice_http"
 "$out/voice_http"
 g++ -std=c++17 -O2 -Ifirmware firmware/rio_board_bsp.cpp tests/board_host.cpp -o "$out/board"
@@ -21,6 +31,20 @@ g++ -std=c++17 -O2 -Itests/shim -Ifirmware firmware/rio_sensor_hub.cpp tests/sen
 "$out/sensors"
 g++ -std=c++17 -O2 -pthread -I../../include -Itests/gateway_shim -Itests/shim -Ifirmware firmware/rio_esp_gateway.cpp tests/gateway_host.cpp -lcrypto -o "$out/gateway"
 "$out/gateway"
+"$out/gateway" services_memory_recovery
+"$out/gateway" slow_document_control
+"$out/gateway" slow_image_control
+"$out/gateway" image_error
+"$out/gateway" image_oom
+"$out/gateway" task_receipts
+"$out/gateway" slow_weather_control
+"$out/gateway" control_priority
+"$out/gateway" schedule_identity
+"$out/gateway" schedule_timeout
+"$out/gateway" plan_uncertain
+"$out/gateway" snapshot_mime
+"$out/gateway" reject_disconnect
+"$out/gateway" phone_priority
 g++ -std=c++17 -O2 -pthread -Ifirmware ../../tests/r30_power_smoke.cpp -o "$out/r30_power"
 "$out/r30_power"
 g++ -std=c++17 -O2 -pthread -I../../tests/fixtures/r30-wire -Ifirmware firmware/rio_r30_wire.cpp ../../tests/r30_wire_smoke.cpp -o "$out/r30_wire"
@@ -31,4 +55,7 @@ g++ -std=c++17 -O2 -pthread -I../../tests/fixtures/ppg-wire -I../../tests/fixtur
 "$out/ppg_wire"
 g++ -std=c++17 -O2 tests/waveshare_scale_host.cpp -o "$out/waveshare_scale"
 "$out/waveshare_scale"
+g++ -std=c++17 -O2 tests/waveshare_peripherals_host.cpp -o "$out/ws146_peripherals"
+"$out/ws146_peripherals"
 python3 scripts/test_target_manifest.py
+python3 scripts/test_waveshare_selftest.py

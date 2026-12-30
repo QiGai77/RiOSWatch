@@ -27,7 +27,7 @@ unsigned select(const RioModel&m){
  if(m.page==RIO_APP_DETAIL&&m.app==RIO_APP_CALCULATOR)return find_screen("3-island-apps/19-calculator");
  unsigned live=rio_svg_live_apps::screen(m);if(live<screen_count)return live;
  if(m.page==RIO_TASKS&&!m.task_detail_open)return find_screen("1-core/13-tasks-list");
- if(m.page==RIO_TASKS&&m.task_detail_open){auto*t=task(m);if(!t||m.approval_valid)return screen_count;if(t->state==RIO_TASK_RUNNING||t->state==RIO_TASK_PAUSED)return find_screen("1-core/10-expanded-running");if(t->state==RIO_TASK_DONE)return find_screen("1-core/11-expanded-done");if(t->state==RIO_TASK_FAILED)return find_screen("1-core/12-expanded-failed");}
+ if(m.page==RIO_TASKS&&m.task_detail_open){auto*t=task(m);if(!t||m.approval_valid)return screen_count;if(t->state==RIO_TASK_RUNNING||t->state==RIO_TASK_PAUSED)return find_screen("1-core/10-expanded-running");if(t->state==RIO_TASK_DONE)return find_screen("1-core/11-expanded-done");if(t->state==RIO_TASK_FAILED&&!t->outcome_unconfirmed)return find_screen("1-core/12-expanded-failed");}
  if(m.page!=RIO_HOME||(!m.online&&!m.demo&&m.device_profile!=RIO_PROFILE_WAVESHARE_146))return screen_count;
  if((has_live_activity(m)||m.task_count)&&m.state!=RIO_LISTENING&&m.state!=RIO_SPEAKING&&!m.conversation_active)return find_screen("1-core/09-compact-running");
  if(m.approval_valid&&m.approval.expires_in_ms)return find_screen("1-core/07-approval");
@@ -62,7 +62,7 @@ static void action(const char*a,lv_event_code_t e,void*p){
  else if(eq("approval_reject")&&m.approval_valid&&m.approval.expires_in_ms)send(b,RIO_ACT_ISLAND_REJECT,m.approval.id);
  else if(eq("task_stop")){auto*t=task(m);if(t&&t->state==RIO_TASK_PAUSED&&t->can_resume&&!t->pending)send(b,RIO_ACT_CONTINUE,t->id);else if(t&&t->can_stop&&!t->pending)send(b,RIO_ACT_STOP,t->id);}
  else if(eq("task_open")){auto*t=task(m);if(t){if(t->files)send(b,RIO_ACT_FILES,t->id);else if(t->shots)send(b,RIO_ACT_SHOTS,t->id);else send(b,RIO_ACT_TASKS);}else send(b,RIO_ACT_TASKS);}
- else if(eq("task_retry")){auto*t=task(m);if(t&&t->state==RIO_TASK_FAILED)send(b,RIO_ACT_TASK_RETRY_DRAFT,t->id);}
+ else if(eq("task_retry")){auto*t=task(m);if(t&&t->state==RIO_TASK_FAILED&&!t->outcome_unconfirmed)send(b,RIO_ACT_TASK_RETRY_DRAFT,t->id);}
  else if(eq("task_dismiss")||eq("back"))send(b,RIO_ACT_TASKS);
  else if(eq("speech_stop"))send(b,RIO_ACT_STOP,0);
  else if(eq("keyboard"))send(b,RIO_ACT_CHAT);
@@ -136,10 +136,11 @@ void refresh(Bridge*b,const RioModel&m){
  }
  if(!std::strcmp(id,"1-core/01-home")&&m.device_profile==RIO_PROFILE_WAVESHARE_146){
   const bool offline=!m.online&&!m.demo;
+  const bool plan_unknown=!offline&&!std::strncmp(m.status,"Plan outcome unconfirmed",24);
   const auto&s=screens[b->i];
   for(unsigned n=0;n<s.count;n++){const auto&nd=s.nodes[n];if(nd.kind!=LABEL||!nd.semantic)continue;
-   if(!std::strcmp(nd.semantic,"Ready")){lv_label_set_text(node(b->v,n),rio_ui_i18n::caption(offline?"Gateway offline":"Ready"));lv_obj_set_style_text_color(node(b->v,n),lv_color_hex(offline?0xA8C7FA:0xE8E7ED),0);}
-   if(!std::strcmp(nd.semantic,"Hold the crown and talk to RIO"))lv_label_set_text(node(b->v,n),rio_ui_i18n::caption(offline?"Connect RIO gateway":"Hold BOOT or the mic to talk"));
+   if(!std::strcmp(nd.semantic,"Ready")){lv_label_set_text(node(b->v,n),rio_ui_i18n::caption(offline?"Gateway offline":plan_unknown?"Plan unconfirmed":"Ready"));lv_obj_set_style_text_color(node(b->v,n),lv_color_hex(offline?0xA8C7FA:0xE8E7ED),0);}
+   if(!std::strcmp(nd.semantic,"Hold the crown and talk to RIO"))lv_label_set_text(node(b->v,n),rio_ui_i18n::caption(offline?"Connect RIO gateway":plan_unknown?"Check Tasks or schedules":"Hold BOOT or the mic to talk"));
   }
  }
 

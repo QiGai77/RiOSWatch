@@ -65,6 +65,8 @@ flowchart TD
 - API key / OAuth 凭据不进入手表或模型工具上下文；原始私有文件与连接器正文不因审批操作而自动传给模型。
 - UI、语音、网络与传感器使用独立运行任务。快速唤醒、忙闲自适应刷新和有界 IPC 降低不必要等待。
 
+`src/`、`include/`、`assets/` 放产品代码与资源；`device/` 和 `native/` 放固件及桌面适配；`gateway/`、`companion/` 放服务端和配套客户端；`tests/` 存现有回归；`cmake/` 按依赖、目标、测试组拆分构建配置。
+
 [Agent 架构](docs/0.1.0/AGENT-ARCHITECTURE.md) · [Pi 运行时](gateway/pi_agent/GATEWAY.md) · [多步骤验收](docs/0.1.0/MULTISTEP.md) · [RTOS](device/rtos/README.md)
 
 ## 快速开始

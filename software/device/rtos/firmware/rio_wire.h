@@ -159,6 +159,9 @@ public:
       if(!string(field(i,"title"),k.title,sizeof(k.title))||!*k.title||!string(field(i,"subtitle"),k.subtitle,sizeof(k.subtitle)))return false;
       if(!u32(i,"shots",v)||v>255)return false;k.shots=v;if(!u32(i,"files",v)||v>255)return false;k.files=v;
       if(!boolean(field(i,"can_resume"),k.can_resume)||!boolean(field(i,"can_stop"),k.can_stop))return false;
+      int unknown=field(i,"outcome_unconfirmed");
+      if(unknown==-2||(unknown>=0&&!boolean(unknown,k.outcome_unconfirmed)))return false;
+      if(k.outcome_unconfirmed&&(k.state!=RIO_TASK_FAILED||k.can_resume||k.can_stop))return false;
       s.count++;
    }
    int attachments=field(0,"attachments");
@@ -183,7 +186,7 @@ public:
        ||!string(field(p,"state"),str,sizeof(str))||strcmp(str,"pending"))return false;
       uint32_t epoch;if(!u32(p,"session_epoch",epoch)||epoch!=s.epoch)return false;
       for(unsigned i=0;i<64;i++)if(!(digit(s.digest[i])||(s.digest[i]>='a'&&s.digest[i]<='f')))return false;
-      int tid=field(p,"task_id");if(tid>=0&&!u32(p,"task_id",s.proposal.task_id))return false;
+      int tid=field(p,"task_id");if(tid==-2||(tid>=0&&!u32(p,"task_id",s.proposal.task_id)))return false;
       if(s.proposal.task_id){bool found=false;for(unsigned i=0;i<s.count;i++)found|=s.tasks[i].id==s.proposal.task_id;if(!found)return false;}
       int step=field(p,"agent_step");
       if(step==-2)return false;
@@ -234,6 +237,7 @@ public:
      if(!string(field(i,"id"),key,sizeof(key)))return false;
      char source[32];if(string(field(i,"source"),source,sizeof source)&&!strcmp(source,"personal_reminder"))(void)rio_offline_notice_key(key,row.offline_key);
      if(!(row.id=ids.lookup(key,false)))continue; // invalid/exhausted ID cannot disable unrelated services
+     row.wake_identity=rio_notice_wake_identity(key);
      if(!boolean(field(i,"read"),row.read)||
        !display(field(i,"app"),row.app,sizeof(row.app),false)||!display(field(i,"title"),row.title,sizeof(row.title),true)||
        !display(field(i,"body"),row.body,sizeof(row.body),false))return false;
@@ -335,6 +339,7 @@ public:
    if(t[pos].type!='n'){int64_t ms;if(!num(pos,ms)||ms<0)return false;if(w.music_selected_valid){if(ms>w.music_selected.duration_ms)return false;w.music_position_ms=ms;}else if(t[selected].type=='n')return false;}
    return true;
  }
+ bool task_rejected(){bool ok=true;char error[80]{};return parse()&&boolean(field(0,"ok"),ok)&&!ok&&string(field(0,"error"),error,sizeof error)&&error[0];}
  bool ack(uint32_t expected){bool ok;uint32_t id;return parse()&&boolean(field(0,"ok"),ok)&&ok&&u32(0,"task_id",id)&&id==expected;}
  bool approval_ack(uint32_t id,uint32_t epoch,const char* digest,bool approve){
    bool ok;uint32_t actual,e;char d[65],state[32];

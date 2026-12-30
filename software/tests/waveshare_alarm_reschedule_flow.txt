@@ -1,0 +1,21 @@
+# Owner moves an acknowledged daily alarm to a later time on the same day.
+# Synthetic UTC fixture drives actual native 412px watch state and UI.
+demo-utc 1798153198 480
+dispatch DETAIL 3
+assert-alarm-minutes 420
+tap 206 319
+assert-alarm-enabled 1
+wait 2200
+assert-alarm-ringing 1
+dispatch APP_ACTION 196613
+assert-alarm-ringing 0
+tap 293 320
+assert-alarm-minutes 425
+demo-utc 1798153498 480
+wait 2200
+assert-alarm-ringing 1
+dispatch APP_ACTION 196613
+assert-alarm-ringing 0
+wait 3000
+assert-alarm-ringing 0
+quit

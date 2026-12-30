@@ -169,12 +169,12 @@ void gallery_focus(AppView* a,uint8_t id){
 void gallery_swipe(lv_event_t* e){
     auto* a=static_cast<AppView*>(lv_event_get_user_data(e));auto* indev=lv_indev_active();
     if(!a||!indev||!a->cb.dispatch)return;
-    const auto& catalog=rio_launcher::catalog(a->profile);auto direction=lv_indev_get_gesture_dir(indev);int next=a->gallery_group;
+    const auto& catalog=rio_launcher::catalog(a->profile,rio_local_view().count>0);auto direction=lv_indev_get_gesture_dir(indev);int next=a->gallery_group;
     if(direction==LV_DIR_LEFT)++next;else if(direction==LV_DIR_RIGHT)--next;else return;
     if(next>=0&&next<catalog.groups){lv_indev_wait_release(indev);a->cb.dispatch(RIO_ACT_GALLERY_FOCUS,catalog.order[catalog.starts[next]],a->cb.ctx);}
 }
 void gallery(AppView* a,const RioModel* m){
-    const auto& catalog=rio_launcher::catalog(m->device_profile);a->profile=m->device_profile;
+    const auto& catalog=rio_launcher::catalog(m->device_profile,rio_local_view().count>0);a->profile=m->device_profile;
     a->gallery_group=catalog.group(m->app_focus);
     a->clock=label(a->main,m->time[0]?m->time:"--:--",153,10,160,20,MUTED);
     if(m->demo)label(a->main,"DEMO",188,34,90,16,MUTED);
@@ -224,6 +224,23 @@ bool valid_time(const RioModel* m,std::time_t& now,std::tm& local){
     const std::time_t stamp=std::time_t(m->utc_seconds+int64_t(m->utc_offset_minutes)*60);
     auto* t=std::gmtime(&stamp);
     if(!t)return false;local=*t;return true;
+}
+// Numeric timestamps on the HTTP/MCU wire are UTC seconds. Preserve
+// already-formatted legacy labels; never invent a local offset when unknown.
+const char* notice_time(const RioModel* m,const char* raw,char* out,size_t cap){
+    constexpr const char* missing="Arrival time unavailable";
+    if(!raw||!*raw)return missing;
+    for(const char* p=raw;*p;++p)if(*p<'0'||*p>'9')return raw;
+    constexpr uint64_t max_utc=4102444799ULL;
+    uint64_t utc=0;
+    for(const char* p=raw;*p;++p){unsigned d=unsigned(*p-'0');if(utc>(max_utc-d)/10)return missing;utc=utc*10+d;}
+    if(utc<1577836800ULL)return missing;
+    const int64_t local=int64_t(utc)+(m->civil_time_valid?int64_t(m->utc_offset_minutes)*60:0);
+    const std::time_t stamp=std::time_t(local);
+    if(int64_t(stamp)!=local)return missing;
+    const auto* t=std::gmtime(&stamp);if(!t)return missing;
+    std::snprintf(out,cap,"%02d-%02d %02d:%02d%s",t->tm_mon+1,t->tm_mday,t->tm_hour,t->tm_min,m->civil_time_valid?"":" UTC");
+    return out;
 }
 void show_pair(AppView* a,const char* icon,const char* title,const char* explain,const char* footer){
     auto* orb=box(a->main,187,132,92,92,CARD,46);
@@ -290,7 +307,11 @@ void timer_glass(AppView* a){
 }
 const char* app_name(RioApp app){for(auto& i:items)if(i.app==app)return i.name;return "Apps";}
 void data_scroll(AppView*a,int y,int h){
- a->scroll=box(a->main,40,y,386,h,BG);lv_obj_add_flag(a->scroll,LV_OBJ_FLAG_SCROLLABLE);lv_obj_add_flag(a->scroll,LV_OBJ_FLAG_SCROLL_MOMENTUM);
+ a->scroll=box(a->main,40,y,386,h,BG);
+ // A rectangular scroll viewport is not a new opaque screen. Its cards
+ // paint their own surfaces; transparent empty space preserves circular
+ // watch rings and prevents rectangular edge gouges on the round panel.
+ lv_obj_set_style_bg_opa(a->scroll,LV_OPA_TRANSP,0);lv_obj_add_flag(a->scroll,LV_OBJ_FLAG_SCROLLABLE);lv_obj_add_flag(a->scroll,LV_OBJ_FLAG_SCROLL_MOMENTUM);
  lv_obj_set_scroll_dir(a->scroll,LV_DIR_VER);lv_obj_set_scrollbar_mode(a->scroll,LV_SCROLLBAR_MODE_ACTIVE);
 }
 void data_rows(AppView*a,bool music){
@@ -298,13 +319,23 @@ void data_rows(AppView*a,bool music){
  for(unsigned i=0;i<8;++i){
    auto* row=lv_button_create(a->scroll);plain(row,CARD,LV_OPA_COVER,22);lv_obj_set_size(row,366,h);lv_obj_set_pos(row,10,int(i)*(h+8));
    a->service_rows[i]=row;
-   a->service_titles[i]=label(row,"",18,8,330,20,TEXT,LV_TEXT_ALIGN_LEFT);lv_label_set_long_mode(a->service_titles[i],LV_LABEL_LONG_DOT);
-   a->service_bodies[i]=label(row,"",18,36,330,music?16:18,MUTED,LV_TEXT_ALIGN_LEFT);
-   lv_label_set_long_mode(a->service_bodies[i],music?LV_LABEL_LONG_DOT:LV_LABEL_LONG_WRAP);
+   a->service_titles[i]=label(row,"",18,8,330,20,TEXT,LV_TEXT_ALIGN_LEFT);
+   // LV_LABEL_LONG_DOT only bounds text if the label has an explicit height.
+   // Reserve two title/body lines in notification cards without moving the
+   // Mark read target; compact music rows retain one line per field.
+   lv_obj_set_style_text_line_space(a->service_titles[i],0,0);
+   lv_obj_set_height(a->service_titles[i],music?22:44);
+   lv_label_set_long_mode(a->service_titles[i],LV_LABEL_LONG_DOT);
+   a->service_bodies[i]=label(row,"",18,music?36:54,330,music?16:18,MUTED,LV_TEXT_ALIGN_LEFT);
+   lv_obj_set_style_text_line_space(a->service_bodies[i],0,0);
+   lv_obj_set_height(a->service_bodies[i],music?18:42);
+   lv_label_set_long_mode(a->service_bodies[i],LV_LABEL_LONG_DOT);
    if(!music){
       lv_obj_remove_flag(row,LV_OBJ_FLAG_CLICKABLE);
-      lv_obj_set_height(a->service_bodies[i],55);lv_label_set_long_mode(a->service_bodies[i],LV_LABEL_LONG_DOT);
-      a->service_meta[i]=label(row,"",18,96,330,16,MUTED,LV_TEXT_ALIGN_LEFT);lv_label_set_long_mode(a->service_meta[i],LV_LABEL_LONG_WRAP);
+      a->service_meta[i]=label(row,"",18,97,330,16,MUTED,LV_TEXT_ALIGN_LEFT);
+      lv_obj_set_style_text_line_space(a->service_meta[i],0,0);
+      lv_obj_set_height(a->service_meta[i],36);
+      lv_label_set_long_mode(a->service_meta[i],LV_LABEL_LONG_DOT);
       a->service_bindings[i]=a->used;
       auto read=button(a,row,"Mark read",199,134,148,38,RIO_ACT_NOTIFICATION_READ,0,true);
       lv_obj_set_style_text_font(read.t,font(18),0);
@@ -592,7 +623,7 @@ void update(AppView* a,const RioModel* m){
         for(int i=0;i<4;i++)if(a->art[i])lv_arc_set_value(a->art[i],std::clamp(int(m->stopwatch_seconds)-i*60,0,60)*100/60);
         if(m->stopwatch_seconds>=3600)std::snprintf(buf,sizeof buf,"%u:%02u:%02u",unsigned(m->stopwatch_seconds/3600),unsigned(m->stopwatch_seconds/60%60),unsigned(m->stopwatch_seconds%60));
         else std::snprintf(buf,sizeof buf,"%02u:%02u",unsigned(m->stopwatch_seconds/60),unsigned(m->stopwatch_seconds%60));
-        numeral(a->primary,buf);text(a->secondary,m->stopwatch_running?"Running":"Elapsed time");text(a->action_text,m->stopwatch_running?"Pause":"Start");break;
+        numeral(a->primary,buf);{const bool limited=m->stopwatch_seconds==359999&&m->stopwatch_centi==99;text(a->secondary,limited?"Limit reached · Reset":m->stopwatch_running?"Running":"Elapsed time");text(a->action_text,m->stopwatch_running?"Pause":"Start");control_enabled(lv_obj_get_parent(a->action_text),!limited);}break;
     case RIO_APP_ALARM:
         std::snprintf(buf,sizeof buf,"%02u:%02u",unsigned(m->alarm_minutes%1440/60),unsigned(m->alarm_minutes%60));numeral(a->primary,buf);
         text(a->secondary,m->alarm_ringing?"Alarm ringing":m->alarm_enabled?"Every day • On":"Every day • Off");
@@ -625,15 +656,15 @@ void update(AppView* a,const RioModel* m){
         text(a->primary,live?"All caught up":!m->online?"Gateway offline":s.notifications_status==RIO_DATA_STALE?"Notifications stale":"Not available");
         if(!m->online&&m->offline_cue_count){std::snprintf(buf,sizeof buf,"%u saved offline cues",unsigned(m->offline_cue_count));text(a->secondary,buf);}
         else text(a->secondary,live?"Task updates and reminders appear here.":!m->online?"Reconnect the RIO gateway.":s.notifications_status==RIO_DATA_STALE?"Waiting for a current snapshot.":"No notification service data.");
-        for(unsigned i=0;i<8;++i){const bool v=live&&i<s.notification_count;show_row(a,i,v,v?s.notifications[i].id:0,v&&!s.notifications[i].read);if(v){auto&n=s.notifications[i];text(a->service_titles[i],n.title);text(a->service_bodies[i],n.body);std::snprintf(buf,sizeof buf,"%s\n%s",n.app[0]?n.app:"Unknown source",n.received_at[0]?n.received_at:"Arrival time unavailable");text(a->service_meta[i],buf);
+        for(unsigned i=0;i<8;++i){const bool v=live&&i<s.notification_count;show_row(a,i,v,v?s.notifications[i].id:0,v&&!s.notifications[i].read);if(v){auto&n=s.notifications[i];text(a->service_titles[i],n.title);text(a->service_bodies[i],n.body);char arrived[32]{};std::snprintf(buf,sizeof buf,"%s\n%s",n.app[0]?n.app:"Unknown source",notice_time(m,n.received_at,arrived,sizeof arrived));text(a->service_meta[i],buf);
             if(a->notification_cta[i]){
               auto* c=lv_obj_get_child(a->notification_cta[i],0);text(c,n.read?"Read":"Mark read");
             }}}if(a->service_end)lv_obj_set_y(a->service_end,live&&s.notification_count?int(s.notification_count)*187+70:0);break;}
     case RIO_APP_LEVEL:{
-        const auto&s=m->watch_services;const auto& local=m->local_sensors;const bool local_valid=local.valid&RIO_SENSOR_ACCEL;const bool valid=local_valid||(available(s.accel_x_g)&&available(s.accel_y_g)&&available(s.accel_z_g));
+        const auto&s=m->watch_services;const auto& local=m->local_sensors;const bool local_valid=local.valid&RIO_SENSOR_ACCEL;const bool valid=local_valid||(m->device_profile!=RIO_PROFILE_WAVESHARE_146&&available(s.accel_x_g)&&available(s.accel_y_g)&&available(s.accel_z_g));
         const double x=local_valid?local.accel_x_g:s.accel_x_g.value,y=local_valid?local.accel_y_g:s.accel_y_g.value,z=local_valid?local.accel_z_g:s.accel_z_g.value,n=std::sqrt(x*x+y*y+z*z);
         if(a->art[0]&&a->art[1]){if(valid&&n>=0.8&&n<=1.2){lv_obj_remove_flag(a->art[0],LV_OBJ_FLAG_HIDDEN);lv_obj_remove_flag(a->art[1],LV_OBJ_FLAG_HIDDEN);lv_obj_set_style_transform_rotation(a->art[0],int(std::clamp(std::atan2(x,std::abs(z))*1800/3.141592653589793,-250.,250.)),0);lv_obj_set_x(a->art[1],215+int(std::clamp(x,-0.9,0.9)*95));lv_obj_set_y(a->art[1],295+int(std::clamp(y,-0.9,0.9)*45));}else{lv_obj_add_flag(a->art[0],LV_OBJ_FLAG_HIDDEN);lv_obj_add_flag(a->art[1],LV_OBJ_FLAG_HIDDEN);}}
-        if(valid&&n>=0.8&&n<=1.2){const double deg=std::acos(std::clamp(z/n,-1.0,1.0))*180.0/3.141592653589793;std::snprintf(buf,sizeof buf,"%.1f",deg);numeral(a->primary,buf);text(a->detail,"Degrees");std::snprintf(buf,sizeof buf,"%.2f / %.2f / %.2f g",x,y,z);text(a->service_status,buf);}else{numeral(a->primary,"--");text(a->detail,valid?"Hold still":"Sensor unavailable");text(a->service_status,"");}break;}
+        if(valid&&n>=0.8&&n<=1.2){const double deg=std::acos(std::clamp(z/n,-1.0,1.0))*180.0/3.141592653589793;std::snprintf(buf,sizeof buf,"%.1f",deg);numeral(a->primary,buf);text(a->detail,local_valid?"Local IMU":"Remote reading");std::snprintf(buf,sizeof buf,"%.2f / %.2f / %.2f g",x,y,z);text(a->service_status,buf);}else{numeral(a->primary,"--");text(a->detail,valid?"Hold still":"Sensor unavailable");text(a->service_status,"");}break;}
     case RIO_APP_NOISE:{const auto& nr=m->watch_services.noise_dbfs;const bool nv=(m->local_sensors.valid&RIO_SENSOR_NOISE)||current_or_stale(nr);const float noise=(m->local_sensors.valid&RIO_SENSOR_NOISE)?m->local_sensors.noise_dbfs:nr.value;for(int i=0;i<5;i++)if(a->art[i])lv_arc_set_value(a->art[i],nv?std::clamp(int((noise+100)/20*100)-i*100,0,100):0);if(m->local_sensors.valid&RIO_SENSOR_NOISE){std::snprintf(buf,sizeof buf,"%.1f",double(m->local_sensors.noise_dbfs));numeral(a->primary,buf);text(a->detail,"Local mic digital level");break;}const auto&n=m->watch_services.noise_dbfs;if(current_or_stale(n)){std::snprintf(buf,sizeof buf,"%.1f",double(n.value));numeral(a->primary,buf);text(a->detail,n.status==RIO_DATA_STALE?"Stale reading":"Reported reading");}else{numeral(a->primary,"--");text(a->detail,"Sensor unavailable");}break;}
     case RIO_APP_WORKOUT:case RIO_APP_HEALTH_HISTORY:rio_fitness_view_refresh(a->utility[5],m);break;
     case RIO_APP_LOCAL_MUSIC:{
@@ -645,12 +676,12 @@ void update(AppView* a,const RioModel* m){
         }else lv_obj_add_flag(a->utility[0],LV_OBJ_FLAG_HIDDEN);
         text(a->primary,v.track?v.track->title:"No local playlist");
         text(a->secondary,v.track?v.track->artist:"Select files on your device");
-        text(a->detail,v.state==RioPlayState::Error?"Audio unavailable":v.lyric);
+        text(a->detail,v.speaker_busy?"Speaker busy · voice or alert":v.state==RioPlayState::Error?"Audio unavailable":v.lyric);
         unsigned t=v.position_ms/1000,d=v.duration_ms/1000;
         std::snprintf(buf,sizeof buf,"%u / %u    %u:%02u / %u:%02u",v.index+1,v.count,t/60,t%60,d/60,d%60);
         text(a->service_status,v.track?buf:"");
         text(a->action_text,v.state==RioPlayState::Playing?LV_SYMBOL_PAUSE:LV_SYMBOL_PLAY);
-        for(int i=0;i<4;i++)control_enabled(a->service_controls[i],v.track!=nullptr);
+        for(int i=0;i<4;i++)control_enabled(a->service_controls[i],v.track!=nullptr&&(i!=1||!v.speaker_busy));
         break;}
     case RIO_APP_CAMERA:{
         const bool live=m->online&&!m->demo;
@@ -769,7 +800,8 @@ void update(AppView* a,const RioModel* m){
           for(unsigned i=0;i<RIO_MAX_EVENTS;i++){
             auto* row=a->service_rows[i];if(!row)continue;if(!live||i>=svc.calendar_count){lv_obj_add_flag(row,LV_OBJ_FLAG_HIDDEN);continue;}
             lv_obj_remove_flag(row,LV_OBJ_FLAG_HIDDEN);const auto& e=svc.calendar[i];text(a->service_titles[i],e.title);
-            std::time_t stamp=std::time_t(e.starts_at+int64_t(m->utc_offset_minutes)*60);auto* t=std::gmtime(&stamp);
+            const int offset=m->civil_time_valid?m->utc_offset_minutes:0;
+            std::time_t stamp=std::time_t(e.starts_at+int64_t(offset)*60);auto* t=std::gmtime(&stamp);
             if(t)std::snprintf(buf,sizeof buf,"%02d/%02d  %02d:%02d %s",t->tm_mon+1,t->tm_mday,t->tm_hour,t->tm_min,m->civil_time_valid?"local":"UTC");else std::snprintf(buf,sizeof buf,"Time unavailable");
             text(a->service_bodies[i],buf);
           }break;
@@ -801,6 +833,6 @@ extern "C" void rio_apps_refresh(lv_obj_t* view,const RioModel* m){
     if(!view||!m)return;
     auto* a=static_cast<AppView*>(lv_obj_get_user_data(view));if(!a)return;
     const RioApp app=m->page==RIO_MUSIC?RIO_APP_MUSIC:m->app;
-    if(a->profile!=m->device_profile||a->page!=m->page||(m->page==RIO_APPS&&a->gallery_group!=rio_launcher::catalog(m->device_profile).group(m->app_focus))||(m->page!=RIO_APPS&&a->app!=app))build(a,m);
+    if(a->profile!=m->device_profile||a->page!=m->page||(m->page==RIO_APPS&&a->gallery_group!=rio_launcher::catalog(m->device_profile,rio_local_view().count>0).group(m->app_focus))||(m->page!=RIO_APPS&&a->app!=app))build(a,m);
     update(a,m);
 }

@@ -12,7 +12,8 @@
 #define CHECK(x) do{if(!(x)){std::cerr<<"FAIL "<<#x<<" line "<<__LINE__<<'\n';return 1;}}while(0)
 struct Call {RioAction action;uint32_t id,request;};
 static std::vector<Call> calls;
-static void hook(RioAction action,uint32_t id,void*){calls.push_back({action,id,rio_app_pending_request_id(id)});}
+static std::vector<std::string> profile_requests;
+static void hook(RioAction action,uint32_t id,void*){calls.push_back({action,id,rio_app_pending_request_id(id)});if(action==RIO_ACT_CHAT_SEND&&id==1)profile_requests.emplace_back(rio_app_model()->chat_outgoing);}
 static void tick(uint32_t ms){rio_app_tick(ms);}
 static void action(RioAction a,uint32_t id=0,uint32_t ms=30){rio_app_dispatch(a,id,nullptr);rio_host::advance(ms,tick);}
 static RioTask make(uint32_t id,const char* title,RioTaskState state=RIO_TASK_RUNNING){
@@ -67,7 +68,9 @@ int main(int argc,char**argv){
  action(RIO_ACT_SELECT_TASK,10);action(RIO_ACT_STOP,10);CHECK(calls.size()==1&&calls.back().id==10&&calls.back().request);uint32_t request=calls.back().request;
  CHECK(task(10)->state==RIO_TASK_RUNNING&&task(10)->pending==2);snapshot((dir/"pending-stop.png").string());
  action(RIO_ACT_STOP,10);CHECK(calls.size()==1);CHECK(!rio_app_task_action_result(2,10,request,true));CHECK(!rio_app_task_action_result(1,11,request,true));CHECK(!rio_app_task_action_result(1,10,request+1,true));
- CHECK(rio_app_task_action_result(1,10,request,true));CHECK(!rio_app_task_action_result(1,10,request,true));CHECK(task(10)->state==RIO_TASK_RUNNING&&task(10)->pending==2);
+ CHECK(!rio_app_task_action_unconfirmed(2,10,request)&&!rio_app_task_action_unconfirmed(1,10,request+1));
+ CHECK(rio_app_task_action_unconfirmed(1,10,request));CHECK(!rio_app_task_action_result(1,10,request,true));CHECK(task(10)->state==RIO_TASK_RUNNING&&task(10)->pending==2);
+ CHECK(!std::strcmp(rio_app_model()->status,"Task outcome unconfirmed; check state"));
  CHECK(rio_app_replace_tasks_scoped(1,2,ts,2));CHECK(task(10)->pending==2);
  ts[0].state=RIO_TASK_CANCELLED;ts[0].can_stop=false;CHECK(rio_app_replace_tasks_scoped(1,3,ts,2));CHECK(task(10)->pending==0&&task(10)->state==RIO_TASK_CANCELLED);calls.clear();
  // Paused task stop cannot be considered complete just because it remains PAUSED.
@@ -139,6 +142,20 @@ int main(int argc,char**argv){
  touch_approve();CHECK(calls.size()==1&&calls.back().action==RIO_ACT_APPROVE&&calls.back().id==10);
  CHECK(rio_app_approval_result(1,10,true));calls.clear();
  if(assets){p=proposal(11,11);std::snprintf(p.action,sizeof p.action,"mcp.call");std::snprintf(p.scope,sizeof p.scope,"Tool: fixture.read; resource local report");CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,11);CHECK(find_label(lv_screen_active(),p.scope));CHECK(snapshot((dir/"approval-mcp.png").string()));tap(233,320,tick);CHECK(calls.size()==1&&calls.back().action==RIO_ACT_REJECT&&calls.back().id==11);CHECK(rio_app_approval_result(1,11,true));calls.clear();}
+ // A newer authenticated snapshot may revoke a proposal while its decision
+ // is still in flight (e.g. approved/rejected elsewhere). Never retain a
+ // stale Waiting-for-gateway card or suppress the replacement proposal.
+ p=proposal(12,11);CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,12);
+ touch_approve();CHECK(calls.size()==1&&calls.back().id==12&&rio_app_model()->approval_decision_pending);
+ CHECK(!rio_app_revoke_approval_scoped(2,12)&&!rio_app_revoke_approval_scoped(1,13));
+ CHECK(rio_app_revoke_approval_scoped(1,12));advance(30,tick);
+ CHECK(!rio_app_model()->approval_valid&&!rio_app_model()->approval_decision_pending&&rio_app_model()->online);
+ CHECK(!std::strcmp(rio_app_model()->status,"Proposal closed; decision unconfirmed"));
+ CHECK(!rio_app_approval_result(1,12,true));CHECK(!rio_app_set_approval_scoped(1,&p));
+ p=proposal(13,11);CHECK(rio_app_set_approval_scoped(1,&p));action(RIO_ACT_APPROVAL_VIEW,13);
+ CHECK(rio_app_model()->approval_valid&&rio_app_model()->approval.id==13&&!rio_app_model()->approval_decision_pending);
+ CHECK(!rio_app_approval_result(1,12,true)&&calls.size()==1);
+ CHECK(rio_app_revoke_approval_scoped(1,13));calls.clear();
  if(assets){rio_svg_bridge::configure(nullptr,nullptr);std::fclose(assets);}
  // Real metadata: 4 image entries and one file entry, explicit current task/id only.
  RioAttachment entries[5]{};for(unsigned i=0;i<5;++i){entries[i].id=100+i;entries[i].task_id=11;entries[i].is_image=i<4;entries[i].size_bytes=12800;std::snprintf(entries[i].name,sizeof entries[i].name,"fixture-%u.%s",i,i<4?"png":"pdf");std::snprintf(entries[i].mime,sizeof entries[i].mime,"%s",i<4?"image/png":"application/pdf");}
@@ -146,11 +163,19 @@ int main(int argc,char**argv){
  action(RIO_ACT_TASKS);action(RIO_ACT_SELECT_TASK,11);action(RIO_ACT_SHOTS,11);CHECK(rio_app_model()->page==RIO_ATTACHMENTS&&calls.back().action==RIO_ACT_SHOTS&&calls.back().id==11);
  CHECK(snapshot((dir/"attachment-list.png").string()));tap(327,318,tick);CHECK(snapshot((dir/"attachment-page2.png").string()));
  tap(139,170,tick);CHECK(calls.back().action==RIO_ACT_OPEN_ATTACHMENT&&calls.back().id==103);
+ // A lost legacy preview response must reach a recoverable error,
+ // rather than leaving "Waiting for authorized image" forever.
+ const auto expired_preview=rio_app_preview_request_id();CHECK(expired_preview);
+ rio_app_tick(41000);advance(30,tick);
+ CHECK(find_label(lv_screen_active(),"Preview unavailable")&&find_label(lv_screen_active(),"Retry"));
+ tap(233,305,tick);const auto preview_nonce=rio_app_preview_request_id();CHECK(preview_nonce&&preview_nonce!=expired_preview);
+ CHECK(!rio_app_preview_failed(1,11,103,expired_preview));
  std::vector<uint16_t> rgb(80*80,0xF800);auto*bytes=reinterpret_cast<const uint8_t*>(rgb.data());uint32_t size=uint32_t(rgb.size()*2);
- CHECK(!rio_app_set_preview_rgb565(2,11,103,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,10,103,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,100,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,103,161,1,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,103,80,80,bytes,size-1));
- CHECK(rio_app_set_preview_rgb565(1,11,103,80,80,bytes,size));advance(80,tick);refresh();CHECK(framebuffer()[245*RIO_W+233]==0xF800);CHECK(snapshot((dir/"actual-rgb565-preview.png").string()));
+ CHECK(!rio_app_set_preview_rgb565(2,11,103,preview_nonce,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,10,103,preview_nonce,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,100,preview_nonce,80,80,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,103,preview_nonce,161,1,bytes,size));CHECK(!rio_app_set_preview_rgb565(1,11,103,preview_nonce,80,80,bytes,size-1));
+ CHECK(!rio_app_set_preview_rgb565(1,11,103,expired_preview,80,80,bytes,size));
+ CHECK(rio_app_set_preview_rgb565(1,11,103,preview_nonce,80,80,bytes,size));advance(80,tick);refresh();CHECK(framebuffer()[245*RIO_W+233]==0xF800);CHECK(snapshot((dir/"actual-rgb565-preview.png").string()));
  // On removal clear preview/content/pending, reappearance allowed only same identity.
- CHECK(rio_app_replace_tasks_scoped(1,6,ts,1));advance(30,tick);CHECK(!rio_app_set_preview_rgb565(1,11,103,80,80,bytes,size));
+ CHECK(rio_app_replace_tasks_scoped(1,6,ts,1));advance(30,tick);CHECK(!rio_app_set_preview_rgb565(1,11,103,preview_nonce,80,80,bytes,size));
  CHECK(rio_app_replace_tasks_scoped(1,7,ts,2));action(RIO_ACT_TASKS);action(RIO_ACT_SELECT_TASK,11);action(RIO_ACT_SHOTS,11);size_t n=calls.size();action(RIO_ACT_OPEN_ATTACHMENT,103);CHECK(calls.size()==n);
  // Disconnect clears approvals, sensitive state and queued commands. Stale feedback cannot restore.
  action(RIO_ACT_BACK);action(RIO_ACT_SELECT_TASK,11);rio_app_dispatch(RIO_ACT_STOP,11,nullptr);
@@ -202,8 +227,26 @@ int main(int argc,char**argv){
  std::snprintf(t.subtitle,sizeof t.subtitle,"Writing");t.state=RIO_TASK_DONE;
  CHECK(rio_app_replace_tasks_scoped(4,2,&t,1));advance(60,tick);
  CHECK(find_label(lv_screen_active(),"Writing")&&find_label(lv_screen_active(),"COMPLETE"));
+ // An unresolved remote execution is not a verified failure, and suggesting
+ // retry may duplicate a real side effect. Legacy gateway wire uses failed
+ // state plus an explicit unconfirmed subtitle.
+ t.state=RIO_TASK_FAILED;t.can_stop=t.can_resume=false;t.shots=t.files=0;
+ std::snprintf(t.subtitle,sizeof t.subtitle,"Gateway closed; outcome unconfirmed");
+ CHECK(rio_app_replace_tasks_scoped(4,3,&t,1));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"UNCONFIRMED")&&!find_label(lv_screen_active(),"FAILED"));
+ action(RIO_ACT_TASK_RETRY_DRAFT,1);CHECK(!rio_app_model()->chat_draft[0]);
+ action(RIO_ACT_TASKS);action(RIO_ACT_SELECT_TASK,1);
+ CHECK(find_label(lv_screen_active(),"Outcome unconfirmed")&&!find_label(lv_screen_active(),"Retry…"));
+ // Explicit new flag also works for a non-legacy subtitle; reject invalid
+ // control flags and suppress direct retry even without a visible button.
+ t.outcome_unconfirmed=true;t.can_stop=true;std::snprintf(t.subtitle,sizeof t.subtitle,"Verify remote receipt");
+ CHECK(!rio_app_replace_tasks_scoped(4,4,&t,1));t.can_stop=false;
+ CHECK(rio_app_replace_tasks_scoped(4,4,&t,1));advance(60,tick);
+ CHECK(rio_app_model()->tasks[0].outcome_unconfirmed);
+ action(RIO_ACT_TASK_RETRY_DRAFT,1);CHECK(rio_app_model()->page==RIO_TASKS&&!rio_app_model()->chat_draft[0]);
+ t.outcome_unconfirmed=false;t.state=RIO_TASK_DONE;std::snprintf(t.subtitle,sizeof t.subtitle,"Writing");
  // Bounded authenticated snapshots continue after the 128th task ID.
- for(uint32_t id=2;id<=200;++id){t.id=id;CHECK(rio_app_replace_tasks_scoped(4,id+1,&t,1));}
+ for(uint32_t id=2;id<=200;++id){t.id=id;CHECK(rio_app_replace_tasks_scoped(4,id+3,&t,1));}
  CHECK(rio_app_model()->tasks[0].id==200);
  CHECK(rio_app_set_service_session(nullptr,nullptr,false,4));
  // Owner-opted-in generic cue survives a known transport loss, not a sign-out.
@@ -222,15 +265,134 @@ int main(int argc,char**argv){
  CHECK(rio_app_model()->offline_ringing&&find_label(lv_screen_active(),"Offline reminder")&&!find_label(lv_screen_active(),"Private live title"));
  CHECK(snapshot((dir/"offline-cue.png").string()));tap(233,315,tick);CHECK(!rio_app_model()->offline_ringing);
  CHECK(rio_app_set_service_session_transport(hook,nullptr,true,6));
- ws.offline_cues.count=0;ws.notification_count=0;ws.unread=0;
+ // The first recovered Watch snapshot can have no usable offline plan.
+ // It must not forget the previously delivered generic cue's key before its
+ // corresponding live notification reappears.
+ ws.offline_cues={};ws.notification_count=0;ws.unread=0;
  CHECK(rio_app_set_watch_services_scoped(6,1,&ws));advance(30,tick);
  ws.notification_count=1;ws.unread=1;strcpy(ws.notifications[0].offline_key,cue_key);
  CHECK(rio_app_set_watch_services_scoped(6,2,&ws));advance(30,tick);
  CHECK(rio_app_model()->watch_services.unread==1&&!rio_app_model()->offline_ringing&&!find_label(lv_screen_active(),"New notification"));
  // Explicit sign-out must remove the local plan, distinct from a transport loss.
+ ws.offline_cues.available=true;ws.offline_cues.issued_at=due_base;ws.offline_cues.valid_until=due_base+600;
  ws.offline_cues.count=1;strcpy(ws.offline_cues.items[0].key,"abcdef0123456789abcdef0123456789");ws.offline_cues.items[0].due_at=due_base+5;
  CHECK(rio_app_set_watch_services_scoped(6,3,&ws)&&rio_app_model()->offline_cue_count==1);
  CHECK(rio_app_set_service_session(nullptr,nullptr,false,6));
  rio_app_tick(4000);advance(30,tick);CHECK(!rio_app_model()->offline_ringing&&!rio_app_model()->offline_cue_count);
+ // An old profile save may finish after the user edits onboarding again.
+ // It confirms only the exact earlier preferences, never the unsent edit.
+ CHECK(rio_app_set_service_session(hook,nullptr,true,7));
+ action(RIO_ACT_OPEN_ONBOARDING);profile_requests.clear();
+ action(RIO_ACT_ONBOARDING_PREF,0);CHECK(profile_requests.size()==1&&rio_app_model()->profile_pending_sync);
+ uint32_t old_turn=0;CHECK(rio_app_chat_started_scoped(7,&old_turn));
+ const std::string old_profile=profile_requests[0];
+ action(RIO_ACT_ONBOARDING_PREF,(1u<<8)|(1u<<6)); // new voice and tone while old response in flight
+ CHECK(rio_app_model()->ui_voice==1&&rio_app_model()->ui_tone==1&&profile_requests.size()==1);
+ CHECK(rio_app_chat_reply_scoped(7,old_turn,true,old_profile.c_str(),"RIO"));
+ CHECK(rio_app_model()->profile_pending_sync);advance(60,tick);
+ CHECK(profile_requests.size()==2&&profile_requests[1]!=old_profile&&profile_requests[1].find("\nDirect\ntide")!=std::string::npos);
+ uint32_t new_turn=0;CHECK(rio_app_chat_started_scoped(7,&new_turn));
+ CHECK(!rio_app_chat_reply_scoped(7,old_turn,true,old_profile.c_str(),"RIO"));
+ CHECK(rio_app_chat_reply_scoped(7,new_turn,true,profile_requests[1].c_str(),"RIO"));
+ CHECK(!rio_app_model()->profile_pending_sync);advance(60,tick);CHECK(profile_requests.size()==2);
+ // A malformed/mismatching echo without a newer edit must not claim saved
+ // or cause a tight auto-resend. A deliberate sync may safely retry it.
+ action(RIO_ACT_ONBOARDING_PREF,(2u<<6));CHECK(profile_requests.size()==3);
+ uint32_t wrong_turn=0;CHECK(rio_app_chat_started_scoped(7,&wrong_turn));
+ CHECK(rio_app_chat_reply_scoped(7,wrong_turn,true,old_profile.c_str(),"RIO"));
+ CHECK(rio_app_model()->profile_pending_sync&&!std::strcmp(rio_app_model()->chat_status,"Profile confirmation mismatch"));advance(80,tick);CHECK(profile_requests.size()==3);
+ action(RIO_ACT_PROFILE_SYNC);CHECK(profile_requests.size()==4);
+ uint32_t retry_turn=0;CHECK(rio_app_chat_started_scoped(7,&retry_turn));
+ CHECK(rio_app_chat_reply_scoped(7,retry_turn,true,profile_requests[3].c_str(),"RIO"));CHECK(!rio_app_model()->profile_pending_sync);
+ // Quiet-hour draft must not snap back to stale gateway values at Save.
+ RioWatchServices quiet{};quiet.music_volume=255;quiet.music_position_ms=-1;
+ quiet.agent.available=true;quiet.agent.quiet_available=true;quiet.agent.quiet_start=1320;quiet.agent.quiet_end=420;
+ CHECK(rio_app_set_watch_services_scoped(7,1,&quiet));action(RIO_ACT_AGENT_SETTINGS);
+ tap(233,353,tick);tap(233,184,tick);CHECK(find_label(lv_screen_active(),"Quiet hours · Off"));
+ tap(233,145,tick);CHECK(find_label(lv_screen_active(),"Quiet hours · On"));
+ tap(233,270,tick);CHECK(rio_app_model()->profile_busy&&find_label(lv_screen_active(),"Quiet hours · On"));
+ uint32_t quiet_turn=0;CHECK(rio_app_chat_started_scoped(7,&quiet_turn));
+ tap(150,218,tick);CHECK(find_label(lv_screen_active(),"22:30 – 07:00"));
+ CHECK(rio_app_chat_reply_scoped(7,quiet_turn,true,"action\nquiet","RIO"));
+ quiet.agent.quiet_enabled=true;CHECK(rio_app_set_watch_services_scoped(7,2,&quiet));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"22:30 – 07:00")); // old ack cannot erase later edit
+ tap(233,270,tick);CHECK(rio_app_chat_started_scoped(7,&quiet_turn));
+ CHECK(rio_app_chat_reply_scoped(7,quiet_turn,false,"","Failed"));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"22:30 – 07:00")); // failed save retains draft
+ tap(233,270,tick);CHECK(rio_app_chat_started_scoped(7,&quiet_turn));
+ CHECK(rio_app_chat_reply_scoped(7,quiet_turn,true,"action\nquiet","RIO"));
+ quiet.agent.quiet_start=1350;CHECK(rio_app_set_watch_services_scoped(7,3,&quiet));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"22:30 – 07:00"));
+ quiet.agent.quiet_enabled=false;CHECK(rio_app_set_watch_services_scoped(7,4,&quiet));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"Quiet hours · Off")); // now confirmed, follow gateway
+ // Saving a reminder is a create, not an idempotent UI toggle. A confirmed
+ // unchanged form must return to its list instead of inviting a second Save
+ // with a different request ID and creating a duplicate reminder.
+ quiet.automations={true,1,0,0,120};CHECK(rio_app_set_watch_services_scoped(7,5,&quiet));advance(30,tick);
+ action(RIO_ACT_BACK);tap(150,353,tick);tap(233,360,tick);CHECK(find_label(lv_screen_active(),"New reminder"));
+ tap(300,372,tick);CHECK(rio_app_model()->profile_busy);
+ uint32_t schedule_turn=0;CHECK(rio_app_chat_started_scoped(7,&schedule_turn));
+ CHECK(rio_app_chat_reply_scoped(7,schedule_turn,true,"action\ndaily_reminder","RIO"));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"Scheduled")&&!find_label(lv_screen_active(),"Save daily"));
+ // A newer edit in flight should remain on the form, not be discarded.
+ tap(233,360,tick);CHECK(find_label(lv_screen_active(),"New reminder"));
+ tap(300,372,tick);CHECK(rio_app_chat_started_scoped(7,&schedule_turn));
+ tap(360,188,tick);CHECK(rio_app_chat_reply_scoped(7,schedule_turn,true,"action\ndaily_reminder","RIO"));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"New reminder")&&find_label(lv_screen_active(),"Save daily"));
+ tap(300,372,tick);CHECK(rio_app_chat_started_scoped(7,&schedule_turn));
+ CHECK(rio_app_chat_reply_scoped(7,schedule_turn,false,"","Failed"));advance(60,tick);
+ CHECK(find_label(lv_screen_active(),"New reminder")&&find_label(lv_screen_active(),"Save daily"));
+ CHECK(!std::strcmp(rio_app_model()->chat_status,"Save unconfirmed; retry same"));
+ const char* reminder="action\ndaily_reminder\n600\n0\nDaily reminder\nconfirm";
+ CHECK(rio_app_profile(reminder));const auto stable=rio_app_model()->profile_action_request_id;CHECK(stable&&rio_app_chat_started_scoped(7,&schedule_turn));
+ CHECK(rio_app_chat_reply_scoped(7,schedule_turn,false,"","Lost response"));
+ CHECK(rio_app_profile("action\nweekly_reminder\n600\n0\nStudy reminder\n3\nconfirm"));const auto other=rio_app_model()->profile_action_request_id;CHECK(other&&other!=stable&&rio_app_chat_started_scoped(7,&schedule_turn));
+ CHECK(rio_app_chat_reply_scoped(7,schedule_turn,true,"action\ndaily_reminder","RIO")); // mismatched ack not success
+ CHECK(!std::strcmp(rio_app_model()->chat_status,"Save unconfirmed; retry same"));
+ CHECK(rio_app_profile(reminder)&&rio_app_model()->profile_action_request_id==stable&&rio_app_chat_started_scoped(7,&schedule_turn));
+ CHECK(rio_app_chat_reply_scoped(7,schedule_turn,true,"action\ndaily_reminder","RIO"));
+ CHECK(rio_app_profile(reminder)&&rio_app_model()->profile_action_request_id!=stable&&rio_app_chat_started_scoped(7,&schedule_turn));
+ CHECK(rio_app_chat_reply_scoped(7,schedule_turn,true,"action\ndaily_reminder","RIO"));
+ // A 412 owner watch can have a different offset from stored gateway quiet
+ // hours. Render local times and never submit a guessed UTC offset at boot.
+ rio_app_init_profile(false,RIO_PROFILE_WAVESHARE_146);CHECK(rio_app_set_service_session(hook,nullptr,true,1));CHECK(rio_app_set_utc_time(1798280640,480));
+ RioWatchServices zoned{};zoned.music_volume=255;zoned.music_position_ms=-1;zoned.agent.available=true;zoned.agent.quiet_available=true;zoned.agent.quiet_enabled=true;zoned.agent.quiet_start=1320;zoned.agent.quiet_end=420;zoned.agent.quiet_offset=0;zoned.automations={true,0,0,0,120};
+ CHECK(rio_app_set_watch_services_scoped(1,1,&zoned));action(RIO_ACT_AGENT_SETTINGS);tap(233,353,tick);tap(233,184,tick);
+ CHECK(find_label(lv_screen_active(),"06:00 – 15:00"));
+ auto count=profile_requests.size();rio_app_set_clock(nullptr,nullptr);advance(60,tick);tap(233,270,tick);
+ CHECK(profile_requests.size()==count&&!rio_app_model()->profile_busy&&find_label(lv_screen_active(),"Clock unavailable"));
+ CHECK(rio_app_set_utc_time(1798280640,480));advance(60,tick);CHECK(find_label(lv_screen_active(),"06:00 – 15:00"));
+ tap(150,218,tick);tap(233,270,tick);CHECK(profile_requests.back()=="action\nquiet\n1\n390\n900\n480\nconfirm");uint32_t zone_turn=0;CHECK(rio_app_chat_started_scoped(1,&zone_turn));
+ CHECK(rio_app_chat_reply_scoped(1,zone_turn,true,"action\nquiet","RIO"));zoned.agent.quiet_start=390;zoned.agent.quiet_end=900;
+ CHECK(rio_app_set_watch_services_scoped(1,2,&zoned));advance(60,tick);CHECK(find_label(lv_screen_active(),"06:30 – 15:00")); // mismatched offset must not acknowledge
+ zoned.agent.quiet_offset=480;CHECK(rio_app_set_watch_services_scoped(1,3,&zoned));advance(60,tick);
+ zoned.agent.quiet_start=400;CHECK(rio_app_set_watch_services_scoped(1,4,&zoned));advance(60,tick);CHECK(find_label(lv_screen_active(),"06:40 – 15:00"));
+ action(RIO_ACT_APPS);action(RIO_ACT_DETAIL,27);tap(233,360,tick);CHECK(find_label(lv_screen_active(),"New reminder"));
+ count=profile_requests.size();rio_app_set_clock(nullptr,nullptr);advance(60,tick);tap(300,372,tick);CHECK(profile_requests.size()==count&&!rio_app_model()->profile_busy&&find_label(lv_screen_active(),"Clock unavailable"));
+ CHECK(rio_app_set_utc_time(1798280640,480));advance(60,tick);tap(300,372,tick);CHECK(profile_requests.size()==count+1&&profile_requests.back().find("\n480\nDaily reminder\n")!=std::string::npos);
+ CHECK(rio_app_chat_started_scoped(1,&zone_turn));CHECK(rio_app_chat_reply_scoped(1,zone_turn,true,"action\ndaily_reminder","RIO"));advance(60,tick);
+ // A lost decision receipt cannot retire an authenticated pending proposal
+ // or silently authorize a repeat. Risky approval needs its second review again.
+ action(RIO_ACT_TASKS);auto retry_proposal=proposal(1,0);std::strcpy(retry_proposal.action,"windows.client_click");std::strcpy(retry_proposal.scope,"Visible window x=200,y=150");
+ CHECK(rio_app_set_approval_scoped(1,&retry_proposal));advance(30,tick);auto old_calls=calls.size();
+ action(RIO_ACT_APPROVE,1);action(RIO_ACT_APPROVE_CONFIRM,1);CHECK(calls.size()==old_calls+1&&rio_app_model()->approval_decision_pending);
+ auto expiry=rio_app_model()->approval.expires_in_ms;CHECK(rio_app_approval_result(1,1,false));advance(30,tick);
+ CHECK(rio_app_model()->approval_valid&&!rio_app_model()->approval_decision_pending&&rio_app_model()->approval.expires_in_ms<=expiry&&calls.size()==old_calls+1);
+ action(RIO_ACT_APPROVE_CONFIRM,1);CHECK(calls.size()==old_calls+1);action(RIO_ACT_APPROVE,1);action(RIO_ACT_APPROVE_CONFIRM,1);CHECK(calls.size()==old_calls+2&&rio_app_model()->approval_decision_pending);
+ CHECK(rio_app_revoke_approval_scoped(1,1)&&!rio_app_model()->approval_valid);CHECK(!rio_app_approval_result(1,1,true));
+ // Disconnected transport may retry only the exact action under its
+ // original identity; hard scope changes must discard that identity.
+ CHECK(rio_app_profile(reminder));const auto reconnect_id=rio_app_model()->profile_action_request_id;
+ CHECK(reconnect_id&&rio_app_model()->profile_action_origin_epoch==1&&rio_app_chat_started_scoped(1,&schedule_turn));
+ CHECK(rio_app_chat_reply_scoped(1,schedule_turn,false,"","Lost response"));
+ CHECK(rio_app_set_service_session_transport(nullptr,nullptr,false,1));
+ CHECK(rio_app_set_service_session_transport(hook,nullptr,true,2));
+ CHECK(rio_app_profile(reminder)&&rio_app_model()->profile_action_request_id==reconnect_id&&rio_app_model()->profile_action_origin_epoch==1);
+ CHECK(rio_app_chat_started_scoped(2,&schedule_turn)&&!rio_app_chat_reply_scoped(1,schedule_turn,true,"action\ndaily_reminder","RIO"));
+ CHECK(rio_app_chat_reply_scoped(2,schedule_turn,true,"action\ndaily_reminder","RIO"));
+ CHECK(rio_app_profile(reminder)&&rio_app_model()->profile_action_request_id!=reconnect_id&&rio_app_model()->profile_action_origin_epoch==2);
+ CHECK(rio_app_set_service_session(nullptr,nullptr,false,2));
+ CHECK(rio_app_set_service_session(hook,nullptr,true,3));
+ CHECK(rio_app_profile(reminder)&&rio_app_model()->profile_action_origin_epoch==3);
  std::cout<<"PASS scoped service isolation, captured IDs, pending receipts, exact approval/reject/expiry/replay, attachment pagination, real RGB565 payload, disconnect and reappearance\n";shutdown();return 0;
 }

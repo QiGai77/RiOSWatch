@@ -25,6 +25,7 @@ struct RioLocalMusicView {
  RioPlayState state;
  uint32_t position_ms,duration_ms;
  unsigned index,count;
+ bool speaker_busy; // another voice/alert owner has the shared output
 };
 bool rio_local_configure(const RioLocalTrack*,size_t,RioAudioOutput);
 void rio_local_poll(bool preempt);

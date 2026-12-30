@@ -8,6 +8,8 @@ typedef struct { uint32_t id,task_id; bool is_image; char name[72]; uint32_t siz
 typedef void (*RioServiceHook)(RioAction,uint32_t,void*);
 void rio_app_init(bool demo);
 const RioModel* rio_app_model(void);
+bool rio_app_take_reconnect_request(void);
+bool rio_app_take_notice_wake(void);
 void rio_app_dispatch(RioAction action,uint32_t value,void* ctx);
 void rio_app_tick(uint32_t elapsed_ms);
 void rio_app_set_clock(const char *hhmm,const char *date);
@@ -42,9 +44,12 @@ bool rio_app_approval_result(uint32_t epoch,uint32_t id,bool accepted);
 bool rio_app_revoke_approval_scoped(uint32_t epoch,uint32_t id);
 uint32_t rio_app_pending_request_id(uint32_t task_id);
 bool rio_app_task_action_result(uint32_t epoch,uint32_t task_id,uint32_t request_id,bool accepted);
+bool rio_app_task_action_unconfirmed(uint32_t epoch,uint32_t task_id,uint32_t request_id);
 /* RGB565 native endian, exact size width*height*2, max 160x160. Copied only
  * into the currently requested, authorized task+image ID; no arbitrary path. */
-bool rio_app_set_preview_rgb565(uint32_t epoch,uint32_t task_id,uint32_t attachment_id,uint16_t width,uint16_t height,const uint8_t* bytes,uint32_t size_bytes);
+uint32_t rio_app_preview_request_id(void);
+bool rio_app_preview_failed(uint32_t,uint32_t,uint32_t,uint32_t);
+bool rio_app_set_preview_rgb565(uint32_t epoch,uint32_t task_id,uint32_t attachment_id,uint32_t nonce,uint16_t width,uint16_t height,const uint8_t* bytes,uint32_t size_bytes);
 bool rio_app_set_conversation_active(uint32_t epoch,bool active);
 uint32_t rio_app_conversation_id(void);
 bool rio_app_end_conversation_scoped(uint32_t epoch,uint32_t conversation_id);

@@ -18,6 +18,18 @@ int main(){
  assert(!bad.connected&&!rio_phone_can_answer(&bad));
  auto old=test("");assert(!old.connected&&!rio_phone_can_hangup(&old)&&old.link_state==RIO_PHONE_LINK_UNKNOWN);
  auto connector_test=[&](const std::string& p){auto raw=base+p+"}";IdMap keys{};Watch w{};Parser parser(raw.c_str(),raw.size());assert(parser.watch(w,keys));return w.model;};
+ // Exact MCU watch parser maps a remote notice to a stable opaque wake
+ // identity even when its short-lived local UI mapping is reallocated.
+ auto notice_raw=base;const std::string empty=R"("unread":0,"items":[])";
+ auto position=notice_raw.find(empty);assert(position!=std::string::npos);
+ notice_raw.replace(position,empty.size(),R"("unread":1,"items":[{"id":"ph-fixture-a","source":"phone_notice","app":"Chat","title":"Deadline","body":"","received_at":"now","read":false}])");
+ notice_raw+="}";IdMap map_a{},map_b{};Watch wa{},wb{};
+ map_b.lookup("previous-other-id",false);
+ Parser pa(notice_raw.c_str(),notice_raw.size()),pb(notice_raw.c_str(),notice_raw.size());
+ assert(pa.watch(wa,map_a)&&pb.watch(wb,map_b)&&wa.model.notification_count==1&&wb.model.notification_count==1);
+ assert(wa.model.notifications[0].id!=wb.model.notifications[0].id);
+ assert(wa.model.notifications[0].wake_identity==wb.model.notifications[0].wake_identity&&wa.model.notifications[0].wake_identity==rio_notice_wake_identity("ph-fixture-a"));
+ assert(rio_notice_wake_identity("ph-fixture-a")!=rio_notice_wake_identity("ph-fixture-b"));
  const auto cs=connector_test(R"(,"connectors":{"github":"verified","gmail":"unverified","calendar":"reauthorize_required","drive":"not_configured","mcp":"verified"})");
  assert(cs.connectors[0]==RIO_CONNECTOR_VERIFIED&&cs.connectors[1]==RIO_CONNECTOR_UNVERIFIED&&cs.connectors[2]==RIO_CONNECTOR_REAUTHORIZE&&cs.connectors[3]==RIO_CONNECTOR_NOT_CONFIGURED&&cs.connectors[4]==RIO_CONNECTOR_VERIFIED);
  const auto unsafe=connector_test(R"(,"connectors":{"github":"connected","gmail":true,"calendar":"unavailable","drive":"verified\u0000junk"})");
@@ -42,6 +54,14 @@ int main(){
  assert(cache.count()==0&&cache.fired("0123456789abcdef0123456789abcdef"));
  assert(!cache.tick(1000,true,1798280643,true,false));
  assert(cache.replace(cue.offline_cues,true,1798280641)&&cache.count()==0); // fired revision cannot repeat
+ // A temporarily unavailable plan clears pending authority, not the bounded
+ // fired-key deduplication after the same authenticated transport recovers.
+ assert(!cache.replace({},true,1798280641));assert(!cache.count());
+ assert(cache.fired(cue.offline_cues.items[0].key));
+ assert(cache.replace(cue.offline_cues,true,1798280641)&&cache.count()==0);
+ assert(!cache.replace({},true,1798280641));
+ assert(!cache.tick(uint32_t(RIO_OFFLINE_CUE_HORIZON*1000),true,1798280642,true,false));
+ assert(!cache.fired(cue.offline_cues.items[0].key));
  cache.clear();assert(cache.replace(cue.offline_cues,true,1798280640));assert(!cache.tick(1000,true,1798280642,true,true));
  assert(!cache.fired("0123456789abcdef0123456789abcdef"));
  cache.clear();assert(cache.replace(cue.offline_cues,true,1798280640));assert(!cache.tick(60000,true,1798280642,true,false)); // monotonic lease expires despite frozen wall clock

@@ -1,5 +1,6 @@
 #include "rio_rtos_runtime.h"
 #include "rio_aod.h"
+#include "rio_alert_tone.h"
 #ifdef ARDUINO_ARCH_ESP32
 #include "rio_svg_bridge.h"
 #include "rio_miniapps_esp.h"
@@ -32,7 +33,7 @@ RioRtosConfig c{};
 std::atomic<bool> once{false},running{false},initialized{false},shutting{false};
 std::atomic<bool> gateway_started{false},voice_available{false},start_gate{false};
 std::atomic<bool> ui_exited{true},voice_exited{true},sensor_exited{true};
-std::atomic<bool> ptt_desired{false},stop_latched{false},wake_latched{false};
+std::atomic<bool> ptt_desired{false},stop_latched{false},wake_latched{false},speaker_alert_requested{false};
 std::atomic<bool> prefs_allowed{false},prefs_error{false},panel_available{false},alert_available{false},save_dirty{false};
 std::atomic<uint32_t> prefs_writes{0},clock_samples{0};
 RioDailySettings boot_settings{};
@@ -46,6 +47,7 @@ std::atomic<uint32_t> gps_command{0},gps_fixes{0},fitness_writes{0};
 std::atomic<bool> fitness_allowed{false},fitness_error{false},fitness_dirty{false};
 bool fitness_boot_valid=false;FitnessFrame fitness_ui{},fitness_worker{};
 bool applied_panel=false,last_panel_awake=true,alert_applied=false,last_vibration=false,last_sound=false;
+bool last_offline_cue=false;
 uint8_t last_brightness=0;
 std::atomic<uint32_t> ticks{0},overruns{0},drops{0},voice_count{0},sensors{0},ui_free{0},voice_free{0},sensor_free{0};
 QueueHandle_t inputq=nullptr,voiceq=nullptr,sensorq=nullptr,clockq=nullptr,settingsq=nullptr,gpsq=nullptr,fitnessq=nullptr;
@@ -126,8 +128,11 @@ void consume_voice(){
 bool clock_valid(const RioUtcSample& t){
  return t.utc_seconds>=1704067200LL&&t.utc_seconds<=4102444799LL&&t.offset_minutes>=-720&&t.offset_minutes<=840;
 }
-void consume_clock(uint32_t now){
+void consume_clock(){
  ClockView v{};if(!xQueueReceive(clockq,&v,0)||!clock_valid(v.sample))return;
+ // The sensor worker may publish while the UI is drawing. Sample monotonic
+ // time after dequeue so sampled_at can never be in our apparent future.
+ const uint32_t now=ms_tick(xTaskGetTickCount());
  auto m=rio_app_model();if(!m)return;
  int64_t utc=v.sample.utc_seconds+(now-v.sampled_at)/1000;
  if(!m->civil_time_valid||m->utc_offset_minutes!=v.sample.offset_minutes||
@@ -155,14 +160,22 @@ void fitness_ui_poll(){
     xQueueOverwrite(fitnessq,&fitness_ui);fitness_dirty=true;fitness_revision=fitness_ui.revision;
    }
  }
- rio_app_fitness_storage_status(fitness_allowed.load(),fitness_error.load());
+ rio_app_fitness_storage_status(fitness_allowed.load()&&!fitness_error.load(),fitness_error.load());
 }
 void update_outputs(uint32_t now){
  auto m=rio_app_model();if(!m)return;
  bool alert=m->alarm_ringing||m->timer_ringing;
  bool sound=alert&&!m->muted&&m->volume>0;
  bool active=m->speech_active||m->conversation_active||m->state==RIO_APPROVAL||alert||m->flashlight;
- if(active)user_activity=now;
+ // A previously authorized generic offline cue should be visible even when
+ // the idle LCD is dark. Wake once on its rising edge, silently; do not pin
+ // the display on, since the cached cue still needs gateway verification.
+ const bool offline_cue=m->offline_ringing&&!m->dnd;
+ // A fresh online completion/reminder banner also wakes the dark LCD once.
+ // Do not hold the display on while an unread item remains in the inbox.
+ const bool online_notice=rio_app_take_notice_wake();
+ if(active||(offline_cue&&!last_offline_cue)||online_notice)user_activity=now;
+ last_offline_cue=offline_cue;
  bool awake=active||!c.idle_timeout_ms||now-user_activity<c.idle_timeout_ms;
  uint8_t brightness=m->flashlight?100:m->brightness;
  if(c.enable_power_policy&&panel_available.load()){
@@ -179,7 +192,8 @@ void update_outputs(uint32_t now){
  }
  if(alert_available.load()&&(!alert_applied||alert!=last_vibration||sound!=last_sound)){
   alert_applied=true;last_vibration=alert;last_sound=sound;
-  if(!c.alert_output(c.board_ctx,sound,alert)){
+  if(c.shared_speaker_alert)speaker_alert_requested.store(sound,std::memory_order_release);
+  else if(!c.alert_output(c.board_ctx,sound,alert)){
    // Driver must guarantee outputs off on error and during cancellation.
    alert_available=false;
   }
@@ -190,7 +204,7 @@ void update_outputs(uint32_t now){
    xQueueOverwrite(settingsq,&s);save_dirty=true;ui_saved=s;ui_saved_valid=true;
   }
  }
- rio_app_set_daily_capabilities(panel_available.load(),alert_available.load(),prefs_allowed.load(),prefs_error.load());
+ rio_app_set_daily_capabilities(panel_available.load(),alert_available.load(),prefs_allowed.load()&&!prefs_error.load(),prefs_error.load());
 }
 void input_dispatch(RioInputEvent e){
  switch(e.kind){
@@ -219,7 +233,7 @@ void ui_main(void*){
  if(prefs_allowed.load()&&!rio_app_model()->onboarding_done)rio_app_dispatch(RIO_ACT_OPEN_ONBOARDING,0,nullptr);
  if(fitness_boot_valid&&!rio_app_fitness_restore(fitness_ui.record,sizeof fitness_ui.record)){fitness_allowed=false;fitness_error=true;}
  fitness_revision=rio_app_fitness_revision();
- rio_app_set_gps_sources(c.gps_sources);rio_app_fitness_storage_status(fitness_allowed.load(),fitness_error.load());
+ rio_app_set_gps_sources(c.gps_sources);rio_app_fitness_storage_status(fitness_allowed.load()&&!fitness_error.load(),fitness_error.load());
  if(c.enable_power_policy&&!rio_power_init(&power,c.power,ms_tick(xTaskGetTickCount())))c.enable_power_policy=false;
  if(c.enable_gateway)gateway_started.store(rio_esp_gateway_start(c.gateway));
  TickType_t last=xTaskGetTickCount(),wake=last;user_activity=ms_tick(last);
@@ -246,7 +260,14 @@ void ui_main(void*){
    if(wake_latched.exchange(false)){user_activity=ms_tick(now);if(c.wake)c.wake(c.sensor_ctx);}
    RioInputEvent e{};bool first_wake=c.enable_power_policy&&power.mode!=RioDisplayMode::Active;
    for(unsigned i=0;i<8&&xQueueReceive(inputq,&e,0)==pdPASS;++i){user_activity=ms_tick(now);if(!first_wake||e.kind==RioInputKind::Minus)input_dispatch(e);}
-   if(gateway_started.load())rio_esp_gateway_poll();
+   if(gateway_started.load()){
+     rio_esp_gateway_poll();
+     if(!rio_esp_gateway_worker_active())gateway_started=false;
+   }
+   // A startup/worker failure leaves the owner offline, not in a fake running
+   // state. Retry only on a deliberate reconnect request, never in a tight loop.
+   if(c.enable_gateway&&!gateway_started.load()&&rio_app_take_reconnect_request())
+     gateway_started.store(rio_esp_gateway_start(c.gateway));
    consume_voice();
    RioSensorSample sample{};if(xQueueReceive(sensorq,&sample,0)==pdPASS){
      if(sample.awake){user_activity=ms_tick(now);if(c.wake)c.wake(c.sensor_ctx);}
@@ -255,9 +276,10 @@ void ui_main(void*){
      auto clean=rio_daily::sanitize(sample.local);
      rio_app_set_local_sensors(&clean);
    }
-   // Monotonic time, not assumed delay; bounded long sleep requires BSP RTC reconciliation.
-   if(elapsed<=60000)rio_device_poll(elapsed);else rio_device_poll(0);
-   consume_clock(ms_tick(now));fitness_ui_poll();update_outputs(ms_tick(now));
+   // Monotonic elapsed drives local timers even after a long scheduler gap;
+   // graphics advancement is bounded and the BSP RTC is reconciled below.
+   if(elapsed<=60000)rio_device_poll(elapsed);else rio_device_reconcile_elapsed(elapsed);
+   consume_clock();fitness_ui_poll();update_outputs(ms_tick(now));
    ticks.fetch_add(1);ui_free.store(uxTaskGetStackHighWaterMark(nullptr));
    if(ms_tick(xTaskGetTickCount()-now)>UI_PERIOD_MS)overruns.fetch_add(1);
    // Overrun handling explicitly yields; do not spin to catch up with missed frames.
@@ -266,6 +288,7 @@ void ui_main(void*){
    vTaskDelayUntil(&wake,period(cadence));
  }
  stop_voice();gps_command.store(0);rio_aod_update(false,nullptr,0,nullptr,nullptr);
+ speaker_alert_requested=false;
  if(c.alert_output)c.alert_output(c.board_ctx,false,false);
  if(c.panel_output)c.panel_output(c.board_ctx,false,last_brightness?last_brightness:25);
  rio_esp_gateway_stop();rio_esp_gateway_bind_voice(nullptr,nullptr);
@@ -273,19 +296,30 @@ void ui_main(void*){
 }
 void voice_main(void*){
  wait_start();if(!running.load()){voice_exited=true;vTaskDelete(nullptr);return;}
+ const auto& bsp=c.voice.bsp;
+ const RioAudioOutput speaker{bsp.ctx,bsp.playback_begin,bsp.playback_write,bsp.playback_end};
+ RioAlertTone tone{};
  while(running.load()||(voice&&rio_voice_busy(voice))){
-   // BSP capture/playback callbacks MUST be bounded; the existing transport has finite TCP/TLS deadlines.
-   rio_local_poll(!running.load()||(voice&&rio_voice_busy(voice)));
-   if(voice)rio_voice_worker_poll(voice);
+   // Exactly one speaker owner. A newly requested voice turn waits until
+   // music/tone has released its channel, then starts on the next worker tick.
+   const bool voice_wait=voice&&(rio_voice_busy(voice)||ptt_desired.load(std::memory_order_acquire));
+   const bool alert=c.shared_speaker_alert&&running.load()&&!voice_wait&&speaker_alert_requested.load(std::memory_order_acquire);
+   if(!alert)tone.stop(speaker);
+   rio_local_poll(!running.load()||voice_wait||alert);
+   if(alert&&!tone.poll(true,speaker)){
+    speaker_alert_requested=false;alert_available=false;
+   }
+   if(voice&&!tone.active&&rio_local_view().state!=RioPlayState::Playing)rio_voice_worker_poll(voice);
    voice_free.store(uxTaskGetStackHighWaterMark(nullptr));
    vTaskDelay(period(VOICE_PERIOD_MS));
  }
- rio_local_shutdown();
+ tone.stop(speaker);rio_local_shutdown();
  voice_exited=true;voice_available=false;vTaskDelete(nullptr);
 }
 void sensor_main(void*){
  wait_start();if(!running.load()){sensor_exited=true;vTaskDelete(nullptr);return;}
  TickType_t wake=xTaskGetTickCount();uint32_t last=ms_tick(wake)-SENSOR_PERIOD_MS,last_gps=0;bool gps_active=false;
+ unsigned prefs_failures=0,fitness_failures=0;
  while(running.load()||!ui_exited.load()||save_dirty.load()||fitness_dirty.load()){
   bool live=running.load();uint32_t now=ms_tick(xTaskGetTickCount());
   uint32_t command=live?gps_command.load(std::memory_order_acquire):0;
@@ -302,12 +336,27 @@ void sensor_main(void*){
    last=now;RioDailySettings settings{};
    if(save_dirty.exchange(false)&&xQueueReceive(settingsq,&settings,0)==pdPASS&&prefs_allowed.load()){
     uint8_t record[RIO_DAILY_RECORD_BYTES]{};
-    if(rio_daily::prefs_encode(settings,record,sizeof record)&&c.save_settings&&c.save_settings(c.board_ctx,record,sizeof record))prefs_writes.fetch_add(1);
-    else {prefs_error=true;prefs_allowed=false;}
+    if(rio_daily::prefs_encode(settings,record,sizeof record)&&c.save_settings&&c.save_settings(c.board_ctx,record,sizeof record)){
+     prefs_writes.fetch_add(1);prefs_failures=0;prefs_error=false;
+    }else{
+     prefs_error=true;
+     // Retry only a few times at the existing sensor cadence. The queue is
+     // latest-value-only: a newer user setting must win over the failed one.
+     // Sending (not overwriting) leaves any newer queued record intact.
+     if(++prefs_failures>=3)prefs_allowed=false;
+     else{(void)xQueueSend(settingsq,&settings,0);save_dirty=true;}
+    }
    }
    if(fitness_dirty.exchange(false)&&xQueueReceive(fitnessq,&fitness_worker,0)==pdPASS&&fitness_allowed.load()){
-    if(rio_fitness::valid_record(fitness_worker.record,sizeof fitness_worker.record)&&c.save_fitness&&c.save_fitness(c.board_ctx,fitness_worker.record,sizeof fitness_worker.record))fitness_writes.fetch_add(1);
-    else {fitness_error=true;fitness_allowed=false;}
+    if(rio_fitness::valid_record(fitness_worker.record,sizeof fitness_worker.record)&&c.save_fitness&&c.save_fitness(c.board_ctx,fitness_worker.record,sizeof fitness_worker.record)){
+     fitness_writes.fetch_add(1);fitness_failures=0;fitness_error=false;
+    }else{
+     fitness_error=true;
+     // Same bounded recovery as settings, but keep the 6 KiB record in the
+     // existing static mailbox/worker buffer, never on the sensor stack.
+     if(++fitness_failures>=3)fitness_allowed=false;
+     else{(void)xQueueSend(fitnessq,&fitness_worker,0);fitness_dirty=true;}
+    }
    }
    if(live&&c.read_clock){ClockView t{};if(c.read_clock(c.board_ctx,&t.sample)&&clock_valid(t.sample)){t.sampled_at=ms_tick(xTaskGetTickCount());xQueueOverwrite(clockq,&t);clock_samples.fetch_add(1);}}
    RioSensorSample v{};if(live&&c.read_sensor&&c.read_sensor(c.sensor_ctx,&v)){if(v.battery_valid&&v.battery>100)v.battery_valid=false;xQueueOverwrite(sensorq,&v);sensors.fetch_add(1);}
@@ -324,7 +373,9 @@ bool rio_rtos_start(const RioRtosConfig& in){
  bool expected=false;if(!once.compare_exchange_strong(expected,true))return false;
  c=in;
  if(c.idle_timeout_ms>600000)c.idle_timeout_ms=600000;
- panel_available=bool(c.panel_output);alert_available=bool(c.alert_output);
+ panel_available=bool(c.panel_output);
+ c.shared_speaker_alert=c.shared_speaker_alert&&!c.alert_output&&c.voice.bsp.playback_begin&&c.voice.bsp.playback_write&&c.voice.bsp.playback_end;
+ alert_available=bool(c.alert_output)||c.shared_speaker_alert;
  c.gps_sources&=uint8_t(RIO_GPS_LOCAL|RIO_GPS_PAIRED);
  if(!c.gps_start||!c.gps_poll||!c.gps_stop)c.gps_sources&=~RIO_GPS_LOCAL;
  if(c.load_fitness&&c.save_fitness){
@@ -362,7 +413,7 @@ bool rio_rtos_start(const RioRtosConfig& in){
  const auto& speaker=c.voice.bsp;
  const bool local=rio_local_configure(c.local_tracks,c.local_track_count,
    {speaker.ctx,speaker.playback_begin,speaker.playback_write,speaker.playback_end});
- if(voice||local){
+ if(voice||local||c.shared_speaker_alert){
    voice_exited=false;
    if(xTaskCreatePinnedToCore(voice_main,"rio-voice",VOICE_STACK,nullptr,VOICE_PRIO,&voice_task,VOICE_CORE)!=pdPASS){ok=false;voice_exited=true;}
    else voice_available=(voice!=nullptr);
@@ -397,4 +448,4 @@ bool rio_rtos_board_emit(void*,RioBoardInput b){
 }
 void rio_rtos_request_stop(){if(running.load()){ptt_desired=false;stop_latched.store(true);}}
 void rio_rtos_shutdown(){shutting=true;ptt_desired=false;running.store(false);}
-RioRtosStats rio_rtos_stats(){return {ticks.load(),overruns.load(),drops.load(),voice_count.load(),sensors.load(),ui_free.load(),voice_free.load(),sensor_free.load(),initialized.load(),gateway_started.load(),voice_available.load(),shutting.load(),ui_exited.load()&&voice_exited.load()&&sensor_exited.load()&&!rio_esp_gateway_worker_active(),prefs_allowed.load(),prefs_error.load(),panel_available.load(),alert_available.load(),prefs_writes.load(),clock_samples.load(),fitness_writes.load(),gps_fixes.load(),fitness_allowed.load(),fitness_error.load()};}
+RioRtosStats rio_rtos_stats(){return {ticks.load(),overruns.load(),drops.load(),voice_count.load(),sensors.load(),ui_free.load(),voice_free.load(),sensor_free.load(),initialized.load(),gateway_started.load(),voice_available.load(),shutting.load(),ui_exited.load()&&voice_exited.load()&&sensor_exited.load()&&!rio_esp_gateway_worker_active(),prefs_allowed.load()&&!prefs_error.load(),prefs_error.load(),panel_available.load(),alert_available.load(),prefs_writes.load(),clock_samples.load(),fitness_writes.load(),gps_fixes.load(),fitness_allowed.load()&&!fitness_error.load(),fitness_error.load()};}

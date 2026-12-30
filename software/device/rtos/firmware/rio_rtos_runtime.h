@@ -64,6 +64,7 @@ struct RioRtosConfig {
  bool (*svg_asset_read)(uint32_t,uint8_t*,size_t,void*)=nullptr; // board-provisioned read-only pack
  void* svg_asset_ctx=nullptr;
  size_t svg_asset_bytes=0;
+ bool shared_speaker_alert=false; // optional generated tone on worker-owned I2S, no haptic
 
 };
 struct RioRtosStats {
