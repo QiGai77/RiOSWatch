@@ -119,12 +119,13 @@ public final class MainActivity extends Activity {
     private void refresh(){
         if(!resumed)return;PhoneSession s=PhoneSyncService.session;boolean active=s!=null&&s.isActive();
         start.setEnabled(!active);state.setText(active?s.status():PhoneSyncService.lastStop.display());
-        StringBuilder sig=new StringBuilder(active?"active":"off");
-        if(active)for(PhoneSession.NoticeRef ref:s.notices())sig.append(ref.id);
-        if(active)sig.append(s.commands().toString());
+        boolean ready=active&&s.ready();
+        StringBuilder sig=new StringBuilder(ready?"ready":active?"connecting":"off");
+        if(ready)for(PhoneSession.NoticeRef ref:s.notices())sig.append(ref.id);
+        if(ready)sig.append(s.commands().toString());
         if(!rendered.equals(sig.toString())){
             rendered=sig.toString();items.removeAllViews();
-            if(active){
+            if(ready){
                 text(items,"已选通知（仅此次会话）",18);
                 for(PhoneSession.NoticeRef ref:s.notices()){
                     button(items,ref.pkg+" · 选择单条正文",()->{

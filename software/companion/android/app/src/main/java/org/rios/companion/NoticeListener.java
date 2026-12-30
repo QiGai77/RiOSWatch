@@ -9,8 +9,13 @@ import android.service.notification.StatusBarNotification;
 public final class NoticeListener extends NotificationListenerService {
     static volatile NoticeListener current;
     @Override public void onListenerConnected(){current=this;}
-    @Override public void onListenerDisconnected(){if(current==this)current=null;PhoneSession s=PhoneSyncService.session;if(s!=null&&s.needsListener())s.stop();}
-    @Override public void onDestroy(){if(current==this)current=null;super.onDestroy();}
+    private void endCurrentListener(){
+        if(current!=this)return; // a late callback cannot stop a replacement listener
+        current=null;
+        PhoneSession s=PhoneSyncService.session;if(s!=null&&s.needsListener())s.stop(PhoneStopReason.PERMISSION);
+    }
+    @Override public void onListenerDisconnected(){endCurrentListener();}
+    @Override public void onDestroy(){endCurrentListener();super.onDestroy();}
     @Override public void onNotificationPosted(StatusBarNotification sbn){
         PhoneSession s=PhoneSyncService.session;if(s!=null&&allowed(sbn,s))s.postNotice(sbn.getKey(),sbn.getPackageName());
     }
@@ -22,6 +27,18 @@ public final class NoticeListener extends NotificationListenerService {
         if(n==null||!s.allowsPackage(n.getPackageName())||!Process.myUserHandle().equals(n.getUser()))return false;
         Notification a=n.getNotification();
         return a!=null&&a.visibility!=Notification.VISIBILITY_SECRET&&!Notification.CATEGORY_CALL.equals(a.category)&&!Notification.CATEGORY_SYSTEM.equals(a.category);
+    }
+    /** Only query keys observed during this lease; never enumerate old notifications or read their text. */
+    java.util.Set<String> activeKeys(java.util.List<PhoneSession.NoticeRef> refs,PhoneSession s){
+        try{
+            java.util.Map<String,String> known=new java.util.HashMap<>();
+            for(PhoneSession.NoticeRef ref:refs)known.put(ref.key,ref.pkg);
+            java.util.Set<String> active=new java.util.HashSet<>();
+            StatusBarNotification[] rows=getActiveNotifications(known.keySet().toArray(new String[0]));
+            if(rows==null)return null;
+            for(StatusBarNotification row:rows)if(allowed(row,s)&&row.getPackageName().equals(known.get(row.getKey())))active.add(row.getKey());
+            return active;
+        }catch(RuntimeException e){return null;}
     }
     /** Read only the explicitly selected still-active notification after the owner opens preview. */
     String[] preview(PhoneSession.NoticeRef ref,PhoneSession s){

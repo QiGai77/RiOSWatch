@@ -4,6 +4,8 @@ import android.app.NotificationManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -27,17 +29,37 @@ final class PhoneSession {
             endpoint=ep;this.pin=pin;this.setup=setup;packages=Set.copyOf(pkgs);mediaPackage=media;this.details=details;this.calls=calls;callControl=ctrl;this.renewable=renewable;
         }
     }
-    static final class NoticeRef {final String key,pkg,id;NoticeRef(String k,String p){key=k;pkg=p;id=randomId();}}
+    static final class NoticeRef {
+        final String key,pkg,id;final long observedAt=SystemClock.elapsedRealtime();
+        boolean announced;
+        NoticeRef(String k,String p){key=k;pkg=p;id=randomId();}
+    }
+    static final class Receipt {
+        final String id,digest;String observed;boolean needsCheck;
+        Receipt(JSONObject p){id=p.optString("id");digest=p.optString("digest");}
+    }
     private final PhoneSyncService service;
     private Config initial;
     private final Set<String> packages;
     private final String mediaPackage;
     private final boolean calls,callControl;
     private final MediaLink media;
-    private final ScheduledExecutorService io=Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledThreadPoolExecutor io=new ScheduledThreadPoolExecutor(1);
     private final Handler main=new Handler(Looper.getMainLooper());
     private final AtomicInteger waiting=new AtomicInteger();
     private final Map<String,NoticeRef> notices=new LinkedHashMap<>();
+    private final Map<String,NoticeRef> removals=new LinkedHashMap<>();
+    private final ReconnectPolicy reconnect=new ReconnectPolicy();
+    private ScheduledFuture<?> nextPoll;
+    private ConnectivityManager network;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private volatile boolean noticeSyncNeeded=false;
+    private volatile boolean reconnectProtocol=false;
+    private volatile long connectionGeneration=0;
+    // Receipt state is owned by the serial worker. An Android action is never
+    // repeated from recovery; only its already-observed status can be reported.
+    private Receipt receipt;
+    private boolean resultUnconfirmed=false;
     private volatile boolean active=true,paired=false;
     private volatile PhoneLease lease;
     private volatile JSONArray commands=new JSONArray();
@@ -47,6 +69,9 @@ final class PhoneSession {
     private Call currentCall;private String callId,teleId;
     private String lastMedia="",lastCall="";
     PhoneSession(PhoneSyncService s,Config config){
+        io.setRemoveOnCancelPolicy(true);
+        io.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        io.setContinueExistingPeriodicTasksAfterShutdownPolicy(false);
         service=s;initial=config;packages=config.packages;mediaPackage=config.mediaPackage;calls=config.calls;callControl=config.callControl;
         media=mediaPackage==null?null:new MediaLink(s,mediaPackage,config.details);
     }
@@ -62,8 +87,9 @@ final class PhoneSession {
     }
     static boolean sensitive(String s){return java.util.regex.Pattern.compile("(?i)(verification code|one.time password|\\botp\\b|验证码|校验码|动态码|安全码)").matcher(s).find();}
     boolean isActive(){return active;}
-    boolean ready(){PhoneLease l=lease;return active&&paired&&l!=null&&l.active(SystemClock.elapsedRealtime());}
-    boolean allowsPackage(String p){return ready()&&packages.contains(p);}
+    private boolean leaseAlive(){PhoneLease l=lease;return active&&paired&&l!=null&&l.active(SystemClock.elapsedRealtime());}
+    boolean ready(){return leaseAlive()&&reconnect.online();}
+    boolean allowsPackage(String p){return leaseAlive()&&packages.contains(p);}
     boolean needsListener(){return !packages.isEmpty()||mediaPackage!=null;}
     String status(){return status;}
     List<NoticeRef> notices(){synchronized(notices){return new ArrayList<>(notices.values());}}
@@ -90,8 +116,8 @@ final class PhoneSession {
                 lease=new PhoneLease(began,r.getInt("expires_in"),granted,r.optInt("absolute_expires_in",r.getInt("expires_in")));
                 if(!lease.active(SystemClock.elapsedRealtime()))throw new SecurityException("Expired pairing");
                 if(!active){transport.close();return;}
-                paired=true;status=granted?"已连接 · 可见同步/自动续期":"已连接 · 15 分钟内可见同步";
-                io.scheduleWithFixedDelay(this::poll,0,2,TimeUnit.SECONDS);
+                reconnectProtocol=r.optInt("reconnect_version",0)==1;
+                paired=true;connectedStatus();watchNetwork();schedulePoll(0);
             }catch(Exception e){stop(PhoneStopReason.PAIR_FAILED);}
         });
     }
@@ -101,21 +127,135 @@ final class PhoneSession {
         if(needsListener()&&!n.isNotificationListenerAccessGranted(new ComponentName(service,NoticeListener.class)))return false;
         return !calls||service.checkSelfPermission(Manifest.permission.READ_PHONE_STATE)==PackageManager.PERMISSION_GRANTED;
     }
+    private void connectedStatus(){
+        status=resultUnconfirmed?"已连接 · 上次操作结果待核对":"已连接 · 可见同步";
+    }
+    private synchronized void schedulePoll(long delay){
+        if(!active)return;
+        if(nextPoll!=null)nextPoll.cancel(false);
+        try{nextPoll=io.schedule(this::poll,delay,TimeUnit.MILLISECONDS);}
+        catch(RejectedExecutionException ignored){}
+    }
+    private synchronized void watchNetwork(){
+        if(!active)return;
+        try{
+            network=service.getSystemService(ConnectivityManager.class);
+            if(network==null)return;
+            networkCallback=new ConnectivityManager.NetworkCallback(){
+                @Override public void onAvailable(Network n){
+                    try{io.execute(()->{
+                        PhoneLease l=lease;long now=SystemClock.elapsedRealtime();
+                        if(active&&l!=null&&reconnect.canProbe(now,l.remaining(now)))schedulePoll(0);
+                    });}catch(RejectedExecutionException ignored){}
+                }
+            };
+            network.registerDefaultNetworkCallback(networkCallback);
+        }catch(RuntimeException e){networkCallback=null;}
+    }
+    private void handleFailure(Exception e){
+        if(!active)return;
+        TransportFailure failure=TransportFailure.classify(e);
+        if(!failure.retryable()){
+            stop(failure.kind==TransportFailure.Kind.UNAUTHORIZED?PhoneStopReason.REPAIR_REQUIRED:
+                failure.kind==TransportFailure.Kind.FORBIDDEN?PhoneStopReason.REVOKED:
+                failure.kind==TransportFailure.Kind.TLS?PhoneStopReason.CERTIFICATE_CHANGED:PhoneStopReason.CONNECTION_LOST);
+            return;
+        }
+        PhoneLease l=lease;long now=SystemClock.elapsedRealtime();
+        if(l==null||!l.active(now)){stop(PhoneStopReason.LEASE_EXPIRED);return;}
+        long delay=reconnect.failed(now,l.remaining(now),failure,ThreadLocalRandom.current().nextInt(251));
+        if(delay==ReconnectPolicy.STOP){stop(resultUnconfirmed?PhoneStopReason.RESULT_UNCONFIRMED:PhoneStopReason.CONNECTION_LOST);return;}
+        connectionGeneration++;
+        commands=new JSONArray();lastMedia="";lastCall="";noticeSyncNeeded=true;
+        status="正在重连 · "+((delay+999)/1000)+" 秒后探测";
+        schedulePoll(delay);
+    }
+    private boolean stillLive(){
+        if(leaseAlive())return true;
+        if(active)stop(PhoneStopReason.LEASE_EXPIRED);
+        return false;
+    }
     private void poll(){
-        if(!ready()){stop(PhoneStopReason.LEASE_EXPIRED);return;}
+        if(!stillLive())return;
         if(!permissionsOk()){stop(PhoneStopReason.PERMISSION);return;}
         try{
+            boolean recovering=reconnect.recovering();
+            if(recovering&&reconnect.expired(SystemClock.elapsedRealtime(),lease.remaining(SystemClock.elapsedRealtime()))){
+                stop(resultUnconfirmed?PhoneStopReason.RESULT_UNCONFIRMED:PhoneStopReason.CONNECTION_LOST);return;
+            }
+            // Probe only the original authenticated lease. A new pairing is
+            // never initiated from a timer or Android connectivity callback.
+            if(recovering){transport.request("/v1/phone/commands",null);if(!stillLive())return;}
             PhoneLease l=lease;
             long began=SystemClock.elapsedRealtime();
             if(l!=null&&l.shouldRenew(began)){
                 JSONObject renewal=transport.request("/v1/phone/renew",new JSONObject());
+                if(!stillLive())return;
                 l.renew(began,renewal.getInt("expires_in"),renewal.getInt("absolute_expires_in"));
-                if(!ready()){stop(PhoneStopReason.LEASE_EXPIRED);return;}
+                if(!stillLive())return;
             }
-            if(calls){JSONObject c=callSnapshot();String text=c.toString();if(!text.equals(lastCall)){transport.request("/v1/phone/event",c);lastCall=text;}}
-            if(media!=null){JSONObject m=media.snapshot();String text=m.toString();if(!text.equals(lastMedia)){transport.request("/v1/phone/event",m);lastMedia=text;}}
-            JSONObject response=transport.request("/v1/phone/commands",null);commands=response.getJSONArray("commands");
-        }catch(Exception e){stop(PhoneStopReason.CONNECTION_LOST);}
+            if(calls){JSONObject c=callSnapshot();String text=c.toString();if(!text.equals(lastCall)){transport.request("/v1/phone/event",c);if(!stillLive())return;lastCall=text;}}
+            if(media!=null){JSONObject m=media.snapshot();String text=m.toString();if(!text.equals(lastMedia)){transport.request("/v1/phone/event",m);if(!stillLive())return;lastMedia=text;}}
+            if(noticeSyncNeeded){if(!reconcileNotices()){schedulePoll(1000);return;}if(!stillLive())return;}
+            if(receipt!=null&&receipt.needsCheck){reconcileReceipt();if(!stillLive())return;}
+            JSONObject response=transport.request("/v1/phone/commands",null);
+            if(!stillLive())return;
+            synchronized(this){
+                if(!active)return;
+                commands=response.getJSONArray("commands");reconnect.connected();connectedStatus();schedulePoll(2000);
+            }
+        }catch(Exception e){handleFailure(e);}
+    }
+    private boolean reconcileNotices()throws Exception{
+        // Clear before fetching so notification callbacks during this fetch
+        // can request another pass rather than being silently overwritten.
+        noticeSyncNeeded=false;
+        List<NoticeRef> refs=notices();
+        NoticeListener listener=NoticeListener.current;
+        Set<String> known=refs.isEmpty()?Collections.emptySet():listener==null?null:listener.activeKeys(refs,this);
+        if(known==null)throw new SecurityException("Notification listener unavailable");
+        long now=SystemClock.elapsedRealtime();JSONArray rows=new JSONArray();
+        synchronized(notices){
+            for(NoticeRef ref:refs)if(notices.get(ref.key)==ref){
+                if(!known.contains(ref.key)||now-ref.observedAt>=120_000){
+                    notices.remove(ref.key);removals.put(ref.id,ref);
+                }else if(reconnectProtocol)rows.put(json("id",ref.id,"package",ref.pkg));
+                else if(!ref.announced){notices.remove(ref.key);removals.put(ref.id,ref);}
+            }
+            // If callbacks changed the map since the snapshot, do not accidentally
+            // remove a newer event at the gateway; take another bounded snapshot.
+            if(reconnectProtocol&&rows.length()!=notices.size()){noticeSyncNeeded=true;return false;}
+        }
+        if(!stillLive())return false;
+        if(reconnectProtocol){
+            transport.request("/v1/phone/event",json("kind","notice_sync","items",rows));
+            synchronized(notices){for(NoticeRef ref:refs)if(notices.get(ref.key)==ref)ref.announced=true;removals.clear();}
+        }else{
+            // Old gateways do not support snapshot repair. Exact ID removal is
+            // safe; never resend potentially accepted metadata/body to them.
+            List<NoticeRef> old;synchronized(notices){old=new ArrayList<>(removals.values());}
+            for(NoticeRef ref:old){if(!stillLive())return false;transport.request("/v1/phone/event",json("kind","notice_remove","id",ref.id,"package",ref.pkg));synchronized(notices){removals.remove(ref.id);}}
+        }
+        return !noticeSyncNeeded;
+    }
+    private void reconcileReceipt()throws Exception{
+        Receipt r=receipt;if(r==null)return;
+        if(!reconnectProtocol){resultUnconfirmed=true;receipt=null;return;}
+        JSONObject observed;
+        try{observed=transport.commandStatus(r.id,r.digest).getJSONObject("command");}
+        catch(TransportFailure e){if(e.httpStatus==409||e.httpStatus==404){resultUnconfirmed=true;receipt=null;return;}throw e;}
+        if(!r.id.equals(observed.getString("id"))||!r.digest.equals(observed.getString("digest")))throw new SecurityException("Receipt identity mismatch");
+        String remote=observed.getString("status");
+        if("claimed".equals(remote)){
+            if(r.observed!=null&&stillLive()){
+                // Send exactly the previously recorded result, not another claim or action.
+                transport.request("/v1/phone/result",json("id",r.id,"digest",r.digest,"status",r.observed));
+                receipt=null;resultUnconfirmed=false;
+            }else resultUnconfirmed=true; // lost claim: no action was authorized locally
+        }else{
+            resultUnconfirmed="expired".equals(remote)||"unconfirmed".equals(remote)||(r.observed!=null&&!r.observed.equals(remote));
+            receipt=null;
+        }
     }
     private synchronized JSONObject callSnapshot(){
         Call c=callControl?WearCallService.exact(service):null;String state=WearCallService.state(c);
@@ -131,15 +271,18 @@ final class PhoneSession {
     void postNotice(String key,String pkg){
         if(!allowsPackage(pkg)||key==null)return;NoticeRef ref;
         synchronized(notices){
-            if(notices.containsKey(key))return; // no duplicate or history replay
-            if(notices.size()>=16)notices.remove(notices.keySet().iterator().next());
+            if(notices.containsKey(key))return;
+            if(notices.size()>=16){
+                NoticeRef old=notices.remove(notices.keySet().iterator().next());
+                removals.put(old.id,old);noticeSyncNeeded=true;
+            }
             ref=new NoticeRef(key,pkg);notices.put(key,ref);
         }
         send(json("kind","notice","package",pkg,"id",ref.id,"mode","metadata"));
     }
     void removeNotice(String key){
-        NoticeRef r; synchronized(notices){r=notices.remove(key);}
-        if(r!=null&&ready())send(json("kind","notice_remove","package",r.pkg,"id",r.id));
+        NoticeRef r; synchronized(notices){r=notices.remove(key);if(r!=null)removals.put(r.id,r);}
+        if(r!=null&&leaseAlive())send(json("kind","notice_remove","package",r.pkg,"id",r.id));
     }
     String[] preview(NoticeRef n){
         NoticeListener l=NoticeListener.current;
@@ -154,43 +297,84 @@ final class PhoneSession {
         send(json("kind","notice","package",ref.pkg,"id",ref.id,"mode","selected","title",title,"body",body,"selected",true));return true;
     }
     private void send(JSONObject event){
-        if(!ready())return;
-        if(waiting.incrementAndGet()>32){waiting.decrementAndGet();stop(PhoneStopReason.OVERLOAD);return;}
-        try{io.execute(()->{try{if(ready()&&permissionsOk())transport.request("/v1/phone/event",event);}
-            catch(Exception e){stop(PhoneStopReason.CONNECTION_LOST);}finally{waiting.decrementAndGet();}});}
-        catch(RejectedExecutionException e){waiting.decrementAndGet();}
+        if(!leaseAlive())return;
+        synchronized(notices){
+            if(removals.size()>32){
+                if(reconnectProtocol){removals.clear();noticeSyncNeeded=true;}
+                else{stop(PhoneStopReason.OVERLOAD);return;}
+            }
+        }
+        if(!ready()){noticeSyncNeeded=true;return;}
+        if(waiting.incrementAndGet()>32){
+            waiting.decrementAndGet();
+            if(reconnectProtocol){noticeSyncNeeded=true;return;}
+            stop(PhoneStopReason.OVERLOAD);return;
+        }
+        try{io.execute(()->{
+            try{
+                if(!ready()||!permissionsOk()){noticeSyncNeeded=true;return;}
+                boolean metadata="notice".equals(event.optString("kind"));
+                if(metadata){
+                    // A delayed metadata event cannot publish a removed key.
+                    synchronized(notices){if(notices.values().stream().noneMatch(n->n.id.equals(event.optString("id"))))return;}
+                }
+                transport.request("/v1/phone/event",event);
+                synchronized(notices){
+                    if(metadata){for(NoticeRef r:notices.values())if(r.id.equals(event.optString("id")))r.announced=true;}
+                    else removals.remove(event.optString("id"));
+                }
+            }catch(Exception e){noticeSyncNeeded=true;handleFailure(e);}
+            finally{waiting.decrementAndGet();}
+        });}catch(RejectedExecutionException e){waiting.decrementAndGet();}
     }
     void confirm(JSONObject proposal,boolean approve,BooleanSupplier visible){
         if(!ready()||!visible.getAsBoolean())return;
         try{io.execute(()->{
             try{
-                if(!ready()||!visible.getAsBoolean())return;
+                if(!ready()||!visible.getAsBoolean()||receipt!=null)return;
+                receipt=new Receipt(proposal);
                 JSONObject reply=transport.request("/v1/phone/claim",json("id",proposal.getString("id"),"digest",proposal.getString("digest"),"decision",approve?"approve":"reject"));
-                if(!approve)return;
+                if(!approve){receipt=null;return;}
                 JSONObject c=reply.getJSONObject("command");
                 if(!"claimed".equals(c.getString("status"))||!proposal.getString("digest").equals(c.getString("digest"))||!proposal.getString("id").equals(c.getString("id"))||!proposal.getString("action").equals(c.getString("action"))||!proposal.getString("target_id").equals(c.getString("target_id"))||!proposal.getString("app").equals(c.getString("app"))||!proposal.optString("value").equals(c.optString("value")))throw new SecurityException("Changed command");
+                final Receipt claimed=receipt;
+                final long approvedGeneration=connectionGeneration;
                 main.post(()->{
                     String result="stale";
-                    // The local human must still be at the UI; never dispatch from
-                    // the network poller or when the phone loses visible focus.
-                    if(ready()&&permissionsOk()&&visible.getAsBoolean()){
-                        String action=c.optString("action");
-                        if(action.startsWith("call.")){
-                            Call expected;synchronized(this){expected=Objects.equals(callId,c.optString("target_id"))?currentCall:null;}
-                            result=expected!=null?WearCallService.execute(service,expected,action):"stale";
-                        }else if(action.startsWith("media.")&&media!=null)result=media.execute(c);else result="unsupported";
+                    // No command execution from recovery or when visible focus/lease is lost.
+                    synchronized(this){
+                        if(ready()&&connectionGeneration==approvedGeneration&&permissionsOk()&&visible.getAsBoolean()){
+                            String action=c.optString("action");
+                            if(action.startsWith("call.")){
+                                Call expected=Objects.equals(callId,c.optString("target_id"))?currentCall:null;
+                                result=expected!=null?WearCallService.execute(service,expected,action):"stale";
+                            }else if(action.startsWith("media.")&&media!=null)result=media.execute(c);else result="unsupported";
+                        }
                     }
                     String observed=result;
-                    try{io.execute(()->{try{if(ready())transport.request("/v1/phone/result",json("id",c.optString("id"),"digest",c.optString("digest"),"status",observed));}
-                        catch(Exception e){stop(PhoneStopReason.RESULT_UNCONFIRMED);}});}catch(RejectedExecutionException ignored){}
+                    try{io.execute(()->{
+                        if(!active||receipt!=claimed)return;
+                        claimed.observed=observed;
+                        if(!ready()){claimed.needsCheck=true;resultUnconfirmed=true;return;}
+                        try{transport.request("/v1/phone/result",json("id",claimed.id,"digest",claimed.digest,"status",observed));receipt=null;resultUnconfirmed=false;}
+                        catch(Exception e){claimed.needsCheck=true;resultUnconfirmed=true;handleFailure(e);}
+                    });}catch(RejectedExecutionException ignored){}
                 });
-            }catch(Exception e){status="审批过期或连接失败";} // no automatic retry of claim/action
+            }catch(Exception e){
+                TransportFailure failure=TransportFailure.classify(e);
+                if(failure.httpStatus==409){receipt=null;status="审批已过期，请重新查看";}
+                else{if(receipt!=null)receipt.needsCheck=true;resultUnconfirmed=true;handleFailure(failure);}
+            }
         });}catch(RejectedExecutionException ignored){}
     }
     void stop(){stop(PhoneStopReason.USER);}
     void stop(PhoneStopReason reason){
-        synchronized(this){if(!active)return;status=reason.text;active=false;paired=false;initial=null;lease=null;currentCall=null;callId=null;teleId=null;commands=new JSONArray();}
-        synchronized(notices){notices.clear();}
+        synchronized(this){if(!active)return;status=reason.text;active=false;paired=false;initial=null;lease=null;currentCall=null;callId=null;teleId=null;commands=new JSONArray();
+            connectionGeneration++;reconnect.stop();if(nextPoll!=null)nextPoll.cancel(false);
+            if(network!=null&&networkCallback!=null)try{network.unregisterNetworkCallback(networkCallback);}catch(RuntimeException ignored){}
+            networkCallback=null;
+        }
+        synchronized(notices){notices.clear();removals.clear();}
         if(media!=null)media.clear();
         if(telephony!=null&&callback!=null)try{telephony.unregisterTelephonyCallback(callback);}catch(RuntimeException ignored){}
         try{io.execute(()->{if(transport!=null)transport.close();});}catch(RejectedExecutionException ignored){}

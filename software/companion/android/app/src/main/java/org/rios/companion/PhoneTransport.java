@@ -57,28 +57,33 @@ final class PhoneTransport {
     }
     JSONObject requestRelay(String path,JSONObject body,String watchToken)throws Exception{
         if(token==null||session==null||!WatchRelayPolicy.isAllowedRelayPath(path)||!WatchRelayPolicy.isValidWatchToken(watchToken))throw new SecurityException("Relay scope blocked");
-        return send(path,body,watchToken);
+        return send(path,body,watchToken,null);
     }
     JSONObject request(String path,JSONObject body)throws Exception{
         if(token==null||!path.matches("/v1/phone/(pair|event|commands|claim|result|renew|close)"))throw new SecurityException("Scope blocked");
-        return send(path,body,null);
+        return send(path,body,null,null);
     }
-    private JSONObject send(String path,JSONObject body,String watchToken)throws Exception{
+    JSONObject commandStatus(String id,String digest)throws Exception{
+        if(token==null||session==null||!id.matches("[0-9a-f]{24}")||!digest.matches("[0-9a-f]{64}"))throw new SecurityException("Command status scope");
+        return send("/v1/phone/commands/"+id+"/status",null,null,digest);
+    }
+    private JSONObject send(String path,JSONObject body,String watchToken,String commandDigest)throws Exception{
         HttpsURLConnection c=(HttpsURLConnection)endpoint.resolve(path).toURL().openConnection(Proxy.NO_PROXY);
         c.setSSLSocketFactory(sockets); // retain platform default hostname verifier
         c.setInstanceFollowRedirects(false);c.setConnectTimeout(5000);c.setReadTimeout(5000);
         c.setUseCaches(false);c.setRequestProperty("Authorization","Bearer "+token);if(session!=null)c.setRequestProperty("X-RIO-Phone-Session",session);
         if(watchToken!=null)c.setRequestProperty("X-RIO-Watch-Auth","Bearer "+watchToken);
+        if(commandDigest!=null)c.setRequestProperty("X-RIO-Command-Digest",commandDigest);
         try{
             if(body!=null){byte[] bytes=body.toString().getBytes(StandardCharsets.UTF_8);if(!WatchRelayPolicy.isValidPayloadSize(bytes.length))throw new IllegalArgumentException("Request size");
                 c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");c.setFixedLengthStreamingMode(bytes.length);
                 try(java.io.OutputStream o=c.getOutputStream()){o.write(bytes);}}
             int code=c.getResponseCode();
-            if(code!=200&&code!=202)throw new java.io.IOException("Gateway rejected request");
+            if(code!=200&&code!=202)throw TransportFailure.http(code,c.getHeaderField("Retry-After"));
             ByteArrayOutputStream out=new ByteArrayOutputStream();
-            try(InputStream in=c.getInputStream()){byte[] b=new byte[4096];for(int n;(n=in.read(b))!=-1;){if(out.size()+n>32768)throw new java.io.IOException("Response size");out.write(b,0,n);}}
-            JSONObject r=new JSONObject(out.toString("UTF-8"));if(!r.getBoolean("ok"))throw new java.io.IOException("Gateway rejected request");return r;
-        }finally{c.disconnect();}
+            try(InputStream in=c.getInputStream()){byte[] b=new byte[4096];for(int n;(n=in.read(b))!=-1;){if(out.size()+n>32768)throw new TransportFailure(TransportFailure.Kind.PROTOCOL,0,0);out.write(b,0,n);}}
+            JSONObject r=new JSONObject(out.toString("UTF-8"));if(!r.getBoolean("ok"))throw new TransportFailure(TransportFailure.Kind.PROTOCOL,0,0);return r;
+        }catch(Exception e){throw TransportFailure.classify(e);}finally{c.disconnect();}
     }
     void close(){try{if(session!=null)request("/v1/phone/close",new JSONObject());}catch(Exception ignored){}finally{token=null;session=null;}}
 }
