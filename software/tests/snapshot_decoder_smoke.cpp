@@ -45,6 +45,45 @@ int main() {
     }
     const auto empty = snapshot("20", "files", "");
     CHECK(!host_decode(empty, host) && !mcu_decode(empty, mcu));
-    std::puts("PASS Host/MCU production decoder parity: numeric bounds, task kind and required title");
+    // The MCU refuses invalid attachment identities and over-budget downloads.
+    // The desktop/native simulator must enforce the same contract.
+    auto attachment_wire = [&](const char* name, const char* size) {
+        auto wire = snapshot("20");
+        const std::string item = std::string(R"([{"id":7,"task_id":7,"is_image":false,"name":")")
+            + name + R"(","size":)" + size + "}]";
+        wire.replace(wire.find("[]"), 2, item);
+        return wire;
+    };
+    CHECK(host_decode(attachment_wire("fixture.txt", "8388608"), host)
+          && mcu_decode(attachment_wire("fixture.txt", "8388608"), mcu));
+    for (const auto& invalid : {attachment_wire("", "1"), attachment_wire("fixture.txt", "8388609")}) {
+        CHECK(!host_decode(invalid, host) && !mcu_decode(invalid, mcu));
+    }
+
+    auto proposal_wire = [&](const char* action, const char* scope, const char* ttl) {
+        auto wire = snapshot("20");
+        const std::string item = std::string(R"({"id":2,"session_epoch":77,"state":"pending","action":")")
+            + action + R"(","scope":")" + scope + R"(","digest":")" + std::string(64, 'a')
+            + R"(","expires_in_ms":)" + ttl + "}";
+        wire.replace(wire.rfind("null"), 4, item);
+        return wire;
+    };
+    CHECK(host_decode(proposal_wire("hash", "fixture.txt", "12"), host)
+          && mcu_decode(proposal_wire("hash", "fixture.txt", "12"), mcu));
+    CHECK(host.proposal.has_value() && mcu.has_proposal);
+    // A pending server proposal can round down to zero milliseconds right
+    // before expiry. Drop the approval, not the entire authenticated snapshot.
+    CHECK(host_decode(proposal_wire("hash", "fixture.txt", "0"), host)
+          && mcu_decode(proposal_wire("hash", "fixture.txt", "0"), mcu));
+    CHECK(!host.proposal.has_value() && !mcu.has_proposal);
+    CHECK(host.tasks.size()==1 && mcu.count==1);
+    for (const auto& invalid : {proposal_wire("", "fixture.txt", "12"), proposal_wire("hash", "", "12")}) {
+        CHECK(!host_decode(invalid, host) && !mcu_decode(invalid, mcu));
+    }
+    for (const char* invalid : {R"(bad\ntitle)", R"(bad\u007ftitle)"}) {
+        auto wire = snapshot("20", "files", invalid);
+        CHECK(!host_decode(wire, host) && !mcu_decode(wire, mcu));
+    }
+    std::puts("PASS Host/MCU production decoder parity: task, attachment and approval bounds");
     return 0;
 }

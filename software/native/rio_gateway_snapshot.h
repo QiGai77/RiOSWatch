@@ -12,7 +12,9 @@ using json = nlohmann::json;
 template<size_t N> bool text_field(char (&dst)[N],const json& v){
     if(!v.is_string()) return false;
     const auto& s=v.get_ref<const std::string&>();
-    if(s.size()>=N||s.find('\0')!=std::string::npos)return false;
+    if(s.size()>=N)return false;
+    // Snapshot fields are single-line wire text, matching the ESP32 decoder.
+    for(unsigned char c:s)if(c<32||c==127)return false;
     std::memcpy(dst,s.data(),s.size());dst[s.size()]=0;return true;
 }
 uint32_t u32(const json& v);
