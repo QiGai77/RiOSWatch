@@ -5,17 +5,12 @@ import argparse
 import copy
 import hashlib
 import hmac
-import ipaddress
-import json
 import os
-import re
 import secrets
-import sqlite3
 import ssl
 import sys
 import threading
 import time
-import unicodedata
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -27,109 +22,24 @@ from services.watch_services import ServiceError
 
 register_gateway_module(__name__, "phone_link")
 
-SESSION_TTL = 900
-ABSOLUTE_TTL = 6 * 3600
-PAIR_TTL = 300
-HEARTBEAT_TTL = 25
-NOTICE_TTL = 120
-COMMAND_TTL = 30
-
-ID = re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
-PKG = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+\Z")
-NOTICE_ID = re.compile(r"[0-9a-f]{24}\Z")
-RELAY_ASYNC_RE = re.compile(r"/v1/phone/relay/plan/async/([A-Za-z0-9_.-]{1,80})\Z")
-SENSITIVE_RE = re.compile(r"(?i)(verification code|one.time password|\botp\b|验证码|校验码|动态码|安全码)")
-
-MEDIA = {"media.play", "media.pause", "media.next", "media.previous", "media.stop", "media.volume"}
-CALL = {"call.answer", "call.hangup"}
-CALL_STATES = ("idle", "ringing", "active", "held", "dialing", "unavailable")
-MEDIA_STATES = ("playing", "paused", "stopped", "unavailable")
-RELAY_EXACT_PATHS = ("/v1/phone/relay/snapshot", "/v1/phone/relay/plan", "/v1/phone/relay/plan/async")
-PHONE_BODY_LIMIT = 4096
-
-
-def canon(o):
-    return json.dumps(o, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
-def digest(s):
-    return hashlib.sha256(s.encode()).hexdigest()
-
-
-def check(v, code="bad_phone_fields", status=400):
-    if not v:
-        raise APIError(status, code)
-
-
-def strict(o, keys):
-    check(isinstance(o, dict) and set(o) == set(keys))
-
-
-def ident(v, rx=ID):
-    return isinstance(v, str) and bool(rx.fullmatch(v))
-
-
-def plain(s, n, empty=False):
-    try:
-        return (
-            isinstance(s, str)
-            and len(s.encode()) <= n
-            and (empty or bool(s.strip()))
-            and not any(
-                ord(c) < 32 or 0x202A <= ord(c) <= 0x202E or 0x2066 <= ord(c) <= 0x2069
-                for c in s
-            )
-        )
-    except UnicodeError:
-        return False
-
-
-def package(v):
-    return ident(v, PKG) and len(v) <= 120
-
-
-def integer(v, a, b):
-    return type(v) is int and a <= v <= b
-
-
-def boolean(v):
-    return type(v) is bool
-
-
-def sensitive(title, body_text):
-    return bool(SENSITIVE_RE.search(title + " " + body_text))
-
-
-def _default_call_state():
-    return {"state": "unavailable", "id": None, "control": False}
-
-
-def _default_media_state():
-    return {"state": "unavailable", "id": None, "control": False, "app": None}
-
-
-def _validate_pair_payload(payload):
-    allowed = ("packages", "media_package", "media_details", "call_state", "call_control")
-    if isinstance(payload, dict):
-        if "renewable" in payload:
-            allowed = allowed + ("renewable",)
-        if "watch_relay" in payload:
-            allowed = allowed + ("watch_relay",)
-    strict(payload, allowed)
-    renewable = payload.get("renewable", False)
-    watch_relay = payload.get("watch_relay", False)
-    check(boolean(renewable) and boolean(watch_relay))
-    pkgs = payload["packages"]
-    media_pkg = payload["media_package"]
-    check(isinstance(pkgs, list) and len(pkgs) <= 12 and all(package(p) for p in pkgs) and len(set(pkgs)) == len(pkgs))
-    check(media_pkg is None or package(media_pkg))
-    check(all(boolean(payload[k]) for k in ("media_details", "call_state", "call_control")))
-    check(not payload["call_control"] or payload["call_state"])
-    check(not payload["media_details"] or media_pkg is not None)
-    return pkgs, media_pkg, renewable, watch_relay
+# Keep the original public validation, protocol constants and watch adapter
+# import surface, while delegating to the modules that own those contracts.
+from gateway.phone_contract import (
+    SESSION_TTL, ABSOLUTE_TTL, PAIR_TTL, HEARTBEAT_TTL, NOTICE_TTL, COMMAND_TTL,
+    ID, PKG, NOTICE_ID, RELAY_ASYNC_RE, SENSITIVE_RE, MEDIA, CALL,
+    CALL_STATES, MEDIA_STATES, RELAY_EXACT_PATHS, PHONE_BODY_LIMIT,
+    canon, digest, check, strict, ident, plain, package, integer, boolean, sensitive,
+    _default_call_state, _default_media_state, _validate_pair_payload,
+)
+from gateway import phone_events, phone_http
+from gateway.phone_http import (
+    PhoneWatch, body, _require_phone_transport_and_auth, _require_relay_authorized,
+)
 
 
 class PhoneLink:
+    """Single paired session owner; lease and confirmation transitions under its RLock."""
+
     def __init__(self, pair_token, clock=time.monotonic, wall=time.time):
         check(
             isinstance(pair_token, str)
@@ -255,102 +165,19 @@ class PhoneLink:
         return self.session
 
     def notice(self, nid, pkg, title, body_text, source):
-        # RAM only, short retention. Preserve exact package internally for auth.
-        old = self.notices.pop(nid, None)
-        self.notices[nid] = {
-            "id": nid,
-            "app": pkg[:48],
-            "package": pkg,
-            "title": title,
-            "body": body_text,
-            "source": source,
-            "read": bool(old and old["read"]),
-            "received_at": int(self.wall()),
-            "until": self.clock() + NOTICE_TTL,
-        }
-        while len(self.notices) > 16:
-            self.notices.pop(next(iter(self.notices)))
+        return phone_events.notice(self, nid, pkg, title, body_text, source)
 
     def _handle_notice_event(self, session, b):
-        mode = b.get("mode")
-        expected_keys = (
-            ("kind", "package", "id", "mode")
-            if mode == "metadata"
-            else ("kind", "package", "id", "mode", "title", "body", "selected")
-        )
-        strict(b, expected_keys)
-        pkg, nid = b["package"], b["id"]
-        check(pkg in session["packages"] and ident(nid, NOTICE_ID), "phone_notice_scope", 403)
-        key = "ph-" + nid
-        previous = self.notices.get(key)
-        check(not previous or previous["package"] == pkg, "phone_notice_id_conflict", 409)
-        if mode == "metadata":
-            self.notice(key, pkg, "New notification", "Content not shared", "phone_metadata")
-        elif mode == "selected":
-            check(b["selected"] is True and previous and previous["package"] == pkg, "phone_notice_not_selected", 403)
-            check(
-                plain(b["title"], 96) and plain(b["body"], 256, True) and not sensitive(b["title"], b["body"]),
-                "sensitive_or_invalid_notice",
-                403,
-            )
-            self.notice(key, pkg, b["title"], b["body"], "phone_selected")
-        else:
-            check(False)
+        return phone_events._handle_notice_event(self, session, b)
 
     def _handle_notice_remove_event(self, session, b):
-        strict(b, ("kind", "id", "package"))
-        check(b["package"] in session["packages"] and ident(b["id"], NOTICE_ID), "phone_notice_scope", 403)
-        key = "ph-" + b["id"]
-        if key in self.notices and self.notices[key]["package"] == b["package"]:
-            self.notices.pop(key)
+        return phone_events._handle_notice_remove_event(self, session, b)
 
     def _handle_call_event(self, session, b):
-        strict(b, ("kind", "id", "state", "control"))
-        state, cid, control = b["state"], b["id"], b["control"]
-        check(session["call_state"] and state in CALL_STATES and boolean(control), "phone_call_scope", 403)
-        if state in ("idle", "unavailable"):
-            check(cid is None and not control)
-        else:
-            check(ident(cid) and (not control or session["call_control"]))
-        old = self.call
-        self.call = {"id": cid, "state": state, "control": control}
-        for key in list(self.notices):
-            if key.startswith("ph-call-") and (state != "ringing" or key != "ph-call-" + str(cid)):
-                self.notices.pop(key)
-        if state == "ringing" and self.call != old:
-            self.notice("ph-call-" + cid, "Phone", "Incoming call", "Review and confirm on phone", "phone_call")
+        return phone_events._handle_call_event(self, session, b)
 
     def _handle_media_event(self, session, b):
-        strict(b, ("kind", "package", "id", "state", "title", "artist", "duration_ms", "position_ms", "volume", "actions"))
-        state, mid, acts = b["state"], b["id"], b["actions"]
-        check(
-            session["media_package"] is not None
-            and b["package"] == session["media_package"]
-            and state in MEDIA_STATES,
-            "phone_media_scope",
-            403,
-        )
-        check((mid is None and state == "unavailable" and acts == []) or (state != "unavailable" and ident(mid)))
-        check(
-            plain(b["title"], 96, True)
-            and plain(b["artist"], 64, True)
-            and integer(b["duration_ms"], 0, 0xFFFFFFFF)
-            and integer(b["volume"], 0, 100)
-        )
-        check(b["position_ms"] is None or integer(b["position_ms"], 0, b["duration_ms"]))
-        check(isinstance(acts, list) and len(acts) <= 6 and all(a in MEDIA for a in acts) and len(set(acts)) == len(acts))
-        self.media = {
-            "state": state,
-            "id": mid,
-            "control": bool(acts),
-            "app": b["package"],
-            "title": (b["title"] if session["media_details"] else "") or "Phone media",
-            "artist": b["artist"] if session["media_details"] else "",
-            "duration_ms": b["duration_ms"],
-            "position_ms": b["position_ms"],
-            "volume": b["volume"],
-            "actions": acts,
-        }
+        return phone_events._handle_media_event(self, session, b)
 
     def _invalidate_stale_pending_commands(self):
         # A pending approval is for the previously observed exact target. Once
@@ -512,265 +339,34 @@ class PhoneLink:
 
     @staticmethod
     def allowed_notice(row, policy):
-        if row["source"] == "phone_call":
-            return policy["allow_calls"]
-        if policy["quiet_now"] or policy["mode"] == "off":
-            return False
-        if policy["mode"] == "all" or row["package"] in policy["packages"]:
-            return True
-        # Never inspect unshared notification content. Metadata can only match
-        # an explicitly prioritized package, not title/body keywords.
-        if row["source"] != "phone_selected":
-            return False
-        text = unicodedata.normalize("NFKC", row["title"] + " " + row["body"]).casefold()
-        return any(term in text for term in policy["keywords"])
+        return phone_events.allowed_notice(row, policy)
 
     def notice_snapshot(self, base, policy=None):
-        if policy is None:
-            policy = {"mode": "all", "packages": [], "keywords": [], "allow_calls": True, "quiet_now": False}
-        with self.lock:
-            self.fresh()
-            visible = [n for n in reversed(list(self.notices.values())) if self.allowed_notice(n, policy)]
-            rows = [{k: v for k, v in n.items() if k not in ("until", "package")} for n in visible]
-            personal = [n for n in base["items"] if n["id"].startswith("rio.personal.") and not n["read"]]
-            other = [n for n in base["items"] if n not in personal]
-            # Active ringing and unread events precede read history. Keep
-            # personal reminders ahead of normal phone notifications.
-            ringing = [n for n in rows if n["source"] == "phone_call" and not n["read"]]
-            pending = [n for n in rows if not n["read"] and n not in ringing]
-            if policy["mode"] == "important" and pending:
-                # Reserve two of the eight native slots for explicitly matched
-                # phone messages even during a burst of background task results.
-                priority = personal[:4] + pending[:2] + personal[4:] + pending[2:]
-            else:
-                priority = personal + pending
-            items = (ringing + priority + [n for n in other if not n["read"]] + [n for n in rows + other if n["read"]])[:16]
-            return {
-                **base,
-                "status": "available",
-                "source": "paired_phone_and_owner_local",
-                "unread": sum(not n["read"] for n in items),
-                "items": items,
-                "phone_filter_status": policy.get("status", "available"),
-            }
+        return phone_events.notice_snapshot(self, base, policy)
 
     def mark_read(self, nid, policy=None):
-        with self.lock:
-            self.fresh()
-            check(
-                nid in self.notices and (policy is None or self.allowed_notice(self.notices[nid], policy)),
-                "phone_notice_not_found",
-                404,
-            )
-            self.notices[nid]["read"] = True
-            return {k: v for k, v in self.notices[nid].items() if k not in ("until", "package")}
+        return phone_events.mark_read(self, nid, policy)
 
     def media_selected(self):
-        with self.lock:
-            self.fresh()
-            return self.media_mode
+        return phone_events.media_selected(self)
 
     def music_snapshot(self):
-        with self.lock:
-            self.fresh()
-            media = self.media
-            if not media.get("id"):
-                return {
-                    "status": "unavailable",
-                    "source": "paired_phone",
-                    "state": "unavailable",
-                    "playing": False,
-                    "volume": 0,
-                    "position_ms": None,
-                    "selected": None,
-                    "playlist": [],
-                }
-            row = {
-                "id": media["id"],
-                "title": media["title"],
-                "artist": media["artist"],
-                "duration_ms": media["duration_ms"],
-            }
-            return {
-                "status": "available",
-                "source": "paired_phone",
-                "state": media["state"],
-                "playing": media["state"] == "playing",
-                "volume": media["volume"],
-                "position_ms": media["position_ms"],
-                "selected": row,
-                "playlist": [row],
-            }
+        return phone_events.music_snapshot(self)
 
     def music_control(self, b):
-        check(isinstance(b, dict))
-        action = b.get("action")
-        with self.lock:
-            if action == "select":
-                strict(b, ("action", "id"))
-                check(b["id"] == self.media.get("id"), "phone_media_unavailable", 409)
-                return self.music_snapshot()
-            strict(b, ("action", "volume") if action == "volume" else ("action",))
-            cmd = self.queue(
-                {
-                    "request_id": secrets.token_hex(16),
-                    "action": "media." + ("play" if action == "resume" else str(action)),
-                    "target_id": self.media.get("id"),
-                    "value": b.get("volume"),
-                }
-            )
-            return {**self.music_snapshot(), "phone_confirmation": cmd}
-
-
-class PhoneWatch:
-    def __init__(self, base, link, policy_store=None):
-        self.base = base
-        self.link = link
-        self.policy_store = policy_store
-
-    def policy(self):
-        try:
-            return self.policy_store.phone_settings() if self.policy_store is not None else None
-        except (OSError, sqlite3.Error, ValueError, TypeError, APIError):
-            # Fail closed for paired notifications, not the ordinary inbox.
-            return {"mode": "off", "packages": [], "keywords": [], "allow_calls": False, "quiet_now": True, "status": "unavailable"}
-
-    def notices(self, base):
-        return self.link.notice_snapshot(base, self.policy())
-
-    def __getattr__(self, key):
-        return getattr(self.base, key)
-
-    def snapshot(self):
-        snap = self.base.snapshot()
-        snap["notifications"] = self.notices(snap["notifications"])
-        if self.link.media_selected():
-            snap["music"] = self.link.music_snapshot()
-        phone_status = self.link.status()
-        call = phone_status["call"]
-        snap["phone"] = {
-            "connected": phone_status["connected"],
-            "link_state": phone_status["link_state"],
-            "lease_seconds": phone_status["lease_seconds"],
-            "call": call,
-            "pending": call["control"]
-            and any(
-                c["action"] in CALL and c["status"] in ("pending", "claimed") and c["target_id"] == call["id"]
-                for c in phone_status["commands"]
-            ),
-        }
-        return snap
-
-    def handle(self, method, path, payload=None, *, authenticated=False):
-        if not authenticated:
-            raise ServiceError(401, "unauthorized")
-        try:
-            if method == "GET":
-                if path == "/v1/watch/snapshot":
-                    return self.snapshot()
-                if path == "/v1/watch/notifications":
-                    return self.notices(self.base.notifications.snapshot())
-                if path == "/v1/watch/music" and self.link.media_selected():
-                    return self.link.music_snapshot()
-            if (
-                method == "POST"
-                and path == "/v1/watch/notifications/read"
-                and isinstance(payload, dict)
-                and isinstance(payload.get("id"), str)
-                and payload["id"].startswith("ph-")
-            ):
-                strict(payload, ("id",))
-                return self.link.mark_read(payload["id"], self.policy())
-            if method == "POST" and path == "/v1/watch/music/control" and self.link.media_selected():
-                return self.link.music_control(payload)
-            return self.base.handle(method, path, payload, authenticated=authenticated)
-        except APIError as err:
-            raise ServiceError(err.status, err.code) from None
-
-    def close(self):
-        self.link.revoke()
-        self.base.close()
-
-
-def body(handler):
-    return decode_request_json(handler, PHONE_BODY_LIMIT, "json_required")
-
-
-def _require_phone_transport_and_auth(handler):
-    peer = ipaddress.ip_address(handler.client_address[0])
-    local = ipaddress.ip_address(handler.server.server_address[0])
-    check(isinstance(handler.connection, ssl.SSLSocket) or (peer.is_loopback and local.is_loopback), "phone_tls_required", 403)
-    check(handler.headers.get("Origin") is None, "cross_origin_blocked", 403)
-    auth = handler.headers.get("Authorization", "")
-    check(auth.startswith("Bearer ") and len(auth) <= 264 and auth.isascii(), "unauthorized", 401)
-    return auth, auth[7:], handler.headers.get("X-RIO-Phone-Session")
-
-
-def _require_relay_authorized(link, token, sid):
-    with link.lock:
-        session = link.auth(token, sid)
-        check(session.get("watch_relay") is True, "phone_relay_not_authorized", 403)
+        return phone_events.music_control(self, b)
 
 
 def _route_phone_watch(handler, gateway, link, method, path, auth):
-    check(gateway.auth(auth) and handler.headers.get("X-RIO-Session") == str(gateway.epoch), "unauthorized", 401)
-    if method == "GET" and path == "/v1/phone/watch/status":
-        return 200, link.status()
-    if method == "POST" and path == "/v1/phone/watch/request":
-        return 200, {"ok": True, "command": link.queue(body(handler))}
-    if method == "POST" and path == "/v1/phone/watch/revoke":
-        strict(body(handler), ())
-        link.revoke()
-        return 200, {"ok": True}
-    if method == "POST" and path == "/v1/phone/watch/pair-code":
-        strict(body(handler), ())
-        return 200, link.issue_pair_code()
-    raise APIError(404, "not_found")
+    return phone_http._route_phone_watch(handler, gateway, link, method, path, auth, read_body=body)
 
 
 def _route_phone_relay(handler, gateway, link, method, path, token, sid):
-    _require_relay_authorized(link, token, sid)
-    check(gateway.auth(handler.headers.get("X-RIO-Watch-Auth", "")), "watch_auth_required", 401)
-    if method == "GET" and path == "/v1/phone/relay/snapshot":
-        return 200, gateway.snapshot()
-    if method == "POST" and path in ("/v1/phone/relay/plan", "/v1/phone/relay/plan/async"):
-        payload = body(handler)
-        # On a weak link, reading a fragmented body may outlive revoke or
-        # lease/heartbeat expiry. Check authority at admission of the complete
-        # request, not just headers. Do not hold the phone lock during inference.
-        _require_relay_authorized(link, token, sid)
-        is_async = path.endswith("/async")
-        response = gateway.planner.plan_async(payload) if is_async else gateway.planner.plan(payload)
-        status = 202 if (is_async and response.get("status") == "accepted") else 200
-        return status, response
-    if method == "GET":
-        match = RELAY_ASYNC_RE.fullmatch(path)
-        if match:
-            return 200, gateway.planner.plan_async_status(match[1], gateway.epoch)
-    raise APIError(404, "not_found")
+    return phone_http._route_phone_relay(handler, gateway, link, method, path, token, sid, read_body=body)
 
 
 def _route_phone_device(handler, link, method, path, token, sid):
-    if method == "POST" and path == "/v1/phone/pair":
-        return 200, link.pair(token, body(handler))
-    if method == "POST" and path == "/v1/phone/event":
-        return 200, link.event(token, sid, body(handler))
-    if method == "POST" and path == "/v1/phone/renew":
-        strict(body(handler), ())
-        return 200, link.renew(token, sid)
-    if method == "GET" and path == "/v1/phone/commands":
-        return 200, link.pending(token, sid)
-    if method == "POST" and path == "/v1/phone/claim":
-        return 200, link.claim(token, sid, body(handler))
-    if method == "POST" and path == "/v1/phone/result":
-        return 200, link.result(token, sid, body(handler))
-    if method == "POST" and path == "/v1/phone/close":
-        strict(body(handler), ())
-        with link.lock:
-            link.auth(token, sid)
-            link.revoke()
-        return 200, {"ok": True}
-    raise APIError(404, "not_found")
+    return phone_http._route_phone_device(handler, link, method, path, token, sid, read_body=body)
 
 
 def install(server, pair_token):
