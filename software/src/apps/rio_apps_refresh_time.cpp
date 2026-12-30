@@ -1,4 +1,5 @@
-// Time application rendering; model is read-only.
+// Clocks, schedule and timer display. The renderer reads authoritative time/expiry state; it never changes a timer or alarm.
+// UI owner only; the model is read-only.
 #include "rio_apps_refresh_domains.h"
 
 namespace rio_apps_detail {

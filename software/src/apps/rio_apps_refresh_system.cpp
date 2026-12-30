@@ -1,4 +1,5 @@
-// System application rendering; model is read-only.
+// Watch settings and hardware/service availability presentation. Render the model; do not perform power, network or storage operations.
+// UI owner only; the model is read-only.
 #include "rio_apps_refresh_domains.h"
 
 namespace rio_apps_detail {

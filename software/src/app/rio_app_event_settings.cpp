@@ -1,4 +1,6 @@
-// Settings event handlers; state access is explicit.
+// Reconnection, onboarding and configuration intents. UI owner only.
+// Profile sync is epoch-bound. DND revokes pending notice wake; setting changes
+// are local projection until the existing authenticated sync acknowledges them.
 #include "rio_app_event_domains.h"
 
 namespace rio_app_detail {

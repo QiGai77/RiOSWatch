@@ -1,4 +1,5 @@
-// Health application rendering; model is read-only.
+// Sensor, workout and history presentation. Unknown or stale device data remains visibly unavailable; no sampling or persistence runs here.
+// UI owner only; the model is read-only.
 #include "rio_svg_live_refresh_domains.h"
 
 namespace rio_svg_live_apps {

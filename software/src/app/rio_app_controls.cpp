@@ -1,4 +1,6 @@
-// Local application intents and foreground alert acknowledgement.
+// Local application intents and foreground alert acknowledgement. UI owner only.
+// Timer, stopwatch, alarm and fitness commands keep fixed bounds. Active-page
+// checks prevent controls from mutating another app; remote actions use the hook.
 #include "rio_app_event_domains.h"
 
 namespace rio_app_detail {

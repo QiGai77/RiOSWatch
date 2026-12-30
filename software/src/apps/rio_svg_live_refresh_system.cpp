@@ -1,4 +1,6 @@
-// System application rendering; model is read-only.
+// Battery and weather presentation. Read the authoritative service model; unavailable
+// readings remain unavailable. No power control, sampling or network work here.
+// UI owner only; the model is read-only.
 #include "rio_svg_live_refresh_domains.h"
 
 namespace rio_svg_live_apps {

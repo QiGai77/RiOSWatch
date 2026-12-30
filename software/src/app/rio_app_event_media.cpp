@@ -1,4 +1,6 @@
-// Media event handlers; state access is explicit.
+// Remote media, notification and phone intents. UI owner only.
+// Check live watch-service status, current call sequence and visible item IDs
+// before enqueueing; do not optimistically claim a remote action succeeded.
 #include "rio_app_event_domains.h"
 
 namespace rio_app_detail {

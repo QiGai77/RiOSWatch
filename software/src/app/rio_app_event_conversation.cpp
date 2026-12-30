@@ -1,4 +1,6 @@
-// Conversation event handlers; state access is explicit.
+// Chat send and speech start/end intents. UI owner only.
+// A real voice turn requires a live scoped connection; the demo never sends audio.
+// Conversation identity is allocated before dispatch, and stale replies are fenced.
 #include "rio_app_event_domains.h"
 
 namespace rio_app_detail {

@@ -1,4 +1,6 @@
-// Approval event handlers; state access is explicit.
+// Exact proposal review and decision intents. UI owner only.
+// Scope visibility, expiry, current proposal and explicit confirmation gate approval.
+// The UI only queues the decision; the gateway verifies the exact digest.
 #include "rio_app_event_domains.h"
 
 namespace rio_app_detail {

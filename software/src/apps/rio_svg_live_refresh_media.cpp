@@ -1,4 +1,5 @@
-// Media application rendering; model is read-only.
+// Media, calls and notification presentation. Enable controls only for currently available services and identities; commands are queued by the owning event module.
+// UI owner only; the model is read-only.
 #include "rio_svg_live_refresh_domains.h"
 
 namespace rio_svg_live_apps {

@@ -1,4 +1,6 @@
-// Tasks event handlers; state access is explicit.
+// Task selection, resume/stop, retry draft and attachment intents. UI owner only.
+// Selection and current task permissions gate controls. Stop prioritizes an active
+// conversation before task cancellation; uncertain outcomes cannot auto-retry.
 #include "rio_app_event_domains.h"
 
 namespace rio_app_detail {

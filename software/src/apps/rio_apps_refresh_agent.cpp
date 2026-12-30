@@ -1,4 +1,5 @@
-// Agent application rendering; model is read-only.
+// Agent and external service summaries. Render the gateway-provided availability and metadata; never infer capability from missing data.
+// UI owner only; the model is read-only.
 #include "rio_apps_refresh_domains.h"
 
 namespace rio_apps_detail {

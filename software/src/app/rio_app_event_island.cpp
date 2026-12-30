@@ -1,4 +1,6 @@
-// Island event handlers; state access is explicit.
+// Smart Island actions and display preferences. UI owner only.
+// Apply only the allowed active-app operations; phone control is scoped to its
+// current service sequence. Notification reply opens a draft and never sends.
 #include "rio_app_event_domains.h"
 
 namespace rio_app_detail {

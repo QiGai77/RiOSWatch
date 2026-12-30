@@ -1,4 +1,6 @@
-// Navigation event handlers; state access is explicit.
+// Navigation and page lifecycle intents. UI owner only.
+// App catalog/profile eligibility is checked before navigation. Back restores
+// nested settings, documents or previews without dispatching network work.
 #include "rio_app_event_domains.h"
 
 namespace rio_app_detail {

@@ -1,5 +1,10 @@
 if(RIO_ENABLE_GATEWAY)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  # Same wire bytes exercise Host and MCU snapshot decoders (strict parsing).
+  add_executable(rios_snapshot_decoder_smoke tests/snapshot_decoder_smoke.cpp native/rio_gateway_snapshot.cpp)
+  target_include_directories(rios_snapshot_decoder_smoke PRIVATE native "${RIO_JSON_DIR}/single_include")
+  target_link_libraries(rios_snapshot_decoder_smoke PRIVATE rios_app_core)
+  add_test(NAME snapshot_decoder_parity COMMAND rios_snapshot_decoder_smoke)
   add_test(NAME watch_profile_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/watch_profile_native.py" "$<TARGET_FILE:rios_watch>" "${CMAKE_BINARY_DIR}/profile-preview")
   set_tests_properties(watch_profile_native PROPERTIES SKIP_RETURN_CODE 77)
   add_test(NAME wrist_brief COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/wrist_brief.py" "$<TARGET_FILE:rios_watch>" "${CMAKE_BINARY_DIR}/wrist-preview")
