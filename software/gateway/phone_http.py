@@ -108,6 +108,12 @@ def _require_relay_authorized(link, token, sid):
 
 def _route_phone_watch(handler, gateway, link, method, path, auth, *, read_body):
     check(gateway.auth(auth) and handler.headers.get("X-RIO-Session") == str(gateway.epoch), "unauthorized", 401)
+    if method == "GET" and path == "/v1/phone/watch/devices":
+        return 200, link.list_devices()
+    if method == "POST" and path == "/v1/phone/watch/devices/confirm":
+        return 200, link.confirm_device(read_body(handler))
+    if method == "POST" and path == "/v1/phone/watch/devices/revoke":
+        return 200, link.revoke_device(read_body(handler))
     if method == "GET" and path == "/v1/phone/watch/status":
         return 200, link.status()
     if method == "POST" and path == "/v1/phone/watch/request":
@@ -145,6 +151,12 @@ def _route_phone_relay(handler, gateway, link, method, path, token, sid, *, read
 
 
 def _route_phone_device(handler, link, method, path, token, sid, *, read_body):
+    if method == "POST" and path == "/v1/phone/devices/enroll":
+        return 200, link.enroll_device(token, sid, read_body(handler))
+    if method == "POST" and path == "/v1/phone/devices/challenge":
+        return 200, link.device_challenge(token, read_body(handler))
+    if method == "POST" and path in ("/v1/phone/devices/resume", "/v1/phone/devices/remove"):
+        return 200, link.device_proof(token, read_body(handler), path.rsplit("/", 1)[1])
     if method == "POST" and path == "/v1/phone/pair":
         return 200, link.pair(token, read_body(handler))
     if method == "POST" and path == "/v1/phone/event":

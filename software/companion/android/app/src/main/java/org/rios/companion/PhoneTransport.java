@@ -51,7 +51,10 @@ final class PhoneTransport {
     }
     static String hex(byte[] b){StringBuilder s=new StringBuilder();for(byte v:b)s.append(String.format(Locale.ROOT,"%02x",v&255));return s.toString();}
     JSONObject pair(JSONObject config)throws Exception{
-        JSONObject r=request("/v1/phone/pair",config);String t=r.getString("token"),s=r.getString("session");
+        return acceptSession(request("/v1/phone/pair",config));
+    }
+    JSONObject resume(JSONObject proof)throws Exception{return acceptSession(request("/v1/phone/devices/resume",proof));}
+    private JSONObject acceptSession(JSONObject r)throws Exception{String t=r.getString("token"),s=r.getString("session");
         if(!t.matches("[A-Za-z0-9_-]{43}")||!s.matches("[a-f0-9]{32}"))throw new SecurityException("Invalid pairing response");
         token=t;session=s;return r;
     }
@@ -60,7 +63,7 @@ final class PhoneTransport {
         return send(path,body,watchToken,null);
     }
     JSONObject request(String path,JSONObject body)throws Exception{
-        if(token==null||!path.matches("/v1/phone/(pair|event|commands|claim|result|renew|close)"))throw new SecurityException("Scope blocked");
+        if(token==null||!path.matches("/v1/phone/(pair|event|commands|claim|result|renew|close|devices/(enroll|challenge|resume|remove))"))throw new SecurityException("Scope blocked");
         return send(path,body,null,null);
     }
     JSONObject commandStatus(String id,String digest)throws Exception{

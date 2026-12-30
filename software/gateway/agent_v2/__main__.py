@@ -3,7 +3,7 @@ import argparse, os, getpass
 from ..rio_gateway import serve,serve_tls,provider_from_environment
 from .api import install
 
-def install_stack(server, phone_pair=None, connectors=False):
+def install_stack(server, phone_pair=None, connectors=False, trusted_devices=False):
     """Compose optional adapters on the same authenticated gateway."""
     install(server)
     if connectors:
@@ -11,7 +11,7 @@ def install_stack(server, phone_pair=None, connectors=False):
         install_connectors(server)
     if phone_pair:
         from ..phone_link import install as install_phone
-        return install_phone(server, phone_pair)
+        return install_phone(server, phone_pair, trusted_devices=trusted_devices)
 
 
 def main(default_engine="native"):
@@ -26,6 +26,7 @@ def main(default_engine="native"):
     p.add_argument("--connect-label",default="rio-agent-v2")
     p.add_argument("--documents",action="store_true",help="Enable document previews for authorized task attachments")
     p.add_argument("--document-root",help="Explicit owner-approved file root; implies --documents")
+    p.add_argument("--trusted-device-binding", action="store_true", help="Opt in to owner-confirmed phone binding")
     p.add_argument("--phone", action="store_true", help="Pair once on a private TLS endpoint")
     p.add_argument("--agent-engine", choices=("native","pi"), default=default_engine,
                    help="Select real Pi Durable or legacy planner (default: %(default)s)")
@@ -34,6 +35,8 @@ def main(default_engine="native"):
     p.add_argument("--pi-credential-store", help="Private directory from explicit Pi subscription login, Codex only")
     p.add_argument("--connectors", action="store_true", help="Enable exact owner-reviewed read-only connector capabilities")
     args=p.parse_args()
+    if args.trusted_device_binding and not args.phone:
+        p.error("--trusted-device-binding requires --phone")
     if args.phone and not args.tls_bind:
         p.error("--phone requires a private TLS listener")
     if any((args.tls_bind,args.tls_cert,args.tls_key)) and not all((args.tls_bind,args.tls_cert,args.tls_key)):
@@ -79,7 +82,7 @@ def main(default_engine="native"):
             install_documents(server,root=args.document_root)
         import secrets
         pair = secrets.token_urlsafe(32) if args.phone else None
-        install_stack(server, pair, connectors=args.connectors)
+        install_stack(server, pair, connectors=args.connectors, trusted_devices=args.trusted_device_binding)
         if pair:
             from ..phone_link import show_setup
             show_setup(args.tls_cert, pair)

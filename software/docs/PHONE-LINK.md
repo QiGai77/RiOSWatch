@@ -9,4 +9,27 @@
 - 旧网关不返回 reconnect_version，可原样临时配对和短时探测；降级仅重报已知的精确删除，不能用新协议恢复不确定回执，不重发正文/操作。
 - 错误分类只保留枚举、HTTP状态与有限重试提示；不输出令牌、正文或响应原文。
 ## 测试
-`bash companion/android/test-lease.sh` 验证单调租约、1000个虚拟短断线窗口、终止和限流；`python -m unittest gateway.test_phone_link` 验证真实本机HTTP的续期/短断线/撤销、通知去重和回执。模拟窗口不是实际 Android 断网时延或成功率。Android SDK 35 编译、CI APK 和实体设备测试分别记录。尚未实现跨 Gateway 重启的持久可信绑定和一键重配对，不能把本轮会话内自动恢复当作长期绑定。
+`bash companion/android/test-lease.sh` 验证单调租约、1000个虚拟短断线窗口、终止和限流；`python -m unittest gateway.test_phone_link` 验证真实本机HTTP的续期/短断线/撤销、通知去重和回执。模拟窗口不是实际 Android 断网时延或成功率。Android SDK 35 编译、CI APK 和实体设备测试分别记录。持久可信绑定另有独立的本机 HTTP/P-256 协议测试；尚未进行 Android Keystore 实机验证。
+
+## 可选可信绑定（区别于短断线）
+默认仍使用一次性配对。若希望电脑重启后无需重复输入配对码：
+
+1. 主人按原方式在私有 HTTPS 网关启动时增加 `--trusted-device-binding`（Agent v2 同时使用 `--phone`），使用相同工作区和证书。
+2. Android 首次正常配对前勾选“记住该网关”。手机 Android Keystore 生成不可导出的 P-256 密钥。保存的仅是网关地址、证书指纹、公开设备标识和授权范围。没有保存会话令牌或配对码。
+3. 在电脑的 `software` 目录运行以下命令。沿用启动 Gateway 的 `RIO_GATEWAY_TOKEN` 环境变量，并用原信任 CA PEM 验证 HTTPS。先 list，核对手机显示的完整 64 位设备标识以及授权范围，再 confirm：
+
+   ```text
+   python -m gateway.phone_devices_cli --endpoint https://192.168.1.10:8765 --ca owner-ca.pem list
+   python -m gateway.phone_devices_cli --endpoint https://192.168.1.10:8765 --ca owner-ca.pem confirm <完整设备ID>
+   ```
+
+4. 手机按“暂停”结束租约，绑定保留；下次点击“一键恢复已记住的同步”。仅原来批准的范围与当前 Android 权限的交集可启用。服务器用一次性 60 秒挑战核验 P-256 签名，重新发放独立的短期会话，旧会话与待批准操作失效。
+5. 点击“移除可信绑定”结束会话，签名请求撤销并删除本机密钥；若 Gateway 未确认（例如离线），立即在主人电脑执行下列命令。服务器只保留单一可信设备记录，待确认5分钟，确认后最多30天，不允许新设备覆盖有效绑定。
+
+   ```text
+   python -m gateway.phone_devices_cli --endpoint https://192.168.1.10:8765 --ca owner-ca.pem revoke <完整设备ID>
+   ```
+
+绑定 DB 位于 Gateway 私有工作区的 `personal/phone-devices.sqlite3`。服务只保存公钥、范围、状态和生命周期元数据，不存储通知内容、手机会话 bearer 或配对码。停用该开关不会自动删除旧绑定；需要永久撤销时先执行 revoke。不同 Gateway、证书改变、设备卸载、密钥丢失或绑定过期时，须重新由主人配对确认。不会自动启动服务、自动批准命令或扩展范围。
+
+本地验证：`python -m unittest gateway.test_phone_devices`（P-256 签名、主人确认、重启持久性、范围交集、挑战重放/超时、撤销、旧会话作废、旧客户端兼容）。此处不是手机或手表实机验收。

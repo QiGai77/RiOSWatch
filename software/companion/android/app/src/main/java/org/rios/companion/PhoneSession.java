@@ -24,9 +24,9 @@ import java.util.function.BooleanSupplier;
 /** RAM-only opt-in session. All network work bounded; no secrets/content in logs or preferences. */
 final class PhoneSession {
     static final class Config {
-        final String endpoint,pin,setup,mediaPackage;final Set<String> packages;final boolean details,calls,callControl,renewable;
-        Config(String ep,String pin,String setup,Set<String> pkgs,String media,boolean details,boolean calls,boolean ctrl,boolean renewable){
-            endpoint=ep;this.pin=pin;this.setup=setup;packages=Set.copyOf(pkgs);mediaPackage=media;this.details=details;this.calls=calls;callControl=ctrl;this.renewable=renewable;
+        final String endpoint,pin,setup,mediaPackage;final Set<String> packages;final boolean details,calls,callControl,renewable,remember;final TrustedDevice trusted;
+        Config(String ep,String pin,String setup,Set<String> pkgs,String media,boolean details,boolean calls,boolean ctrl,boolean renewable,boolean remember,TrustedDevice trusted){
+            endpoint=ep;this.pin=pin;this.setup=setup;packages=Set.copyOf(pkgs);mediaPackage=media;this.details=details;this.calls=calls;callControl=ctrl;this.renewable=renewable;this.remember=remember;this.trusted=trusted;
         }
     }
     static final class NoticeRef {
@@ -64,6 +64,7 @@ final class PhoneSession {
     private volatile PhoneLease lease;
     private volatile JSONArray commands=new JSONArray();
     private volatile String status="正在安全配对";
+    private volatile String bindingStatus="";
     private PhoneTransport transport;
     private TelephonyManager telephony;private TelephonyCallback callback;private volatile int teleState=-1;
     private Call currentCall;private String callId,teleId;
@@ -105,20 +106,35 @@ final class PhoneSession {
             }catch(RuntimeException e){teleState=-1;}
         }
         io.execute(()->{
+            boolean restoring=initial!=null&&initial.trusted!=null;
             try{
                 Config c=initial;initial=null;if(c==null||!active)return;
-                transport=new PhoneTransport(c.endpoint,c.pin,c.setup);
+                transport=new PhoneTransport(c.endpoint,c.pin,c.trusted==null?c.setup:c.trusted.id);
                 JSONObject request=json("packages",new JSONArray(packages),"media_package",mediaPackage,"media_details",c.details,"call_state",calls,"call_control",callControl);
                 if(c.renewable)request.put("renewable",true);
                 long began=SystemClock.elapsedRealtime();
-                JSONObject r=transport.pair(request);
+                JSONObject r=c.trusted==null?transport.pair(request):c.trusted.prove(transport,request,"resume");
+                if(c.remember&&c.trusted==null&&active){
+                    if(r.optInt("binding_version",0)==1){
+                        try{TrustedDevice d=TrustedDevice.enroll(service,transport,c.endpoint,c.pin,r.getString("gateway_id"),request);
+                            bindingStatus=" · 已申请可信绑定："+d.id.substring(0,12);
+                        }catch(Exception e){bindingStatus=" · 记住设备失败，可继续本次同步";}
+                    }else bindingStatus=" · 网关未启用可信绑定";
+                }
                 boolean granted=c.renewable&&r.optBoolean("renewable",false);
                 lease=new PhoneLease(began,r.getInt("expires_in"),granted,r.optInt("absolute_expires_in",r.getInt("expires_in")));
                 if(!lease.active(SystemClock.elapsedRealtime()))throw new SecurityException("Expired pairing");
                 if(!active){transport.close();return;}
                 reconnectProtocol=r.optInt("reconnect_version",0)==1;
                 paired=true;connectedStatus();watchNetwork();schedulePoll(0);
-            }catch(Exception e){stop(PhoneStopReason.PAIR_FAILED);}
+            }catch(Exception e){
+                TransportFailure failure=TransportFailure.classify(e);
+                stop(failure.kind==TransportFailure.Kind.TLS?PhoneStopReason.CERTIFICATE_CHANGED:
+                    restoring&&failure.kind==TransportFailure.Kind.FORBIDDEN?PhoneStopReason.BINDING_UNAVAILABLE:
+                    restoring&&failure.httpStatus==409?PhoneStopReason.DEVICE_BUSY:
+                    failure.kind==TransportFailure.Kind.FORBIDDEN?PhoneStopReason.REVOKED:
+                    failure.kind==TransportFailure.Kind.UNAUTHORIZED?PhoneStopReason.REPAIR_REQUIRED:PhoneStopReason.PAIR_FAILED);
+            }
         });
     }
     private boolean permissionsOk(){
@@ -128,7 +144,7 @@ final class PhoneSession {
         return !calls||service.checkSelfPermission(Manifest.permission.READ_PHONE_STATE)==PackageManager.PERMISSION_GRANTED;
     }
     private void connectedStatus(){
-        status=resultUnconfirmed?"已连接 · 上次操作结果待核对":"已连接 · 可见同步";
+        status=(resultUnconfirmed?"已连接 · 上次操作结果待核对":"已连接 · 可见同步")+bindingStatus;
     }
     private synchronized void schedulePoll(long delay){
         if(!active)return;
