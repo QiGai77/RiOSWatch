@@ -81,8 +81,7 @@ def configure(planner, data):
     except Exception as exc:
         failure=exc if isinstance(exc,APIError) else APIError(400,"profile_rejected")
         with planner.lock:
-            if planner.requests.cancelled(rid):raise APIError(409,"plan_cancelled") from None
-            planner.requests[rid]=(signature,failure)
+            planner.requests.finish_reserved(rid,signature,failure)
         raise failure from None
 
 def _configure_profile(planner,cid,rid,message,signature,APIError):

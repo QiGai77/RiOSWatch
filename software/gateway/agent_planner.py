@@ -643,17 +643,17 @@ class Planner:
     def _commit_plan_result_locked(
         self, rid, cid, signature, messages, reply, created_proposal, visible
     ):
-        if self.requests.cancelled(rid):
-            raise APIError(409, "plan_cancelled")
         assistant_msg = (
             reply["text"]
             if created_proposal is None
             else f"Proposed {created_proposal.scope}. Awaiting owner approval; not executed."
         )
-        self.histories[cid] = bounded_history(
-            messages + [{"role": "assistant", "content": assistant_msg}]
-        )
-        self.requests[rid] = (signature, copy.deepcopy(reply))
+        history = bounded_history(messages + [{"role": "assistant", "content": assistant_msg}])
+        # One reservation fence protects both the receipt and the visible history.
+        # A cancelled turn cannot be committed, while a transient read lock after
+        # the provider returned must not strand the owner's request.
+        self.requests.finish_reserved(rid, signature, copy.deepcopy(reply))
+        self.histories[cid] = history
         return (
             created_proposal is not None
             and visible
@@ -696,7 +696,13 @@ class Planner:
                 if rid in self.pi_runs:
                     self.pi_runs[rid]["state"] = "cancelled"
             self.active_providers.pop(rid, None)
-            self.requests[rid] = (signature, error)
+            prior = self.requests.peek(rid)
+            if prior is not None and prior[1] is not None:
+                # Auto-approval may fail after the proposal receipt was committed.
+                # Preserve that path's existing terminal update semantics.
+                self.requests[rid] = (signature, error)
+            else:
+                self.requests.finish_reserved(rid, signature, error)
         return error
 
     def plan(self, data):
