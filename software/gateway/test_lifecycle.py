@@ -173,6 +173,96 @@ class ShutdownTests(unittest.TestCase):
             return r.status,json.loads(raw) if r.getheader("Content-Type")=="application/json" else raw
         finally:c.close()
 
+    @contextmanager
+    def _busy_receipt_read(self, ledger, attempt=3):
+        """Simulate a transient SQLite read lock after a durable reservation."""
+        import sqlite3
+        from unittest.mock import patch
+        original=ledger._row
+        calls=0
+        def read(rid):
+            nonlocal calls
+            calls+=1
+            if calls==attempt:
+                error=sqlite3.OperationalError("synthetic busy during receipt publication")
+                error.sqlite_errorcode=sqlite3.SQLITE_BUSY
+                raise error
+            return original(rid)
+        with patch.object(ledger,"_row",side_effect=read):
+            yield
+        self.assertGreaterEqual(calls,attempt)
+
+    def test_submit_receipt_survives_busy_ledger_after_task_created(self):
+        body={"request_id":"submit-busy-receipt","kind":"generate","name":"audit.txt","steps":1}
+        with self._busy_receipt_read(self.g.requests):
+            first=self.g.submit(body)
+        self.assertEqual(self.g.submit(body),first)
+        self.assertEqual(len(self.g.tasks),1)
+        self.assertTrue(self.wait_exit(first["task_id"]))
+        self.assertEqual(self.g.task_record(first["task_id"])["state"],"completed")
+
+    def test_planner_decision_receipt_survives_busy_ledger_after_dispatch(self):
+        self.g.planner.provider=Fixture({"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}})
+        epoch=self.g.epoch
+        proposal=self.post("/v1/plan",{"request_id":"decision-busy-plan","session_epoch":epoch,"message":"Generate audit.txt","conversation_id":"fixture"})["proposal"]
+        body={"request_id":"decision-busy-receipt","session_epoch":epoch,"digest":proposal["digest"],"decision":"approve"}
+        with self._busy_receipt_read(self.g.planner.requests):
+            first=self.g.planner.decide(proposal["id"],body)
+        replay=self.g.planner.decide(proposal["id"],body)
+        # Planner reprojects remaining expiry time while retaining task and digest.
+        expected={k:v for k,v in first["proposal"].items() if k!="expires_in_ms"}
+        self.assertEqual({k:v for k,v in replay["proposal"].items() if k!="expires_in_ms"},expected)
+        self.assertEqual(len(self.g.tasks),1)
+        self.assertTrue(self.wait_exit(first["proposal"]["task_id"]))
+        self.assertEqual(self.g.task_record(first["proposal"]["task_id"])["state"],"completed")
+
+    def test_planner_failed_dispatch_receipt_survives_busy_ledger(self):
+        from unittest.mock import patch
+        from gateway import agent_planner
+        self.g.planner.provider=Fixture({"tool":"gateway_generate","args":{"name":"audit.txt","steps":1}})
+        epoch=self.g.epoch
+        proposal=self.post("/v1/plan",{"request_id":"decision-busy-failure-plan","session_epoch":epoch,"message":"Generate audit.txt","conversation_id":"fixture"})["proposal"]
+        body={"request_id":"decision-busy-failure","session_epoch":epoch,"digest":proposal["digest"],"decision":"approve"}
+        with patch.object(agent_planner,"execute_approved_proposal",side_effect=APIError(503,"fixture_dispatch_failure")) as dispatch:
+            with self._busy_receipt_read(self.g.planner.requests):
+                with self.assertRaises(APIError) as first:
+                    self.g.planner.decide(proposal["id"],body)
+            with self.assertRaises(APIError) as replay:
+                self.g.planner.decide(proposal["id"],body)
+            self.assertEqual(dispatch.call_count,1)
+        self.assertEqual((first.exception.status,first.exception.code),(503,"fixture_dispatch_failure"))
+        self.assertEqual((replay.exception.status,replay.exception.code),(503,"fixture_dispatch_failure"))
+        self.assertFalse(self.g.tasks)
+
+    def test_watch_preferences_receipt_survives_busy_ledger_after_save(self):
+        import sqlite3
+        from unittest.mock import patch
+        from gateway import watch_profile
+        body=self.profile_request("profile-busy-receipt","Committed")
+        ledger=self.g.planner.requests
+        original=ledger._row
+        save=watch_profile.save_preferences
+        saved=False
+        injected=False
+        def save_then_busy(*args,**kwargs):
+            nonlocal saved
+            save(*args,**kwargs)
+            saved=True
+        def read(rid):
+            nonlocal injected
+            if saved and not injected:
+                injected=True
+                error=sqlite3.OperationalError("synthetic busy after preferences saved")
+                error.sqlite_errorcode=sqlite3.SQLITE_BUSY
+                raise error
+            return original(rid)
+        with patch.object(watch_profile,"save_preferences",side_effect=save_then_busy),patch.object(ledger,"_row",side_effect=read):
+            first=self.archive_http("/v1/watch/profile",body)
+        self.assertTrue(injected)
+        self.assertEqual(first[0],200,first)
+        self.assertEqual(self.archive_http("/v1/watch/profile",body),first)
+        self.assertEqual(self.g.planner.watch_preferences["name"],"Committed")
+
     def profile_request(self,rid,name="Fixture",cid="watch-profile",voice="stella"):
         return {"request_id":rid,"session_epoch":self.g.epoch,"conversation_id":cid,
                 "message":"preferences\n"+name+"\nzh\nPersonal assistant\nConcise\n"+voice}

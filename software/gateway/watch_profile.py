@@ -165,7 +165,7 @@ def _configure_profile(planner,cid,rid,message,signature,APIError):
                         profile.pop("provider",None)
                         if planner.watch_model_cid==cid:planner.watch_model_cid=None
             # Linearize the mutation and receipt against /v1/plan/cancel.
-            planner.requests[rid]=(signature,result.copy())
+            planner.requests.finish_reserved(rid,signature,result.copy())
             if claimed:
                 planner.busy.discard(cid);claimed=False
         close_provider(old)

@@ -374,7 +374,7 @@ class Gateway:
             except APIError:
                 self.requests.pop(rid, None)  # Validation/retryable failure before worker start.
                 raise
-            self.requests[rid] = (signature, copy.deepcopy(result))
+            self.requests.finish_reserved(rid, signature, copy.deepcopy(result))
             return result
 
     def submit(self, data):

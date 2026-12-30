@@ -837,14 +837,14 @@ class Planner:
 
             with self.lock:
                 reply = {"ok": True, "proposal": self._current(proposal_id)}
-                self.requests[rid] = (signature, copy.deepcopy(reply))
+                self.requests.finish_reserved(rid, signature, copy.deepcopy(reply))
                 accepted = decision == "approve"
                 return reply
         except (APIError, OSError, KeyError, ValueError, TypeError, ImportError) as exc:
             err = exc if isinstance(exc, APIError) else APIError(502, "submit_failed")
             with self.lock:
                 self.states[proposal_id] = "failed"
-                self.requests[rid] = (signature, err)
+                self.requests.finish_reserved(rid, signature, err)
             raise err
         finally:
             self._notify()
