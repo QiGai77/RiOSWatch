@@ -68,25 +68,12 @@ bash scripts/build_host.sh
 
 Linux / WSL 主机预览不需要模型密钥。
 
-[软件](software/README.md) · [Agent 架构](software/docs/0.1.0/AGENT-ARCHITECTURE.md) · [网关](software/gateway/README.md) · [本地语音](software/gateway/LOCAL_VOICE.md) · [硬件](software/device/boards/waveshare_146/README.md)
-
-<details>
-<summary><b>开发状态</b></summary>
-<br>
-
-RiOS Watch 目前是开发原型。宣传片和白底产品图是外观概念示意，表盘画面来自原生 LVGL 实际渲染，并非实物拍摄；部分界面使用示例数据。
-
-- 已通过：本地网关、任务审批、停止、附件和重启恢复的集成测试；主机回归有通过记录。
-- 待验证：合并后固件的 ESP32-S3 目标编译、真实模型账户、传感器、实体手表、手机配对、续航与开发板实测。
-
-[GitHub Actions](https://github.com/QiGai77/RiOSWatch/actions) · [实机验收计划](software/docs/0.1.0/ROADMAP-FIELD-ACCEPTANCE.md) · [早期原生实录](software/docs/launch/film.mp4) · [FLOW 整机概念](software/docs/launch/flow-interaction.mp4)
-
-</details>
+[软件](software/README.md) · [架构](software/docs/ARCHITECTURE.md) · [网关](software/gateway/README.md) · [硬件](software/device/boards/waveshare_146/README.md) · [更新日志](CHANGELOG.md)
 
 <br>
 
 <p align="center">
-  <a href="software/VERSION"><img src="https://img.shields.io/badge/version-0.1.0-1d1d1f?style=flat-square" alt="Version 0.1.0"></a>
+  <a href="software/VERSION"><img src="https://img.shields.io/badge/version-0.2.0-1d1d1f?style=flat-square" alt="Version 0.2.0"></a>
   <a href="https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml"><img src="https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml/badge.svg" alt="Host regression"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-1d1d1f?style=flat-square" alt="MIT License"></a>
 </p>

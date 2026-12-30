@@ -26,6 +26,10 @@ for name, expected in {
 # different heading layout or allowing two inconsistent versions.
 if f"https://img.shields.io/badge/version-{version}-" not in (root / "README.md").read_text("utf8"):
     raise SystemExit("Product version mismatch in README.md badge")
+for doc in ("../README.md", "../README.en.md"):
+    doc_text = (root / doc).read_text("utf8")
+    if f"https://img.shields.io/badge/version-{version}-" not in doc_text or f'alt="Version {version}"' not in doc_text:
+        raise SystemExit(f"Product version mismatch in {doc} badge")
 sys.path.insert(0, str(root))
 from gateway.rio_gateway import Handler
 if Handler.server_version != f"RiOSGateway/{version}":

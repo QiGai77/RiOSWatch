@@ -63,25 +63,12 @@ bash scripts/build_host.sh
 
 The Linux / WSL host preview needs no model keys.
 
-[Software](software/README.en.md) · [Agent architecture](software/docs/0.1.0/AGENT-ARCHITECTURE.md) · [Gateway](software/gateway/README.md) · [Local voice](software/gateway/LOCAL_VOICE.md) · [Hardware](software/device/boards/waveshare_146/README.md)
-
-<details>
-<summary><b>Status</b></summary>
-<br>
-
-RiOS Watch is a development prototype. The film and white product images are design concepts; the watch faces are real native LVGL renders, not photos of hardware, and some screens use sample data.
-
-- Passing: integration tests for the local gateway, approvals, stop, attachments and restart recovery; host regression and ESP32-S3 target build.
-- Not yet verified: real model accounts, sensors, a physical watch, phone pairing, battery life and physical board bring-up.
-
-[GitHub Actions](https://github.com/QiGai77/RiOSWatch/actions) · [Field acceptance plan](software/docs/0.1.0/ROADMAP-FIELD-ACCEPTANCE.md) · [Early native recording](software/docs/launch/film.mp4) · [FLOW concept](software/docs/launch/flow-interaction.mp4)
-
-</details>
+[Software](software/README.en.md) · [Architecture](software/docs/ARCHITECTURE.md) · [Gateway](software/gateway/README.md) · [Hardware](software/device/boards/waveshare_146/README.md) · [Changelog](CHANGELOG.md)
 
 <br>
 
 <p align="center">
-  <a href="software/VERSION"><img src="https://img.shields.io/badge/version-0.1.0-1d1d1f?style=flat-square" alt="Version 0.1.0"></a>
+  <a href="software/VERSION"><img src="https://img.shields.io/badge/version-0.2.0-1d1d1f?style=flat-square" alt="Version 0.2.0"></a>
   <a href="https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml"><img src="https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml/badge.svg" alt="Host regression"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-1d1d1f?style=flat-square" alt="MIT License"></a>
 </p>
