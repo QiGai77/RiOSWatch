@@ -6,8 +6,6 @@
 
 RiOS is an **agent-first round-watch software prototype**. Delegate work by voice, execute on an authorized PC or private gateway, then review approvals, progress, screenshots and files on your wrist. ESP32-S3 runs the native LVGL/FreeRTOS interface; Pi Durable runs on the trusted host.
 
-> Host regression and ESP32-S3 compile-only target builds are green in CI. Earlier local speech measurements remain historical evidence. Real watch hardware, user accounts, physical sensors and paired phones have not completed acceptance testing. Do not flash the compile-only image onto an unqualified board.
-
 [Product home and latest film](../README.en.md) · [Developer documentation](docs/README.md)
 
 ## What works
@@ -25,18 +23,9 @@ RiOS is an **agent-first round-watch software prototype**. Delegate work by voic
 
 Watch (ESP32-S3 / FreeRTOS / LVGL) ↔ authenticated private HTTPS gateway ↔ owner-hosted Pi, local speech workers, scoped device companion and read-only connectors. Pi never directly executes arbitrary device commands. Each tool proposal has an exact independent approval. Credentials are kept off the watch, and private file/connector contents are not automatically shared with the model.
 
-### Repository layout
+See [System architecture](docs/ARCHITECTURE.md) for module layout across `src/`, `device/`, `gateway/`, `companion/`, and `tests/`.
 
-| Directory | Responsibility |
-| :--- | :--- |
-| `src/` & `include/` | Native LVGL watch core (`app/events`, `app/remote`, `app/views`, `apps/`) and shared `/v1/*` route contract (`include/rio_gateway_routes.h`) |
-| `device/` & `native/` | Waveshare `waveshare_146` BSP, FreeRTOS runtime, and desktop host transport (`rio_gateway_http`/`snapshot`/`watch`) |
-| `gateway/` | Modular Python private gateway (`http_server`, `providers`, `approval_fsm`, `tool_executor`, `connect_v2`, `phone_link`, `pi_agent/`) |
-| `services/` & `companion/` | Watch services & document preview (`services/`), PC Connect & Android companion (`companion/`) |
-| `simulator/` & `tests/` | Web simulator (`simulator/web/`), product regression, and module boundary tests (`tests/`) |
-| `cmake/` & `scripts/` | Modular CMake targets and CI verification scripts |
-
-[Architecture](docs/0.1.0/AGENT-ARCHITECTURE.md) · [System architecture](docs/ARCHITECTURE.md) · [Pi gateway](gateway/pi_agent/GATEWAY.md) · [Voice configuration](gateway/LOCAL_VOICE.md)
+[Architecture](docs/0.1.0/AGENT-ARCHITECTURE.md) · [Pi gateway](gateway/pi_agent/GATEWAY.md) · [Voice configuration](gateway/LOCAL_VOICE.md)
 
 ## Quick start
 

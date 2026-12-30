@@ -9,15 +9,13 @@
 </p>
 > **新方向：** RiOS 专注 Agent 架构与原生手表软件，硬件采用微雪 ESP32-S3-Touch-LCD-1.46（412 × 412 IPS）。停止自研 PCB，历史设计保留在 Git 记录中。实机验证待完成。[开发板与构建指南](device/boards/waveshare_146/README.md)。
 
-<p align="center"><a href="README.en.md">English</a> · <a href="#快速开始">快速开始</a> · <a href="#系统架构">架构</a> · <a href="#开发状态">开发状态</a></p>
+<p align="center"><a href="README.en.md">English</a> · <a href="#快速开始">快速开始</a> · <a href="#系统架构">架构</a> · <a href="#路线图">路线图</a></p>
 
 ---
 
 RiOS 是一个 **Agent-first 圆屏智能手表软件原型**。用语音交代工作，让授权的电脑或私有网关执行，再在手腕查看审批、进度、截图与文件。手表不是缩小版桌面，不需要把复杂应用搬进 1.46 英寸屏幕。
 
 0.1.0 将真正的 Pi Durable SDK 接入默认 Agent 运行路径；ESP32-S3 上运行 FreeRTOS 与原生 LVGL，保持轻量。重计算和工具调用留在可信主机。
-
-> **开发状态：** 当前主机回归与 ESP32-S3 目标编译（compile-only）均在 CI 中通过；此前版本的真实本地语音有历史实测记录。尚未烧录实体手表、接入真实个人账户或完成硬件认证；不要将 compile-only 镜像烧录到未经适配的板卡。
 
 [产品首页与最新实录影片](../README.md) · [开发文档索引](docs/README.md)
 
@@ -68,18 +66,9 @@ flowchart TD
 - API key / OAuth 凭据不进入手表或模型工具上下文；原始私有文件与连接器正文不因审批操作而自动传给模型。
 - UI、语音、网络与传感器使用独立运行任务。快速唤醒、忙闲自适应刷新和有界 IPC 降低不必要等待。
 
-### 仓库结构
+代码按腕端 `src/`、`device/`、私人网关 `gateway/`、伴侣端 `companion/` 与测试 `tests/` 组织，详见 [系统架构](docs/ARCHITECTURE.md)。
 
-| 目录 | 职责 |
-| :--- | :--- |
-| `src/` & `include/` | 原生 LVGL 腕端核心，按 `app/events`、`app/remote`、`app/views`、`apps/` 分层；共享 `/v1/*` 路由契约在 `include/rio_gateway_routes.h` |
-| `device/` & `native/` | 微雪 `waveshare_146` BSP、FreeRTOS 运行时与桌面 Host 适配（`rio_gateway_http`/`snapshot`/`watch`） |
-| `gateway/` | 模块化 Python 私人网关（`http_server`、`providers`、`approval_fsm`、`tool_executor`、`connect_v2`、`phone_link`、`pi_agent/`） |
-| `services/` & `companion/` | 手表服务与文档预览（`services/`）、PC Connect 与 Android 伴侣（`companion/`） |
-| `simulator/` & `tests/` | 浏览器模拟器（`simulator/web/`）、产品级回归与架构边界测试（`tests/`） |
-| `cmake/` & `scripts/` | 模块化构建配置与 CI 校验脚本 |
-
-[Agent 架构](docs/0.1.0/AGENT-ARCHITECTURE.md) · [系统架构](docs/ARCHITECTURE.md) · [Pi 运行时](gateway/pi_agent/GATEWAY.md) · [多步骤验收](docs/0.1.0/MULTISTEP.md) · [RTOS](device/rtos/README.md)
+[Agent 架构](docs/0.1.0/AGENT-ARCHITECTURE.md) · [Pi 运行时](gateway/pi_agent/GATEWAY.md) · [多步骤验收](docs/0.1.0/MULTISTEP.md) · [RTOS](device/rtos/README.md)
 
 ## 快速开始
 
@@ -147,7 +136,7 @@ bash device/rtos/build-rtos.sh . build-rtos
 - R30 电源接口与 MAXM86161A 采样、质量门控，默认禁用未验证硬件。
 - [微雪开发板适配](device/boards/waveshare_146/README.md) 的 Gerber 仍为 REVIEW-HOLD。
 
-## 开发状态
+## 路线图
 
 优先做深 Agent，不盲目增加普通手表应用。
 

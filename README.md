@@ -68,20 +68,7 @@ bash scripts/build_host.sh
 
 Linux / WSL 主机预览不需要模型密钥。
 
-[软件](software/README.md) · [Agent 架构](software/docs/0.1.0/AGENT-ARCHITECTURE.md) · [系统架构](software/docs/ARCHITECTURE.md) · [网关](software/gateway/README.md) · [本地语音](software/gateway/LOCAL_VOICE.md) · [硬件](software/device/boards/waveshare_146/README.md) · [更新日志](CHANGELOG.md) · [安全策略](SECURITY.md) · [贡献指南](CONTRIBUTING.md)
-
-<details>
-<summary><b>开发状态</b></summary>
-<br>
-
-RiOS Watch 目前是开发原型。宣传片和白底产品图是外观概念示意，表盘画面来自原生 LVGL 实际渲染，并非实物拍摄；部分界面使用示例数据。
-
-- 已通过：本地网关、任务审批、停止、附件和重启恢复的集成测试；主机回归与 ESP32-S3 目标编译（compile-only）均在 GitHub Actions 上通过。
-- 待验证：真实模型账户、传感器、实体手表、手机配对、续航与开发板实测。
-
-[GitHub Actions](https://github.com/QiGai77/RiOSWatch/actions) · [实机验收计划](software/docs/0.1.0/ROADMAP-FIELD-ACCEPTANCE.md) · [早期原生实录](software/docs/launch/film.mp4) · [FLOW 整机概念](software/docs/launch/flow-interaction.mp4)
-
-</details>
+[软件](software/README.md) · [架构](software/docs/ARCHITECTURE.md) · [网关](software/gateway/README.md) · [硬件](software/device/boards/waveshare_146/README.md) · [更新日志](CHANGELOG.md)
 
 <br>
 
