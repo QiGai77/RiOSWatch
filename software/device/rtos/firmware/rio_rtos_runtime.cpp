@@ -128,8 +128,11 @@ void consume_voice(){
 bool clock_valid(const RioUtcSample& t){
  return t.utc_seconds>=1704067200LL&&t.utc_seconds<=4102444799LL&&t.offset_minutes>=-720&&t.offset_minutes<=840;
 }
-void consume_clock(uint32_t now){
+void consume_clock(){
  ClockView v{};if(!xQueueReceive(clockq,&v,0)||!clock_valid(v.sample))return;
+ // The sensor worker may publish while the UI is drawing. Sample monotonic
+ // time after dequeue so sampled_at can never be in our apparent future.
+ const uint32_t now=ms_tick(xTaskGetTickCount());
  auto m=rio_app_model();if(!m)return;
  int64_t utc=v.sample.utc_seconds+(now-v.sampled_at)/1000;
  if(!m->civil_time_valid||m->utc_offset_minutes!=v.sample.offset_minutes||
@@ -276,7 +279,7 @@ void ui_main(void*){
    // Monotonic elapsed drives local timers even after a long scheduler gap;
    // graphics advancement is bounded and the BSP RTC is reconciled below.
    if(elapsed<=60000)rio_device_poll(elapsed);else rio_device_reconcile_elapsed(elapsed);
-   consume_clock(ms_tick(now));fitness_ui_poll();update_outputs(ms_tick(now));
+   consume_clock();fitness_ui_poll();update_outputs(ms_tick(now));
    ticks.fetch_add(1);ui_free.store(uxTaskGetStackHighWaterMark(nullptr));
    if(ms_tick(xTaskGetTickCount()-now)>UI_PERIOD_MS)overruns.fetch_add(1);
    // Overrun handling explicitly yields; do not spin to catch up with missed frames.

@@ -41,7 +41,7 @@ std::atomic<bool> release_document{false},malformed_image{false};
 bool slow_document_mode=false,slow_image_mode=false,priority_mode=false,schedule_mode=false,plan_unknown_mode=false,phone_priority_mode=false,task_receipt_mode=false,slow_weather_mode=false;
 std::atomic<bool> watch_blocked{false},release_watch{false};
 std::atomic<unsigned> stop_http_calls{0},approval_http_calls{0},approval_receipts{0},weather_calls{0},weather_before_controls{0},phone_http_calls{0},weather_before_phone{0};
-std::atomic<bool> gateway_up{true},manual_request{false},malformed_snapshot_mime{false},snapshot_read_timeout{false};
+std::atomic<bool> gateway_up{true},manual_request{false},malformed_snapshot_mime{false},snapshot_read_timeout{false},reject_snapshot_then_disconnect{false},malformed_snapshot_then_disconnect{false};
 std::atomic<unsigned> snapshot_timeouts{0};
 std::mutex failed_lock;std::vector<uint32_t> failed_snapshots;
 std::mutex request_lock;std::condition_variable request_cv;
@@ -68,6 +68,8 @@ FixtureReply fixture_request(const std::string& url,const std::string& method,co
  const auto path=url.substr(std::string("https://rio.fixture").size());
  if(path=="/v1/snapshot"){
    unsigned n=++snapshots;
+   if(reject_snapshot_then_disconnect.exchange(false)){WiFi.linked=false;return {401,"{}",{{"Content-Type","application/json"}}};}
+   if(malformed_snapshot_then_disconnect.exchange(false)){WiFi.linked=false;return {200,"{\"session_epoch\":",{{"Content-Type","application/json"}}};}
    if(snapshot_read_timeout){const auto attempt=++snapshot_timeouts;
     if(attempt%2==0)return {200,"{\"session_epoch\":",{{"Content-Type","application/json"}},HTTPC_ERROR_READ_TIMEOUT};
     return {HTTPC_ERROR_READ_TIMEOUT,"",{}};
@@ -296,6 +298,19 @@ int main(int argc,char** argv){
   malformed_snapshot_mime=true;until([]{return !model.online;},1800);
   malformed_snapshot_mime=false;manual_request=true;until([&]{return model.online&&ui_epoch>original_epoch;},2200);
   rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());puts("PASS MCU MIME mismatch revokes service and exact valid media recovers");return 0;
+ }
+ if(argc==2&&!strcmp(argv[1],"reject_disconnect")){
+  assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq;});
+  for(int malformed=0;malformed<2;malformed++){
+   const auto origin=ui_epoch;const auto clears=offline_clears;
+   if(malformed)malformed_snapshot_then_disconnect=true;else reject_snapshot_then_disconnect=true;
+   until([]{return !model.online;});
+   assert(!WiFi.linked&&transport_detaches==0&&offline_clears>clears);
+   WiFi.linked=true;manual_request=true;until([&]{return model.online&&ui_epoch>origin;});
+   assert(transport_rebinds==0);
+  }
+  rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
+  puts("PASS HTTP rejection and malformed snapshot revoke retained metadata after immediate Wi-Fi loss");return 0;
  }
  if(argc==2&&!strcmp(argv[1],"plan_uncertain")){
   plan_unknown_mode=true;assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq;});

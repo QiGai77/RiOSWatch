@@ -327,7 +327,13 @@ void worker(void* context){
          // interruption, not an HTTP rejection, TLS/clock or protocol failure.
          // Preserve only bounded generic cue/retry metadata for the same
          // authenticated remote; repeated timeouts cannot rebind authority.
-         if(WiFi.status()!=WL_CONNECTED||read_timeout){
+          // A complete HTTP response (including a rejected status or a
+          // malformed 200 snapshot) is authoritative failure even if Wi-Fi
+          // drops before this branch. Preserve the same-remote replay fence
+          // only for a known read timeout or a transport failure with no
+          // HTTP response at all.
+          const bool got_http_response=status>=100&&status<600;
+          if(read_timeout||(!got_http_response&&WiFi.status()!=WL_CONNECTED)){
            if(online){transport_epoch=epoch;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(true);if(!push(r))transport_epoch=0;reset_events();}
          }else if(online||transport_epoch){transport_epoch=0;online=false;epoch=seq=0;Result r{};r.type=Result::Lost;r.generation=next_generation(false);push(r);reset_events();}
       }else if(!online||snap.epoch!=epoch||snap.seq>seq){

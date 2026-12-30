@@ -11,6 +11,7 @@ g++ -std=c++17 -O2 -pthread -Itests/shim -Ifirmware -I../../include ../../src/ri
 "$out/runtime" music_voice_block
 "$out/runtime" power_idle
 "$out/runtime" long_gap
+"$out/runtime" clock_queue_race
 "$out/runtime" gateway_start_retry
 "$out/runtime" prefs_retry
 "$out/runtime" prefs_permanent_failure
@@ -42,6 +43,7 @@ g++ -std=c++17 -O2 -pthread -I../../include -Itests/gateway_shim -Itests/shim -I
 "$out/gateway" schedule_timeout
 "$out/gateway" plan_uncertain
 "$out/gateway" snapshot_mime
+"$out/gateway" reject_disconnect
 "$out/gateway" phone_priority
 g++ -std=c++17 -O2 -pthread -Ifirmware ../../tests/r30_power_smoke.cpp -o "$out/r30_power"
 "$out/r30_power"
