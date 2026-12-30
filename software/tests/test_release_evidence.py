@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,6 +12,7 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from scripts import release_evidence as evidence
+from scripts import evidence_identity
 from waveshare_all_pages import APPS, check_png
 
 
@@ -24,6 +26,25 @@ def chunk(kind, data):
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_ci_report_paths_are_repository_relative_not_subdirectory_relative(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo=Path(temp);software=repo/"software";software.mkdir()
+            subprocess.run(["git","init","-q",str(repo)],check=True)
+            (software/"entry.py").write_text("x=1\n")
+            (repo/"README.md").write_text("fixture\n")
+            subprocess.run(["git","-C",str(repo),"add","."],check=True)
+            subprocess.run(["git","-C",str(repo),"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture"],check=True)
+            (software/"tasks50.json").write_text("{}")
+            (software/"host-evidence.zip").write_bytes(b"fixture")
+            with patch.object(evidence_identity,"ROOT",software):
+                self.assertFalse(evidence_identity.snapshot()["tracked_dirty"])
+                (software/"shadow.py").write_text("x=2\n")
+                self.assertEqual(evidence_identity.snapshot()["dirty_paths"],["software/shadow.py"])
+                (software/"shadow.py").unlink()
+                (repo/"README.md").write_text("changed\n")
+                self.assertEqual(evidence_identity.snapshot()["dirty_paths"],["README.md"])
+
+
     def test_stale_report_and_modified_capture_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);dest=root/'waveshare-all';dest.mkdir()

@@ -18,7 +18,7 @@ def bundle(tasks, frames, output):
     if not __debug__:raise RuntimeError("panel evidence checks require Python assertions enabled")
     version = (ROOT / "VERSION").read_text().strip()
     identity = snapshot()
-    if identity["tracked_dirty"]:raise ValueError("tracked source changes: cannot attest a release revision")
+    if identity["tracked_dirty"]:raise ValueError("tracked source changes or unexpected files: cannot attest a release revision: " + ", ".join(identity.get("dirty_paths",[])))
     data = {"tasks50.json": tasks.read_bytes(), "frames.json": frames.read_bytes(),
             "frames-meta.json": (frames.parent/"frames-meta.json").read_bytes()}
     report = json.loads(data["tasks50.json"])
