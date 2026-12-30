@@ -8,6 +8,7 @@
 #include "rio_voice_esp.h"
 #include "rio_esp_fitness_store.h"
 #include <Arduino.h>
+#include <WiFi.h>
 #include <Wire.h>
 #include <Preferences.h>
 #include <SD_MMC.h>
@@ -195,10 +196,14 @@ bool init_display(){
  config.data_endian=LCD_RGB_DATA_ENDIAN_BIG;config.bits_per_pixel=16;config.vendor_config=&vendor;
  return esp_lcd_new_panel_spd2010(handle,&config,&panel)==ESP_OK&&esp_lcd_panel_reset(panel)==ESP_OK&&esp_lcd_panel_init(panel)==ESP_OK&&esp_lcd_panel_disp_on_off(panel,true)==ESP_OK;
 }
+void round_area(int32_t* x1,int32_t*,int32_t* x2,int32_t*,void*){
+ if(x1&&x2)align_logical_x(*x1,*x2);
+}
 bool flush(int32_t x1,int32_t y1,int32_t x2,int32_t y2,const uint8_t* p,uint32_t stride,void*){
  if(display_fault.load())return false;
  int l=edge(x1),r=edge(x2+1),t=edge(y1),b=edge(y2+1);
  if(l==r||t==b)return true;
+ if((l&3)||(r&3)){display_errors++;return false;}
  if(!raster(x1,y1,x2,y2,p,stride,dma,dma_bytes)){display_errors++;return false;}
  if(esp_lcd_panel_draw_bitmap(panel,l,t,r,b,dma)!=ESP_OK){display_errors++;display_fault=true;ledcWrite(backlight,0);return false;}
  // DMA uses a separate scratch buffer, not LVGL's source. If completion is
@@ -254,8 +259,11 @@ bool pointer(int32_t* x,int32_t* y,bool* pressed,void*){
 }
 bool panel_output(void*,bool awake,uint8_t brightness){
  if(display_fault)return false;
+ if(awake&&!screen_awake&&panel&&esp_lcd_panel_disp_on_off(panel,true)!=ESP_OK){display_errors++;return false;}
  bool ok=ledcWrite(backlight,awake?unsigned(brightness)*1023/100:0);
- if(ok)screen_awake=awake;return ok;
+ if(!ok)return false;
+ if(!awake&&screen_awake&&panel&&esp_lcd_panel_disp_on_off(panel,false)!=ESP_OK){display_errors++;return false;}
+ screen_awake=awake;return true;
 }
 void volume(uint8_t v,bool m,void*){if(sound)rio_esp_i2s_volume(v,m,sound);}
 bool read_accel_locked(float& x,float& y,float& z){
@@ -325,7 +333,7 @@ bool rio_waveshare_start(){
  RioBoardInputConfig input{};input.shake_wake=imu_available;input.raise_wake=false; // raise-axis orientation still requires a physical calibration
  if(!rio_board_conditioner_init(&keys,input))return false;
  RioRtosConfig c{};c.device.draw_a=draw_a;c.device.draw_b=draw_b;c.device.draw_bytes_each=sizeof draw_a;
- c.device.flush=flush;c.device.touch=pointer;c.device.volume=volume;c.device.demo=false;c.device.profile=RIO_PROFILE_WAVESHARE_146;
+ c.device.flush=flush;c.device.touch=pointer;c.device.volume=volume;c.device.demo=false;c.device.profile=RIO_PROFILE_WAVESHARE_146;c.device.rounder=round_area;
  c.read_sensor=read_sensor;c.read_clock=read_clock;c.board_ctx=&clock_cfg;
  c.idle_timeout_ms=30000; // fallback blanking, not ESP deep sleep
  // Use the existing runtime power policy so an idle LCD is not polled
@@ -359,6 +367,12 @@ bool rio_waveshare_start(){
    c.voice.sha256=rio_voice_esp_sha256;c.voice.sample_rate=16000;c.voice.voice_id="stella";c.voice.boot_nonce=esp_random()|1;
    c.voice.bsp=rio_esp_i2s_callbacks(sound);
   }
+ }else if(ssid.length()){
+  WiFi.persistent(false);WiFi.mode(WIFI_STA);WiFi.setSleep(true);
+  WiFi.begin(ssid.c_str(),password.c_str());
+  sntp_set_time_sync_notification_cb(ntp_synced);
+  configTime(0,0,"pool.ntp.org");
+  Serial.println("RiOS: Wi-Fi enabled for NTP/RTC clock sync (gateway not configured)");
  }
  running=rio_rtos_start(c);if(running)ledcWrite(backlight,512);return running;
 }

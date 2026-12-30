@@ -15,7 +15,7 @@
 #include <algorithm>
 #include <type_traits>
 namespace {
-constexpr uint32_t UI_STACK=16384,VOICE_STACK=16384,SENSOR_STACK=3072;
+constexpr uint32_t UI_STACK=16384,VOICE_STACK=16384,SENSOR_STACK=6144;
 constexpr uint32_t UI_PERIOD_MS=10,UI_IDLE_MS=60,VOICE_PERIOD_MS=5,SENSOR_PERIOD_MS=1000,GPS_PERIOD_MS=50;
 constexpr UBaseType_t UI_PRIO=4,VOICE_PRIO=3,SENSOR_PRIO=1;
 constexpr BaseType_t UI_CORE=1,VOICE_CORE=0,SENSOR_CORE=1;

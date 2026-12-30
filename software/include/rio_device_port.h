@@ -27,6 +27,7 @@ typedef bool (*RioDeviceWait)(void* ctx);
  * not evidence that the finger was lifted. Coordinates use RiOS logical 466x466; the Waveshare BSP maps 412x412 physical touch. */
 typedef bool (*RioDeviceTouch)(int32_t* x,int32_t* y,bool* pressed,void* ctx);
 typedef void (*RioDeviceVolume)(uint8_t volume,bool muted,void* ctx);
+typedef void (*RioDeviceRounder)(int32_t* x1,int32_t* y1,int32_t* x2,int32_t* y2,void* ctx);
 
 typedef struct {
  void* draw_a;
@@ -42,6 +43,7 @@ typedef struct {
  bool service_connected;
  bool demo;
  uint8_t profile; // RioDeviceProfile, zero is reference fixture
+ RioDeviceRounder rounder;
 } RioDeviceConfig;
 
 typedef struct {
