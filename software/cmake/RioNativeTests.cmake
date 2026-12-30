@@ -16,6 +16,7 @@ add_test(NAME waveshare_pixels_flow COMMAND rios_watch --panel-pixels --script "
 add_test(NAME waveshare_controls_flow COMMAND rios_watch --panel-pixels --script "${CMAKE_SOURCE_DIR}/tests/waveshare_controls_flow.txt")
 add_test(NAME waveshare_alarm_reschedule_flow COMMAND rios_watch --demo --panel-pixels --script "${CMAKE_SOURCE_DIR}/tests/waveshare_alarm_reschedule_flow.txt")
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME app_domain_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/app_domain_contract.py")
 add_test(NAME waveshare_all_pages COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/waveshare_all_pages.py" "$<TARGET_FILE:rios_watch>" "${CMAKE_BINARY_DIR}/waveshare-all")
 set_tests_properties(waveshare_all_pages PROPERTIES TIMEOUT 120)
 
