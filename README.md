@@ -3,13 +3,18 @@
 <h3 align="center">把 AI Agent 戴在手腕上。</h3>
 
 <p align="center">
+  <b>硬件选用微雪 Waveshare ESP32-S3-Touch-LCD-1.46，配备 1.46 英寸、412 × 412 IPS 触控屏。RiOS 腕端固件、交互和应用均以这块开发板为适配目标。</b>
+</p>
+<p align="center">触控、BOOT 按键或屏幕麦克风都能发起任务。灵动岛集中显示实时进度、逐步审批、音乐和计时，也能停止任务、预览结果附件并核对 SHA-256。</p>
+<p align="center">私人网关通过 Pi Durable 管理持久会话、并行任务和断线恢复，并可接入自选模型、本地语音、提醒、文件预览、Skills、MCP 与只读连接器。</p>
+<p align="center">腕端提供 22 个原生 LVGL 应用，包含时钟、闹钟、计时、日历、天气、计算器和 QMI8658 水平仪。有效 RTC 可帮助离线恢复时间，闹钟与计时器可使用板载扬声器提示；闲置息屏后支持触控、按键和摇动唤醒。TF 卡中有兼容 WAV 且扬声器可用时，才显示本地音乐入口。</p>
+
+<p align="center">
   <a href="https://github.com/QiGai77/RiOSWatch/raw/refs/heads/main/software/docs/launch/rioswatch-launch-720p.mp4"><b>▶ 观看发布片 0:54</b></a> &nbsp;·&nbsp;
-  <a href="#新手上手">快速上手</a> &nbsp;·&nbsp;
-  <a href="software/docs/GETTING-STARTED-WAVESHARE.md">新手手册</a> &nbsp;·&nbsp;
+  <a href="software/README.md">快速上手</a> &nbsp;·&nbsp;
   <a href="software/device/boards/waveshare_146/README.md">硬件</a> &nbsp;·&nbsp;
   <a href="README.en.md">English</a>
 </p>
-> **新方向：** RiOS 专注 Agent 架构与原生手表软件，硬件采用微雪 ESP32-S3-Touch-LCD-1.46（412 × 412 IPS）。停止自研 PCB，历史设计保留在 Git 记录中。实机验证待完成。[开发板与构建指南](software/device/boards/waveshare_146/README.md)。
 
 
 <br>
@@ -51,25 +56,6 @@
 | 触控、BOOT、六轴传感器 | 文件预览、授权工作区、Android 伴侣 |
 
 </div>
-
-## 新手上手
-
-购买 **[微雪 ESP32-S3-Touch-LCD-1.46 整板](https://docs.waveshare.com/ESP32-S3-Touch-LCD-1.46)**，不是裸屏。它已集成 ESP32-S3、16 MB Flash / 8 MB PSRAM、412 × 412 圆屏、触控、Wi-Fi、麦克风、音频、六轴传感器、RTC、TF 和 USB-C。首次用 USB 供电，不需要自己画 PCB 或焊接。
-
-| 第一步 | 接下来怎么做 |
-| :-- | :-- |
-| 还没买板 | 在 Linux / WSL 编译并查看实际 412 × 412 LVGL 渲染，不需要模型账号 |
-| 已收到板子 | 用 USB 测出厂屏幕和触控，记录 COM 串口并完整备份 16 MB Flash |
-| 编译 RiOS | Arduino CLI 1.6.1 + ESP32 Core 3.3.11，使用唯一微雪目标及固定 LVGL |
-| 准备 Agent | 在自己的电脑启动私人网关，配置 Pi + DeepSeek 或可选 Codex，准备本地语音 |
-| 准备连网 | 配置自己的 2.4 GHz Wi-Fi、可信 HTTPS、私人 NVS；模型密钥不进入表 |
-| 正式烧录、佩戴 | 等待经真实板验证的镜像和完整烧录清单，再执行刷机、自检及功能验收 |
-
-> **注意：目前是开发原型，不是开箱即用的已发布固件。** CI 的 ESP32-S3 编译产物标记为 compile-only / flashable: false，请勿直接烧录或覆盖出厂 Flash。PR #4、PR #5 的修复仍是草稿分支，合并后需要重新验收。
-
-**[打开完整中文入门手册 →](software/docs/GETTING-STARTED-WAVESHARE.md)**
-
-手册包含 Windows 备份、WSL 构建、未来正式刷机流程、HTTPS 与 Wi-Fi 配置、首个真实 Agent 任务、22 个原生应用及条件本地音乐入口、故障恢复和实物验收清单。保留 [官方出厂恢复方法](https://docs.waveshare.com/ESP32-S3-Touch-LCD-1.46/Firmware-Flashing)。
 
 ## 开始构建
 
