@@ -1,6 +1,7 @@
 """Ensure standalone components agree with VERSION."""
 import json
 import re
+import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -11,7 +12,6 @@ if json.loads((root / "simulator/web/package.json").read_text("utf8"))["version"
     raise SystemExit("Web package version mismatch")
 for name, expected in {
     "include/rio_version.h": f'#define RIO_VERSION "{version}"',
-    "gateway/rio_gateway.py": f'"RiOSGateway/{version}"',
     "companion/service.py": f'"RiOS-Companion/{version}"',
     "companion/connect/bridge.py": f'"RiOSConnect/{version}"',
     "simulator/web/public/index.html": f"<title>RiOS Watch {version} ",
@@ -26,4 +26,8 @@ for name, expected in {
 # different heading layout or allowing two inconsistent versions.
 if f"https://img.shields.io/badge/version-{version}-" not in (root / "README.md").read_text("utf8"):
     raise SystemExit("Product version mismatch in README.md badge")
+sys.path.insert(0, str(root))
+from gateway.rio_gateway import Handler
+if Handler.server_version != f"RiOSGateway/{version}":
+    raise SystemExit("Gateway HTTP product version mismatch")
 print("PASS RiOS Watch", version)
