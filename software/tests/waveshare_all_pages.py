@@ -1,10 +1,14 @@
 """Actual LVGL host panel snapshots and app-routing, no device or network."""
 import hashlib
+import json
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import zlib
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.evidence_identity import snapshot
 
 APPS = [
     (7,"SETTINGS","AGENT_SETTINGS"), (25,"CONNECTORS","APP_DETAIL"),
@@ -35,6 +39,9 @@ def check_png(path):
     return hashlib.sha256(raw).hexdigest()
 def main():
     exe=Path(sys.argv[1]).resolve();dest=Path(sys.argv[2]).resolve();dest.mkdir(parents=True,exist_ok=True)
+    identity=snapshot()
+    # A failed run must not leave usable evidence from a previous run.
+    for name in ("frames.json", "frames-meta.json"):(dest/name).unlink(missing_ok=True)
     script=["assert-page HOME","assert-state OFFLINE","snapshot 00-home.png"]
     files=["00-home.png"]
     for i,(app,name,page) in enumerate(APPS,1):
@@ -59,14 +66,18 @@ def main():
                "crown", "assert-page HOME", "quit"]
     path=dest/"all-pages.txt";path.write_text("\n".join(script)+"\n")
     subprocess.run([str(exe),"--panel-pixels","--script",str(path)],cwd=dest,check=True,timeout=90)
-    import json
     captures = files + ["battery-fresh.png", "battery-invalid.png", "level-fresh.png", "level-stale.png"]
     fingerprints = {name: check_png(dest/name) for name in captures}
-    (dest/"frames.json").write_text(json.dumps(fingerprints, indent=2))
     hashes={fingerprints[f] for f in files}
     assert len(hashes)>=20, "Unexpected duplicate or stale page renders"
     corner=dest/"reject-corner.txt";corner.write_text("tap 0 0\nquit\n")
     run=subprocess.run([str(exe),"--panel-pixels","--script",str(corner)],cwd=dest,capture_output=True,text=True,timeout=15)
     assert run.returncode!=0 and "touch outside circular panel" in run.stderr+run.stdout,run
+    if snapshot()!=identity:raise RuntimeError("Source revision changed during panel regression")
+    manifest=dest/"frames.json"
+    manifest.write_text(json.dumps(fingerprints,indent=2))
+    meta=dict(**identity, scope="native host panel", frames_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
+              host_binary_sha256=hashlib.sha256(exe.read_bytes()).hexdigest())
+    (dest/"frames-meta.json").write_text(json.dumps(meta,indent=2))
     print(f"PASS {len(captures)} native 412x412 renders; all 22 supported apps, hidden app gates, circular touch rejection")
 if __name__=="__main__":main()

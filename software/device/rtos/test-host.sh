@@ -63,4 +63,5 @@ g++ -std=c++17 -O2 tests/waveshare_peripherals_host.cpp -o "$out/ws146_periphera
 "$out/ws146_peripherals"
 python3 scripts/test_target_manifest.py
 python3 scripts/test_firmware_budget.py
+python3 scripts/test_compact_visual_assets.py
 python3 scripts/test_waveshare_selftest.py

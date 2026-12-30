@@ -1,3 +1,4 @@
+#include "rio_compact_visual.h"
 #include "rio_waveshare_146.h"
 #include "rio_waveshare_scale.h"
 #include "rio_waveshare_touch.h"
@@ -333,6 +334,8 @@ bool rio_waveshare_start(){
  static_assert(RIO_W==rio_ws146::logical&&RIO_H==rio_ws146::logical);
  // Vendor power latch only while its physical power key is held at startup.
  pinMode(power_key,INPUT);pinMode(power_hold,OUTPUT);digitalWrite(power_hold,digitalRead(power_key)==LOW?HIGH:LOW);
+ // Preserve the physical latch before the bounded visual-arena bootstrap.
+ if(!rio_compact_visual_init())return false;
  pinMode(boot,INPUT_PULLUP);pinMode(touch_int,INPUT_PULLUP);
  analogReadResolution(12);
  if(!Wire.begin(i2c_sda,i2c_scl,100000))return false;Wire.setTimeOut(40);

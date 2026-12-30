@@ -1,4 +1,5 @@
 """Offline acceptance commands. No external providers or saved credentials."""
+import contextlib
 import hashlib
 import json
 import os
@@ -88,8 +89,15 @@ def benchmark(version):
     names = (ROOT / "benchmarks/tasks50.txt").read_text().splitlines()
     if len(names) != 50 or len(set(names)) != 50:
         raise ValueError("Expected 50 distinct acceptance scenarios")
+    from scripts.evidence_identity import snapshot
+    identity = snapshot()
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
-    result = unittest.TextTestRunner(resultclass=Results, verbosity=2).run(suite)
+    # Keep stdout valid JSON even if a test fixture prints diagnostics.
+    with contextlib.redirect_stdout(sys.stderr):
+        result = unittest.TextTestRunner(resultclass=Results, verbosity=2).run(suite)
+    after = snapshot()
+    if after != identity:
+        raise RuntimeError("Source revision changed during benchmark")
     failed = {test.id() for test, _ in result.errors + result.failures}
     skipped = {test.id() for test, _ in result.skipped}
     rows = []
@@ -98,7 +106,7 @@ def benchmark(version):
                   else "failed" if name in failed else "passed")
         rows.append(dict(task=name, status=status, seconds=result.times.get(name)))
     ok = result.wasSuccessful() and all(row["status"] == "passed" for row in rows)
-    print(json.dumps(dict(version=version, scope="local fixtures", passed=ok, tasks=rows), indent=2))
+    print(json.dumps(dict(version=version, scope="local fixtures", **identity, passed=ok, tasks=rows), indent=2))
     return int(not ok)
 
 

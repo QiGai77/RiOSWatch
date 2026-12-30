@@ -20,4 +20,8 @@ Demo 在临时目录启动本机 HTTP Gateway，使用随机凭据和固定的�
 
 ## Review a candidate
 
-Run python scripts/release_evidence.py tasks50.json build-host/waveshare-all/frames.json OUTPUT.zip from a clean checkout of the tested revision. The command packages only the two reports, product version, revision and checksums. Keep firmware build evidence from the matching target job alongside it. No tag, publishing, flashing or owner configuration is involved.
+Run python scripts/release_evidence.py tasks50.json build-host/waveshare-all/frames.json OUTPUT.zip from a clean checkout of the tested revision. The command checks that both reports belong to the exact clean tracked revision, requires finite timings, and re-hashes the actual host executable and all 27 rendered PNG pixel buffers before packaging the reports, panel provenance, revision and checksums. Stale reports and mutated captures fail closed. Keep firmware build evidence from the matching target job alongside it. No tag, publishing, flashing or owner configuration is involved.
+
+## Firmware integration gate
+
+The 0.3.0 branch preserves the exact 4 MiB OTA partitions and original SVG asset partition. The generated build-stage lossless resource arena is bounded to 2 MiB of PSRAM; current 60 resource entries are verified individually by SHA-256. Read-only SVG descriptors stay in flash, with LVGL raw/expanded glyph-path host fixtures, and existing budgets still limit cumulative static RAM growth to 2 KiB against 0.2.0. Both linked program and actual OTA image must fit within 70% of the slot. The CI evidence reports actual byte counts; physical boot time, memory peaks and power are explicitly pending.

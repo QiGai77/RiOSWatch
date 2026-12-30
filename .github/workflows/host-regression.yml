@@ -48,7 +48,7 @@ jobs:
       - name: Host build dependencies
         run: |
           sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends cmake g++ pkg-config libssl-dev libcurl4-openssl-dev libreoffice-writer libreoffice-impress fonts-dejavu-core fonts-liberation fonts-noto-cjk
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends cmake g++ pkg-config libssl-dev libcurl4-openssl-dev zlib1g-dev libreoffice-writer libreoffice-impress fonts-dejavu-core fonts-liberation fonts-noto-cjk
           python -m pip install -r requirements-v3.txt -r requirements-mcp.txt
       - name: Native, gateway, Pi SDK, connector and web fixture checks
         run: bash scripts/verify-ci.sh
@@ -116,3 +116,19 @@ jobs:
           export LC_ALL=C.UTF-8
           bash device/rtos/build-rtos.sh . build-rtos-ci
           find build-rtos-ci -name target-build-evidence.json -type f -print -exec cat {} \;
+          evidence="$(find build-rtos-ci -name target-build-evidence.json -type f -print -quit)"
+          test -n "$evidence"
+          python3 device/rtos/scripts/check_firmware_budget.py "$evidence"
+
+      - name: Preserve compile-only resource evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: target-resource-evidence
+          if-no-files-found: error
+          path: |
+            software/build-rtos-ci/run.*/target-build-evidence.json
+            software/build-rtos-ci/run.*/compact-visual-evidence.json
+            software/build-rtos-ci/run.*/target-source-hashes.json
+            software/build-rtos-ci/run.*/staged-source-hashes.json
+            software/build-rtos-ci/run.*/compile.log
+            software/build-rtos-ci/run.*/out/*.map

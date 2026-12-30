@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from firmware_budget import ASSETS, BASE, GROWTH, RAM, enforce, measure
+from firmware_budget import ASSETS, BASE, GROWTH, RAM, APP_PERCENT, enforce, measure
 from target_manifest import OTA_BYTES
 
 
@@ -19,13 +19,17 @@ class BudgetTest(unittest.TestCase):
         rows = measure(summary(), 3867824, 6555899, OTA_BYTES)
         self.assertEqual(rows["image"]["remaining"], 326480)
         self.assertEqual(rows["static_ram"]["remaining"], 111928)
-        self.assertTrue(all(row["passed"] and row["delta"] == 0 for row in rows.values()))
+        self.assertTrue(all(row["delta"] == 0 for row in rows.values()))
+        self.assertFalse(rows["program"]["passed"])
+        self.assertFalse(rows["image"]["passed"])
+        self.assertTrue(rows["static_ram"]["passed"])
 
     def test_limits_are_independent(self):
         for key in BASE:
             for extra in (0, 1):
                 sizes = BASE.copy()
-                sizes[key] = (ASSETS if key == "assets" else BASE[key] + GROWTH[key]) + extra
+                for metric in ("program", "image"): sizes[metric] = OTA_BYTES * APP_PERCENT // 100
+                sizes[key] = (ASSETS if key == "assets" else OTA_BYTES * APP_PERCENT // 100 if key in ("program", "image") else BASE[key] + GROWTH[key]) + extra
                 log = summary(sizes["program"], sizes["static_ram"])
                 rows = measure(log, sizes["image"], sizes["assets"], OTA_BYTES)
                 self.assertEqual([k for k, v in rows.items() if not v["passed"]],
