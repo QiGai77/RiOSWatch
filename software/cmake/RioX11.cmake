@@ -17,7 +17,7 @@ if(RIO_ENABLE_X11 AND NOT RIO_PLATFORM_ONLY)
   target_link_libraries(rios_watch_x11 PRIVATE rios_app_core rios_host_backend "${RIO_X11_LIBRARY}")
 
   if(RIO_ENABLE_GATEWAY)
-    target_sources(rios_watch_x11 PRIVATE native/rio_gateway_host.cpp)
+    target_sources(rios_watch_x11 PRIVATE ${RIO_GATEWAY_HOST_SOURCES})
     target_include_directories(rios_watch_x11 PRIVATE native "${RIO_JSON_DIR}/single_include")
     target_compile_definitions(rios_watch_x11 PRIVATE RIO_ENABLE_GATEWAY=1)
     target_link_libraries(rios_watch_x11 PRIVATE PkgConfig::RIO_CURL OpenSSL::Crypto)

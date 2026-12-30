@@ -2,6 +2,7 @@
 // Independent, allocation-free, bounded snapshot/ack decoder. No Arduino dependency.
 #include "rio_app.h"
 #include "rio_model_label.h"
+#include "rio_task_wire.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -152,9 +153,7 @@ public:
       else if(!strcmp(str,"completed"))k.state=RIO_TASK_DONE;else if(!strcmp(str,"failed"))k.state=RIO_TASK_FAILED;
       else if(!strcmp(str,"cancelled"))k.state=RIO_TASK_CANCELLED;else return false;
       if(!string(field(i,"kind"),str,sizeof(str)))return false;
-      if(!strcmp(str,"files")||!strcmp(str,"generate")||!strcmp(str,"hash"))k.kind=RIO_KIND_FILE;
-      else if(!strcmp(str,"computer"))k.kind=RIO_KIND_COMPUTER;else if(!strcmp(str,"phone"))k.kind=RIO_KIND_PHONE;
-      else if(!strcmp(str,"code"))k.kind=RIO_KIND_CODE;else if(!strcmp(str,"document"))k.kind=RIO_KIND_PDF;else k.kind=RIO_KIND_GENERAL;
+      k.kind=rio_task_wire::kind(str);
       int64_t pr;if(!num(field(i,"progress"),pr)||pr< -1||pr>100)return false;k.progress=int(pr);
       if(!string(field(i,"title"),k.title,sizeof(k.title))||!*k.title||!string(field(i,"subtitle"),k.subtitle,sizeof(k.subtitle)))return false;
       if(!u32(i,"shots",v)||v>255)return false;k.shots=v;if(!u32(i,"files",v)||v>255)return false;k.files=v;

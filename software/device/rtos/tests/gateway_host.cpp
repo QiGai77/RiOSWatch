@@ -38,8 +38,8 @@ std::atomic<uint32_t> remote_epoch{77},snapshots{0},watch_polls{0};
 std::atomic<unsigned> cancel_calls{0};
 std::atomic<unsigned> document_calls{0},document_results{0},document_returned{0},image_calls{0},image_results{0},image_returned{0},image_errors{0};
 std::atomic<bool> release_document{false},malformed_image{false};
-bool slow_document_mode=false,slow_image_mode=false,priority_mode=false,schedule_mode=false,plan_unknown_mode=false,phone_priority_mode=false,task_receipt_mode=false,slow_weather_mode=false;
-std::atomic<bool> watch_blocked{false},release_watch{false};
+bool slow_document_mode=false,slow_image_mode=false,priority_mode=false,schedule_mode=false,plan_unknown_mode=false,phone_priority_mode=false,task_receipt_mode=false,slow_weather_mode=false,slow_phone_mode=false;
+std::atomic<bool> watch_blocked{false},release_watch{false},phone_entered{false},release_phone{false},release_weather{false};
 std::atomic<unsigned> stop_http_calls{0},approval_http_calls{0},approval_receipts{0},weather_calls{0},weather_before_controls{0},phone_http_calls{0},weather_before_phone{0};
 std::atomic<bool> gateway_up{true},manual_request{false},malformed_snapshot_mime{false},snapshot_read_timeout{false},reject_snapshot_then_disconnect{false},malformed_snapshot_then_disconnect{false};
 std::atomic<unsigned> snapshot_timeouts{0};
@@ -107,14 +107,16 @@ FixtureReply fixture_request(const std::string& url,const std::string& method,co
    return json(R"({"session_epoch":77,"root_id":"0123456789abcdef0123456789abcdef"})");
  }
  if(path=="/v1/watch/weather/refresh"){
-   assert((priority_mode||phone_priority_mode||slow_weather_mode)&&method=="POST");++weather_calls;
+   assert((priority_mode||phone_priority_mode||slow_weather_mode)&&method=="POST");const auto weather_index=++weather_calls;
+   if(slow_phone_mode&&weather_index==1){std::unique_lock<std::mutex> lock(request_lock);request_cv.wait_for(lock,std::chrono::seconds(10),[]{return release_weather.load();});}
    if(slow_weather_mode){std::unique_lock<std::mutex> lock(request_lock);request_cv.wait_for(lock,std::chrono::seconds(2),[]{return release_watch.load();});}
-   if(phone_priority_mode){if(!phone_http_calls.load())++weather_before_phone;}
+   if(phone_priority_mode){if((!slow_phone_mode||weather_index>1)&&!phone_http_calls.load())++weather_before_phone;}
    else if(!stop_http_calls.load()||!approval_http_calls.load())++weather_before_controls;
    return json(R"({"ok":true})");
  }
  if(path=="/v1/phone/watch/request"){
-   assert(phone_priority_mode&&method=="POST"&&json_str(body,"action")=="call.hangup"&&json_str(body,"target_id")=="fixture-call");++phone_http_calls;return json(R"({"ok":true})");
+   assert(phone_priority_mode&&method=="POST"&&json_str(body,"action")=="call.hangup"&&json_str(body,"target_id")=="fixture-call");if(slow_phone_mode){phone_entered=true;std::unique_lock<std::mutex> lock(request_lock);request_cv.wait_for(lock,std::chrono::seconds(5),[]{return release_phone.load();});}
+   ++phone_http_calls;return json(R"({"ok":true})");
  }
  if(path=="/v1/proposals/91/decision"){
    assert(priority_mode&&method=="POST"&&json_str(body,"decision")=="reject");++approval_http_calls;
@@ -356,6 +358,23 @@ int main(int argc,char** argv){
   ui_hook(RIO_ACT_PHONE_HANGUP,1,ui_context);release_watch=true;request_cv.notify_all();
   until([]{return phone_http_calls==1&&weather_calls==4;},1500);assert(weather_before_phone==0);
   rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());puts("PASS exact MCU call control prioritized ahead of auxiliary requests (fixture)");return 0;
+ }
+ if(argc==2&&!strcmp(argv[1],"phone_inflight_priority")){
+  phone_priority_mode=true;slow_phone_mode=true;release_watch=true;
+  assert(rio_esp_gateway_start(cfg));until([]{return model.online&&ui_seq;});
+  model.watch_services_seq=1;model.watch_services.phone.connected=true;model.watch_services.phone.control=true;model.watch_services.phone.state=RIO_CALL_ACTIVE;model.watch_services.phone.link_state=RIO_PHONE_LINK_CONNECTED;model.watch_services.phone.lease_seconds=300;std::strcpy(model.watch_services.phone.target_id,"fixture-call");
+  ui_hook(RIO_ACT_APP_ACTION,(uint32_t(RIO_APP_WEATHER)<<16)|1,ui_context);until([]{return weather_calls==1;});
+  const auto before=watch_polls.load();
+  for(unsigned i=0;i<4;i++)ui_hook(RIO_ACT_APP_ACTION,(uint32_t(RIO_APP_WEATHER)<<16)|1,ui_context);
+  // Let the control worker forward pending weather before queueing phone.
+  until([&]{return watch_polls.load()>=before+2;});assert(weather_calls==1);
+  ui_hook(RIO_ACT_PHONE_HANGUP,1,ui_context);until([]{return phone_entered.load();});
+  release_weather=true;request_cv.notify_all();
+  std::this_thread::sleep_for(std::chrono::milliseconds(350));
+  assert(weather_calls==1&&weather_before_phone==0);
+  release_phone=true;request_cv.notify_all();until([]{return phone_http_calls==1&&weather_calls>1;},1500);
+  assert(weather_before_phone==0);rio_esp_gateway_stop();shim_join();assert(!rio_esp_gateway_worker_active());
+  puts("PASS MCU in-flight phone control fences subsequent auxiliary weather work");return 0;
  }
  if(argc==2&&!strcmp(argv[1],"control_priority")){
   priority_mode=true;assert(rio_esp_gateway_start(cfg));

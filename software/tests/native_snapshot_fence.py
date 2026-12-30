@@ -8,7 +8,7 @@ import json, os, secrets, subprocess, sys, tempfile, threading, time
 host = Path(sys.argv[1]).resolve()
 token = secrets.token_urlsafe(32)
 lock = threading.Lock()
-phase = [10, 1, 'a' * 64, 77, 0, False, False, False, ""]
+phase = [10, 1, 'a' * 64, 77, 0, False, False, False, "", 20]
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -19,8 +19,8 @@ class Handler(BaseHTTPRequestHandler):
         header_mode = ""
         if self.path == '/v1/snapshot':
             with lock:
-                seq, pid, digest, embedded, scope, has_task, duplicate, unknown, header_mode = phase
-            tasks = [{'id': 7, 'state': 'running', 'kind': 'files', 'progress': 20,
+                seq, pid, digest, embedded, scope, has_task, duplicate, unknown, header_mode, progress = phase
+            tasks = [{'id': 7, 'state': 'running', 'kind': 'files', 'progress': progress,
                       'title': 'Scoped task', 'subtitle': 'Fixture', 'shots': 0, 'files': 0,
                       'can_resume': False, 'can_stop': True}] if has_task else []
             if unknown:
@@ -70,9 +70,9 @@ with tempfile.TemporaryDirectory(prefix='rios-native-snapshot-') as tmp:
             if p.poll() is not None:
                 raise AssertionError(p.stdout.read() + p.stderr.read())
             raise AssertionError('Native snapshot marker missing: ' + name)
-    def change(seq, pid, digest, embedded=77, scope=0, has_task=False, duplicate=False, unknown=False, header_mode=""):
+    def change(seq, pid, digest, embedded=77, scope=0, has_task=False, duplicate=False, unknown=False, header_mode="", progress=20):
         with lock:
-            phase[:] = [seq, pid, digest, embedded, scope, has_task, duplicate, unknown, header_mode]
+            phase[:] = [seq, pid, digest, embedded, scope, has_task, duplicate, unknown, header_mode, progress]
     try:
         step('initial', ['gateway-sync', 'assert-online 1', 'assert-approval 1'])
         # Same sequence, different proposal is not a new authoritative snapshot.
@@ -124,6 +124,20 @@ with tempfile.TemporaryDirectory(prefix='rios-native-snapshot-') as tmp:
         step('length-recovered', ['gateway-sync', 'gateway-sync', 'assert-online 1', 'assert-approval 15'])
         change(27, 16, 'a' * 64, header_mode='bad-length')
         step('bad-length', ['gateway-check', 'assert-online 0', 'assert-approval 0'])
+        # Match strict MCU integer admission before narrowing to C++ int.
+        # Float and enormous integer values must never become plausible progress.
+        change(28, 0, 'a' * 64, has_task=True, progress=20)
+        step('progress-recovered', ['gateway-sync', 'gateway-sync', 'assert-online 1'])
+        change(29, 0, 'a' * 64, has_task=True, progress=20.5)
+        step('progress-fraction', ['gateway-check', 'assert-online 0'])
+        change(30, 0, 'a' * 64, has_task=True, progress=-1)
+        step('progress-indeterminate', ['gateway-sync', 'gateway-sync', 'assert-online 1'])
+        change(31, 0, 'a' * 64, has_task=True, progress=4294967316)
+        step('progress-wrap', ['gateway-check', 'assert-online 0'])
+        change(32, 0, 'a' * 64, has_task=True, progress=100)
+        step('progress-max', ['gateway-sync', 'gateway-sync', 'assert-online 1'])
+        change(33, 0, 'a' * 64, has_task=True, progress=18446744073709551615)
+        step('progress-u64', ['gateway-check', 'assert-online 0'])
         out, err = p.communicate('quit\n', timeout=8)
         assert p.returncode == 0, out + err
         print('PASS native snapshot freshness, approval digest fence and recovery through actual localhost HTTP')

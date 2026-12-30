@@ -44,6 +44,22 @@ assert agent_planner.Planner is importlib.import_module('agent_planner').Planner
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertIn("--workspace", run.stdout)
 
+    def test_shared_watch_route_vocabulary(self):
+        header = (ROOT / "include/rio_gateway_routes.h").read_text()
+        for path in ("native/rio_gateway_host.cpp", "device/rtos/firmware/rio_esp_gateway.cpp"):
+            source = (ROOT / path).read_text()
+            self.assertIn('#include "rio_gateway_routes.h"', source)
+            self.assertNotIn('"/v1/', source)
+        for module in ("rio_gateway_http.cpp", "rio_gateway_snapshot.cpp", "rio_gateway_watch.cpp"):
+            source = (ROOT / "native" / module).read_text()
+            # These units may parse and return typed values, but cannot publish
+            # app state or call UI code. All authority remains in pump()/ingress.
+            self.assertNotRegex(source, r"\brio_app_\w+\s*\(")
+            self.assertNotRegex(source, r"\blv_\w+\s*\(")
+            self.assertNotIn('"/v1/', source)
+        for route in ("/v1/actions", "/v1/plan/cancel", "/v1/snapshot",
+                      "/v1/proposals/", "/v1/tasks/"):
+            self.assertEqual(header.count(f'"{route}"'), 1)
 
 
 if __name__ == "__main__":
