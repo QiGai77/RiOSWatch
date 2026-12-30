@@ -1,6 +1,6 @@
 #include "rio_svg_bridge.h"
 #include "rio_host.h"
-#include "../device/boards/waveshare_146/bsp/rio_waveshare_scale.h"
+#include "../../device/boards/waveshare_146/bsp/rio_waveshare_scale.h"
 #include <algorithm>
 #include <array>
 #include <cassert>

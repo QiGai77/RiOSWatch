@@ -16,5 +16,5 @@ with tempfile.TemporaryDirectory() as d:
  foreign=pack(json.loads((ROOT/"sdk/miniapps/counter.json").read_text()),ec.generate_private_key(ec.SECP256R1()))
  for name,value in (("a",a),("b",b),("bad",invalid),("foreign",foreign)):(p/name).write_bytes(value)
  exe=p/"test"
- subprocess.run(["g++","-std=c++17","-I"+str(ROOT/"include"),str(ROOT/"src/rio_miniapp_core.cpp"),str(ROOT/"tests/miniapp_core_smoke.cpp"),"-lcrypto","-o",str(exe)],check=True)
+ subprocess.run(["g++","-std=c++17","-I"+str(ROOT/"include"),str(ROOT/"src/services/rio_miniapp_core.cpp"),str(ROOT/"tests/miniapp_core_smoke.cpp"),"-lcrypto","-o",str(exe)],check=True)
  subprocess.run([str(exe),str(pub),*(str(p/n) for n in ("a","b","bad","foreign"))],check=True)

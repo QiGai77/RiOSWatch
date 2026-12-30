@@ -1,0 +1,24 @@
+# Shared native LVGL sources and private headers. Used by host CMake and ESP32 staging.
+src/app/rio_app.cpp
+src/apps/rio_app_digits.h
+src/apps/rio_apps.cpp
+src/apps/rio_fitness_ui.cpp
+src/apps/rio_launcher_icons.h
+src/apps/rio_svg_live_apps.cpp
+src/services/rio_documents.cpp
+src/services/rio_fitness.cpp
+src/services/rio_local_music.cpp
+src/services/rio_miniapp_core.cpp
+src/services/rio_miniapps.cpp
+src/ui/rio_agent_settings_visual.cpp
+src/ui/rio_chat.cpp
+src/ui/rio_chat_panel.h
+src/ui/rio_home.cpp
+src/ui/rio_onboarding_visual.cpp
+src/ui/rio_pinyin_dict.h
+src/ui/rio_smart_island.cpp
+src/ui/rio_svg_bridge.cpp
+src/ui/rio_svg_native.cpp
+src/ui/rio_task_icons.h
+src/ui/rio_task_island.cpp
+src/ui/rio_tasks.cpp
