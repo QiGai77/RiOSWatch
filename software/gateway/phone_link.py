@@ -58,6 +58,7 @@ class PhoneLink:
         self.link_state = "not_paired"
         self.media_mode = False
         self.notices = {}
+        self.notice_seen = {}
         self.commands = {}
         self.requests = {}
         self.call = _default_call_state()
@@ -69,6 +70,7 @@ class PhoneLink:
             self.session = None
             self.link_state = reason
             self.notices.clear()
+            self.notice_seen.clear()
             self.commands.clear()
             self.requests.clear()
             self.call = _default_call_state()
@@ -138,6 +140,7 @@ class PhoneLink:
                 "absolute_expires_in": absolute,
                 "renewable": renewable,
                 "watch_relay": watch_relay,
+                "reconnect_version": 1,
             }
 
     def renew(self, bearer, sid):
@@ -202,6 +205,8 @@ class PhoneLink:
                 self._handle_notice_event(session, b)
             elif kind == "notice_remove":
                 self._handle_notice_remove_event(session, b)
+            elif kind == "notice_sync":
+                phone_events.sync_notices(self, session, b)
             elif kind == "call":
                 self._handle_call_event(session, b)
             elif kind == "media":
@@ -312,10 +317,24 @@ class PhoneLink:
         strict(b, ("id", "digest", "status"))
         with self.lock:
             self.auth(bearer, sid)
-            cmd = self._lookup_command_locked(b["id"], b["digest"], "claimed")
             check(b["status"] in ("dispatched", "stale", "unsupported", "failed"))
+            cmd = self.commands.get(b["id"]) if ident(b["id"]) else None
+            check(cmd and isinstance(b["digest"], str) and hmac.compare_digest(cmd["digest"], b["digest"]),
+                  "phone_command_invalid", 409)
+            # A lost result response may be retried as the exact same receipt;
+            # never change a terminal status or grant a second execution.
+            check(cmd["status"] in ("claimed", b["status"]), "phone_command_invalid", 409)
             cmd["status"] = b["status"]
             return {"ok": True}
+
+    def command_status(self, bearer, sid, cmd_id, cmd_digest):
+        with self.lock:
+            session = self.auth(bearer, sid)
+            cmd = self.commands.get(cmd_id) if ident(cmd_id) else None
+            check(cmd and isinstance(cmd_digest, str) and hmac.compare_digest(cmd["digest"], cmd_digest),
+                  "phone_command_invalid", 409)
+            session["heartbeat"] = self.clock()
+            return {"ok": True, "command": self.public(cmd)}
 
     def status(self):
         with self.lock:

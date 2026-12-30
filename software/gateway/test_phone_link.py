@@ -67,6 +67,61 @@ class PhoneTests(unittest.TestCase):
         self.assertFalse(self.req("/v1/watch/snapshot")[1]["notifications"]["items"])
         self.assertEqual(self.event(meta)[0],401)
 
+    def test_reconnect_snapshot_preserves_selected_content_and_never_revives_removed_notice(self):
+        self.pair()
+        pkg="org.owner.notes"
+        a,b,c=[x*24 for x in "abc"]
+        meta=lambda nid:{"kind":"notice","package":pkg,"id":nid,"mode":"metadata"}
+        self.event(meta(a));self.event(meta(b))
+        self.event({**meta(a),"mode":"selected","title":"Owner-selected","body":"fixture","selected":True})
+        self.event({"kind":"notice_remove","package":pkg,"id":b})
+        sync={"kind":"notice_sync","items":[{"id":a,"package":pkg},{"id":b,"package":pkg},{"id":c,"package":pkg}]}
+        self.assertEqual(self.event(sync)[0],200)
+        rows={n["id"]:n for n in self.req("/v1/watch/notifications")[1]["items"]}
+        self.assertEqual(set(rows),{"ph-"+a,"ph-"+c})
+        self.assertEqual(rows["ph-"+a]["body"],"fixture")
+        self.assertEqual(self.event({**sync,"items":[{"id":a,"package":"org.unselected.app"}]})[0],403)
+        self.assertEqual(len(self.req("/v1/watch/notifications")[1]["items"]),2)
+        self.assertEqual(self.event({"kind":"notice_sync","items":[{"id":c,"package":pkg}]})[0],200)
+        self.assertEqual(self.event(meta(a))[0],200)
+        self.assertEqual({n["id"] for n in self.req("/v1/watch/notifications")[1]["items"]},{"ph-"+c})
+
+    def test_original_lease_survives_short_outages_and_expires_at_server_boundary(self):
+        self.pair()
+        tick=[100.]
+        self.link.clock=lambda:tick[0]
+        self.link.session["heartbeat"]=tick[0]
+        self.link.session["expires"]=1000.
+        original=self.sid
+        for outage in (3,10,20,25):
+            tick[0]+=outage
+            code,reply=self.req("/v1/phone/commands",who="phone")
+            self.assertEqual(code,200,reply)
+            self.assertEqual(self.link.session["id"],original)
+        tick[0]+=25.001
+        self.assertEqual(self.req("/v1/phone/commands",who="phone")[0],401)
+        self.assertIsNone(self.link.session)
+
+    def test_command_receipt_query_and_exact_result_replay(self):
+        self.pair()
+        self.event({"kind":"call","id":"ring-a","state":"ringing","control":True})
+        c=self.queue("call.answer","ring-a")
+        path="/v1/phone/commands/"+c["id"]+"/status"
+        h={"X-RIO-Command-Digest":c["digest"]}
+        self.assertEqual(self.req(path,who="phone",extra=h)[1]["command"]["status"],"pending")
+        self.assertEqual(self.claim(c)[0],200)
+        self.assertEqual(self.req(path,who="phone",extra=h)[1]["command"]["status"],"claimed")
+        self.assertEqual(self.claim(c)[0],409)
+        result={"id":c["id"],"digest":c["digest"],"status":"dispatched"}
+        self.assertEqual(self.req("/v1/phone/result",result,"phone")[0],200)
+        self.assertEqual(self.req("/v1/phone/result",result,"phone")[0],200)
+        self.assertEqual(self.req("/v1/phone/result",{**result,"status":"failed"},"phone")[0],409)
+        self.assertEqual(self.req(path,who="phone",extra=h)[1]["command"]["status"],"dispatched")
+        self.assertEqual(self.req(path,who="phone",extra={"X-RIO-Command-Digest":"0"*64})[0],409)
+        self.assertEqual(self.req(path,who="watch",extra=h)[0],401)
+        self.req("/v1/phone/watch/revoke",{})
+        self.assertEqual(self.req(path,who="phone",extra=h)[0],401)
+
     def test_phone_json_routes_reject_ambiguous_http_framing(self):
         payload=b"{}";length=str(len(payload))
         fixed=[("Authorization","Bearer "+self.owner),("X-RIO-Session",str(self.epoch))]

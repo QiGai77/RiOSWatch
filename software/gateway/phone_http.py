@@ -6,6 +6,7 @@ call the single PhoneLink owner. Relay inference never holds the phone lock.
 from __future__ import annotations
 
 import ipaddress
+import re
 import sqlite3
 import ssl
 
@@ -153,6 +154,10 @@ def _route_phone_device(handler, link, method, path, token, sid, *, read_body):
         return 200, link.renew(token, sid)
     if method == "GET" and path == "/v1/phone/commands":
         return 200, link.pending(token, sid)
+    if method == "GET" and (match := re.fullmatch(r"/v1/phone/commands/([0-9a-f]{24})/status", path)):
+        digests = handler.headers.get_all("X-RIO-Command-Digest", [])
+        check(len(digests) == 1 and re.fullmatch(r"[0-9a-f]{64}", digests[0]), "bad_phone_fields")
+        return 200, link.command_status(token, sid, match[1], digests[0])
     if method == "POST" and path == "/v1/phone/claim":
         return 200, link.claim(token, sid, read_body(handler))
     if method == "POST" and path == "/v1/phone/result":

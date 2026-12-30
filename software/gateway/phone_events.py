@@ -49,9 +49,17 @@ def _handle_notice_event(link, session, b):
     check(pkg in session["packages"] and ident(nid, NOTICE_ID), "phone_notice_scope", 403)
     key = "ph-" + nid
     previous = link.notices.get(key)
-    check(not previous or previous["package"] == pkg, "phone_notice_id_conflict", 409)
+    seen = link.notice_seen.get(nid)
+    check((not previous or previous["package"] == pkg) and (seen is None or seen == pkg),
+          "phone_notice_id_conflict", 409)
     if mode == "metadata":
-        link.notice(key, pkg, "New notification", "Content not shared", "phone_metadata")
+        # The same notification ID is a single event for this lease. Metadata
+        # retries cannot extend its expiry, overwrite selected content, or
+        # revive a removed/evicted notification.
+        if seen is None:
+            check(len(link.notice_seen) < 4096, "phone_notice_limit", 429)
+            link.notice_seen[nid] = pkg
+            link.notice(key, pkg, "New notification", "Content not shared", "phone_metadata")
     elif mode == "selected":
         check(b["selected"] is True and previous and previous["package"] == pkg, "phone_notice_not_selected", 403)
         check(
@@ -64,11 +72,42 @@ def _handle_notice_event(link, session, b):
         check(False)
 
 
+def sync_notices(link, session, b):
+    """Reconcile only IDs observed in this visible phone lease, never bodies."""
+    strict(b, ("kind", "items"))
+    items = b["items"]
+    check(isinstance(items, list) and len(items) <= 16)
+    active = {}
+    for item in items:
+        strict(item, ("id", "package"))
+        nid, pkg = item["id"], item["package"]
+        check(ident(nid, NOTICE_ID) and isinstance(pkg, str) and pkg in session["packages"],
+              "phone_notice_scope", 403)
+        check(nid not in active)
+        check(nid not in link.notice_seen or link.notice_seen[nid] == pkg, "phone_notice_id_conflict", 409)
+        active[nid] = pkg
+    check(len(link.notice_seen) + sum(nid not in link.notice_seen for nid in active) <= 4096,
+          "phone_notice_limit", 429)
+    # Validate the whole snapshot before touching existing rows.
+    for key, row in list(link.notices.items()):
+        if row["source"] in ("phone_metadata", "phone_selected") and key[3:] not in active:
+            link.notices.pop(key)
+    for nid, pkg in active.items():
+        if nid not in link.notice_seen:
+            link.notice_seen[nid] = pkg
+            link.notice("ph-" + nid, pkg, "New notification", "Content not shared", "phone_metadata")
+
+
 def _handle_notice_remove_event(link, session, b):
     strict(b, ("kind", "id", "package"))
     check(b["package"] in session["packages"] and ident(b["id"], NOTICE_ID), "phone_notice_scope", 403)
-    key = "ph-" + b["id"]
-    if key in link.notices and link.notices[key]["package"] == b["package"]:
+    nid, pkg = b["id"], b["package"]
+    check(nid not in link.notice_seen or link.notice_seen[nid] == pkg, "phone_notice_id_conflict", 409)
+    if nid not in link.notice_seen:
+        check(len(link.notice_seen) < 4096, "phone_notice_limit", 429)
+        link.notice_seen[nid] = pkg
+    key = "ph-" + nid
+    if key in link.notices and link.notices[key]["package"] == pkg:
         link.notices.pop(key)
 
 
