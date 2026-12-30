@@ -6,6 +6,7 @@ from collections import OrderedDict
 import hashlib
 import json
 import re
+import secrets
 import threading
 import time
 
@@ -664,7 +665,9 @@ class Planner:
         decided = self.decide(
             proposal.id,
             {
-                "request_id": f"auto-{rid}",
+                # The outer plan already owns replay protection. Its caller ID
+                # may be 80 characters or collide with a prefixed external ID.
+                "request_id": "auto-" + secrets.token_hex(16),
                 "session_epoch": self.gateway.epoch,
                 "digest": proposal.digest,
                 "decision": "approve",
@@ -677,7 +680,7 @@ class Planner:
             "auto_approved": True,
         }
         with self.lock:
-            self.requests[rid] = (signature, copy.deepcopy(updated))
+            self.requests.update_finished(rid, signature, copy.deepcopy(updated))
         self._push_auto_approve_notice(proposal.id, proposal.action)
         return updated
 
@@ -699,8 +702,8 @@ class Planner:
             prior = self.requests.peek(rid)
             if prior is not None and prior[1] is not None:
                 # Auto-approval may fail after the proposal receipt was committed.
-                # Preserve that path's existing terminal update semantics.
-                self.requests[rid] = (signature, error)
+                # Refresh that terminal result without reviving an evicted receipt.
+                self.requests.update_finished(rid, signature, error)
             else:
                 self.requests.finish_reserved(rid, signature, error)
         return error
