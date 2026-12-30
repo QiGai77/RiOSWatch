@@ -15,7 +15,7 @@
 - 独立 64 KiB `fitness` NVS 分区，6 KiB CRC 版本记录；只在显式 workout/history revision 改变保存。损坏、不可用时拒自动擦除或覆盖，UI 提示 error。默认不记录健康，真正数据保存在用户手表，使用合规 flash/NVS encryption 工艺才有静态机密性，默认 NVS 不是加密。
 
 ### Signed OTA
-`rio_esp_ota_install` 只由明确本地 owner update mode 在独立 worker 调用。必须是实际可信 RTC、owner 配置 HTTPS origin + pinned CA、离线签名的本机 manufacturer ECDSA P256 key、精确已审查 board ID、本机批准、真实电量 ≥50%、服务静默。验证后只下载固定 `/releases/<board>/<build>/rios-esp32s3.bin`，禁 redirect/无任意 URL、限时/限长度、实际 SHA-256 与 ESP image format/project/version/secure_version 校验，只写 inactive OTA slot；中止/失败不切换 boot partition。成功返回 RebootPending，绝不自动重启。已安装 build 必须来自编译版本 `rio-<build>`；新版本号严格更大，secure_version 不降低。实际厂家签名密钥、CA 和固件未提供，默认无 OTA 更新。
+`rio_esp_ota_install` 只由明确本地 owner update mode 在独立 worker 调用。必须是实际可信 RTC、owner 配置 HTTPS origin + pinned CA、离线签名的本机 manufacturer ECDSA P256 key、精确已审查 board ID、本机批准、真实电量 ≥50%、服务静默。验证后只下载固定 `/releases/<board>/<build>/rios-esp32s3.bin`，禁 redirect/无任意 URL、限时/限长度、实际 SHA-256 与 ESP image format/project/version/secure_version 校验，只写 inactive OTA slot；中止/失败不切换 boot partition。成功返回 RebootPending，绝不自动重启。擦除 inactive slot 前重新确认可信时钟、服务静默及电量 ≥50%；下载分片、封装验证前和 boot slot 切换前仍要求电量有效且 ≥30%。共用的 finalize 顺序在 Host 上注入中断、损坏、封装错误、元数据不符和最后阶段低电量/切换失败；只有验证并通过最后门限才允许选择 boot slot。此为顺序/错误注入验证，尚非实际断电回滚实测。已安装 build 必须来自编译版本 `rio-<build>`；新版本号严格更大，secure_version 不降低。实际厂家签名密钥、CA 和固件未提供，默认无 OTA 更新。
 
 Manifest 是固定 96 byte little-endian canonical binary：
 - 0..7 magic `RIOOTA3\\0`
@@ -23,7 +23,7 @@ Manifest 是固定 96 byte little-endian canonical binary：
 - 40..43 monotonic build, 44..47 exact image bytes, 48..51 secure_version
 - 52..83 SHA-256 of final image, 84..95 reserved zeros
 - Detached DER ECDSA P256 SHA-256 signature 8..80 bytes. Offline release key never stored on watch except pinned public key; never ask user to send private key in chat. Generate using `scripts/ota_manifest.py`, verify host fixtures. App version/project/secure_version must be compiled as matching production metadata.
-- Arduino 3.3.11 bootloader rollback config supports pending verify; this module overrides weak `verifyRollbackLater` to **defer default immediate acceptance**. Local boot self-test confirms actual display/touch/keys/storage/RTC/network/UI worker. Until actual checks and explicit confirms, remain pending; next reset can rollback. `rio_esp_ota_rollback` explicitly approved local rollback only if supported.
+- Arduino 3.3.11 bootloader rollback config supports pending verify; this module overrides weak `verifyRollbackLater` to **defer default immediate acceptance**. Local boot self-test confirms actual display/touch/keys/storage/RTC/network/UI worker. Until actual checks and explicit confirms, remain pending; next reset can rollback. Host injection independently rejects missing consent, each of the six health checks, unsupported rollback and failed platform calls. `rio_esp_ota_rollback` explicitly approved local rollback only if supported.
 - Signed manifest authenticates firmware during authorized network update. This is not hardware secure boot or anti-tamper protection against physical reflash; production owner must decide eFuse Secure Boot V2 + flash encryption + anti-rollback provisioning, actual manufacturing keys and recovery workflow. No eFuse operation or flash occurred.
 
 ### Proposed 16MB partition table

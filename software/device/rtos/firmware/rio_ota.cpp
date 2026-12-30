@@ -12,7 +12,7 @@ bool canonical(const uint8_t* p,size_t n,RioOtaManifest& m){
  for(size_t i=84;i<n;i++)if(p[i])return false;bool nonzero=false;for(auto c:m.image_sha256)nonzero|=c!=0;return m.build>0&&m.image_bytes>=4096&&nonzero;
 }}
 RioOtaResult rio_ota_accept(const uint8_t* m,size_t n,const uint8_t* sig,size_t sn,const RioOtaPolicy& p,RioOtaVerifier verify,void* ctx,bool confirm,bool battery_valid,uint8_t pct,RioOtaManifest& out){
- out={};if(!confirm)return RioOtaResult::NotAuthorized;if(!battery_valid||pct<50||pct>100)return RioOtaResult::BatteryLow;
+ out={};if(!confirm)return RioOtaResult::NotAuthorized;if(!rio_ota_power_ready(battery_valid,pct,true))return RioOtaResult::BatteryLow;
  size_t bn=p.board?strnlen(p.board,33):0;if(!board_ok(p.board,bn)||!p.installed_build||!p.slot_bytes)return RioOtaResult::Unsupported;
  RioOtaManifest x{};if(!canonical(m,n,x))return RioOtaResult::InvalidManifest;if(strcmp(x.board,p.board))return RioOtaResult::WrongBoard;
  if(x.build<=p.installed_build||x.secure_version<p.installed_secure_version)return RioOtaResult::Rollback;
@@ -21,3 +21,39 @@ RioOtaResult rio_ota_accept(const uint8_t* m,size_t n,const uint8_t* sig,size_t 
 }
 bool rio_ota_release_path(const RioOtaManifest& m,char* b,size_t cap){if(!b||!cap||!m.build||!board_ok(m.board,strnlen(m.board,sizeof m.board)))return false;int n=snprintf(b,cap,"/releases/%s/%lu/rios-esp32s3.bin",m.board,(unsigned long)m.build);return n>0&&(size_t)n<cap;}
 bool rio_ota_digest_equal(const uint8_t a[32],const uint8_t b[32]){if(!a||!b)return false;unsigned d=0;for(size_t i=0;i<32;i++)d|=a[i]^b[i];return d==0;}
+
+bool rio_ota_power_ready(bool valid,uint8_t pct,bool before_erase){
+    return valid && pct<=100 && pct>=(before_erase?50:30);
+}
+RioOtaResult rio_ota_finalize(RioOtaResult stream_result,const RioOtaFinalizeOps& ops){
+    if(!ops.abort_write)return RioOtaResult::Unsupported;
+    if(stream_result!=RioOtaResult::Ready){
+        ops.abort_write(ops.ctx);
+        return stream_result==RioOtaResult::Cancelled||stream_result==RioOtaResult::FlashError||
+               stream_result==RioOtaResult::TransportError||stream_result==RioOtaResult::ImageMismatch
+            ?stream_result:RioOtaResult::ImageMismatch;
+    }
+    if(!ops.can_continue||!ops.seal||!ops.image_matches||!ops.select_boot){
+        ops.abort_write(ops.ctx);return RioOtaResult::Unsupported;
+    }
+    if(!ops.can_continue(ops.ctx)){ops.abort_write(ops.ctx);return RioOtaResult::Cancelled;}
+    // esp_ota_end consumes its handle even on failure. Do not abort a
+    // consumed write handle, and never select a partition on partial success.
+    if(!ops.seal(ops.ctx)||!ops.image_matches(ops.ctx))return RioOtaResult::ImageMismatch;
+    if(!ops.can_continue(ops.ctx))return RioOtaResult::Cancelled;
+    return ops.select_boot(ops.ctx)?RioOtaResult::RebootPending:RioOtaResult::FlashError;
+}
+
+RioOtaResult rio_ota_confirm_boot(bool pending,bool confirm,const RioOtaSelfTest& t,RioOtaBootAction mark,void* ctx){
+    if(!pending)return RioOtaResult::Unsupported;
+    if(!confirm)return RioOtaResult::NotAuthorized;
+    if(!t.display_ok||!t.touch_or_keys_ok||!t.storage_ok||!t.rtc_ok||!t.network_ok||!t.ui_worker_ok)
+        return RioOtaResult::HealthCheckPending;
+    if(!mark)return RioOtaResult::Unsupported;
+    return mark(ctx)?RioOtaResult::Ready:RioOtaResult::FlashError;
+}
+RioOtaResult rio_ota_revert_boot(bool pending,bool possible,bool confirm,RioOtaBootAction revert,void* ctx){
+    if(!confirm)return RioOtaResult::NotAuthorized;
+    if(!pending||!possible||!revert)return RioOtaResult::Unsupported;
+    return revert(ctx)?RioOtaResult::RebootPending:RioOtaResult::FlashError;
+}
