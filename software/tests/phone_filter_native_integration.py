@@ -9,16 +9,19 @@ out=Path(sys.argv[2]).resolve() if len(sys.argv)>2 else None
 with tempfile.TemporaryDirectory() as tmp:
     root=Path(tmp);owner=secrets.token_urlsafe(32);setup=secrets.token_urlsafe(32)
     srv=serve(root/"work",owner,port=0);link=install(srv,setup)
-    weather_entered=threading.Event();weather_release=threading.Event();weather=[];aux_before_call=[];lock=threading.Lock();handler=srv.RequestHandlerClass
+    weather_entered=threading.Event();weather_release=threading.Event();weather=[];aux_before_call=[];phone_entered=threading.Event();phone_release=threading.Event();unexpected_weather=threading.Event();lock=threading.Lock();handler=srv.RequestHandlerClass
     class HoldWeather(handler):
         def route(self,method):
             if method=="POST" and self.path=="/v1/watch/weather/refresh":
                 self.data()
                 with lock:
                     weather.append(time.monotonic());first=len(weather)==1
-                    if weather_release.is_set() and not link.commands:aux_before_call.append(len(weather))
+                    if weather_release.is_set() and not link.commands:
+                        aux_before_call.append(len(weather));unexpected_weather.set()
                 if first:weather_entered.set();weather_release.wait(5)
                 return self.send_json(200,{"ok":True})
+            if method=="POST" and self.path=="/v1/phone/watch/request":
+                phone_entered.set();phone_release.wait(5)
             return super().route(method)
     srv.RequestHandlerClass=HoldWeather
     t=threading.Thread(target=srv.serve_forever,daemon=True);t.start()
@@ -92,7 +95,13 @@ with tempfile.TemporaryDirectory() as tmp:
             proc.stdin.write("\n".join(["dispatch APP_ACTION 65537"]*16+["dispatch APPS","dispatch DETAIL 23","assert-app PHONE","snapshot active-call.png","tap 272 246",f"snapshot {marker.name}"])+"\n");proc.stdin.flush()
             deadline=time.monotonic()+2
             while not marker.exists() and proc.poll() is None and time.monotonic()<deadline:time.sleep(.01)
-            assert marker.exists(),"call control marker missing";weather_release.set();deadline=time.monotonic()+2
+            assert marker.exists(),"call control marker missing"
+            # Deterministically keep the exact priority request in flight while
+            # the previously blocked weather HTTP connection is released.
+            assert phone_entered.wait(5),"priority call did not start"
+            weather_release.set()
+            unexpected_weather.wait(.5)
+            phone_release.set();deadline=time.monotonic()+2
             while not link.commands and time.monotonic()<deadline:time.sleep(.025)
             commands=request("/v1/phone/commands",None,paired["token"],paired["session"])["commands"]
             assert len(commands)==1 and commands[0]["action"]=="call.hangup" and commands[0]["target_id"]=="fixture-call" and commands[0]["status"]=="pending" and not aux_before_call,commands
@@ -103,7 +112,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 shutil.copyfile(root/"active-call.png",out/"active-call.png")
             print("PASS actual native call End queues exact local confirmation before further weather, no fake call state")
         finally:
-            weather_release.set()
+            weather_release.set();phone_release.set()
             if proc.poll() is None:proc.kill();proc.communicate()
 
     finally:

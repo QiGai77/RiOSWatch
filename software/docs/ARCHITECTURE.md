@@ -19,7 +19,7 @@ flowchart LR
 
 - `AppState` 是**唯一**腕端状态所有者。Input、View、Connection、Notices、Tasks、Chat、Daily 分组，无并行 UI 副本。大型预览缓存及状态通过显式非拷贝构造保存在 BSS，保留默认值而不将整个状态映射成 Flash 初始化数据。只有 UI-owner 线程可以写它；RTOS worker 必须经过原有有界队列、带 epoch 的公开 ingress API。LVGL 对象由对应视图生命周期管理。
 - Gateway `cv` 负责会话、任务、文件发布和 worker 状态；Planner `lock` 负责审批/取消、模型 turn、重放和工作流。协调器持有原有锁和数据；服务函数不另建相同状态或锁。保持既有锁顺序（例如 Planner 的通知在释放 planner lock 后进入 Gateway condition）。不可在持锁状态下新增网络/provider 阻塞。
-- 同一请求身份、明确终态、硬性容量、超时与原有审批语义不得因为移动代码而改变。Host 和 MCU 的天气辅助 worker 应当对通话/任务/审批请求让行；具体调度修复由独立通信 PR 审查。手表断网的“远端停止未确认”不是成功取消；不能用 UI 状态替代真实服务回执。
+- 同一请求身份、明确终态、硬性容量、超时与原有审批语义不得因为移动代码而改变。Host 和 MCU 的天气辅助 worker 对已经出队、仍在执行的优先通话/任务/审批请求也必须让行。手表断网的“远端停止未确认”不是成功取消；不能用 UI 状态替代真实服务回执。
 
 ## 源码地图
 
@@ -84,12 +84,16 @@ software/
 
 两套应用刷新入口现在只处理公共视图前置操作与分发；时间、媒体、健康、系统和 Agent/服务域各自保留原有显示/交互更新逻辑。各刷新函数接收只读 `RioModel`（原生 SVG 入口保留自己的既有视图快照），不取得全局 AppState。`app_domain_contract` 检查所有 UI action 的唯一分发、各域刷新 case 一致性，以及事件域不能重新引入全局 owner 头文件。功能行为继续由原生与 RTOS 回归验证。
 
-`rio_doc_wire.h` 为共用文档协议。Host 采用其平台 HTTP 与 JSON；MCU 保留有界解析器与固定资源策略。二者不应仅为了形式上的统一而把 Host 的大 JSON 分配引入 ESP32。后续协议修改必须通过双端共用的 fixture 与一致行为检查。
+`include/rio_gateway_routes.h` 是 Host 和 MCU 两个传输实现的共同路由字典；`rio_doc_wire.h` 仍为共用文档协议。Host 采用其平台 HTTP 与 JSON；MCU 保留有界解析器与固定资源策略。二者不应仅为了形式上的统一而把 Host 的大 JSON 分配引入 ESP32。后续协议修改必须通过双端共用的 fixture 与一致行为检查。
 
-### 远端状态与视图生命周期
+### 第三阶段：通讯、远端状态与视图生命周期
 
 | 模块 | 职责及不变量 |
 | --- | --- |
+| `native/rio_gateway_host.cpp` | Host 唯一协调器，管理 worker、优先队列、请求 ID、session/epoch；只有 `pump()` 可更新 UI。 |
+| `native/rio_gateway_http.*` | 每次请求独立 WinHTTP/libcurl 句柄，仅可信 loopback，禁止重定向、代理，约束响应大小、类型、重复头及取消标记；不持有任务状态。 |
+| `native/rio_gateway_snapshot.*` | 纯 JSON → typed snapshot；拒绝重复键、无效 scope、非整数、越界后回绕的进度和空任务标题。失败不得发布任何快照。 |
+| `native/rio_gateway_watch.*` | UI owner 的可选服务投影与通知/曲目 ID 映射；会话更换时清空，不能在 worker 上修改。 |
 | `src/app/remote/rio_app_remote.cpp` | 会话、认证 epoch、断线与离线 cue 生命周期。 |
 | `src/app/remote/rio_app_remote_services.cpp` | 服务快照先完整只读校验，再写入 model、通知去重与服务序号。 |
 | `src/app/remote/rio_app_remote_tasks.cpp` | 任务身份、状态序列、pending/receipt；只有最新任务状态确认结果。 |
@@ -99,7 +103,7 @@ software/
 | `src/app/views/rio_app_render.cpp` | 单一 UI 页面生命周期，统一 create/refresh/destroy、再更新前景 overlay。 |
 | `src/app/views/rio_app_view_{common,approval,attachments,overlays}.cpp` | 通用 LVGL 控件、审批 view、附件 view、提醒层；仅 UI owner；回调只派发 intent，不直接联网。 |
 
-Host worker 与 MCU RTOS worker 仍沿用各自的传输和有界队列；通信层拆分由后续独立 PR 审查。头文件给出线程/状态归属，源文件开头描述职责和失败边界。
+Host 的 HTTP 和解析单元不调用 AppState 或 LVGL；MCU 独立保留其有界解析与 RTOS 队列，避免将桌面动态 JSON 内存结构带入设备。`include/rio_task_wire.h` 是双方共用任务类型词汇（computer/phone 不再落入 Host 的通用类型）。`snapshot_decoder_parity` 将相同 JSON 字节送入两个真实生产解析器，`native_snapshot_fence` 用独立本地 HTTP 服务注入畸形进度。对跨模块协议修改使用真正的 native HTTP/RTOS 测试，不以仅静态检查替代。头文件给出线程/状态归属，源文件开头描述职责和失败边界。
 
 ## 公共界面与设备契约
 

@@ -33,7 +33,13 @@ if(NOT RIO_PLATFORM_ONLY)
       message(FATAL_ERROR "Run scripts/bootstrap_gateway_json.sh; pinned nlohmann/json v3.11.3 required")
     endif()
 
-    target_sources(rios_watch PRIVATE native/rio_gateway_host.cpp)
+    # Both headless and X11 entry points link exactly the same host adapter.
+    set(RIO_GATEWAY_HOST_SOURCES
+      native/rio_gateway_host.cpp
+      native/rio_gateway_http.cpp
+      native/rio_gateway_snapshot.cpp
+      native/rio_gateway_watch.cpp)
+    target_sources(rios_watch PRIVATE ${RIO_GATEWAY_HOST_SOURCES})
     target_include_directories(rios_watch PRIVATE native "${RIO_JSON_DIR}/single_include")
     target_compile_definitions(rios_watch PRIVATE RIO_ENABLE_GATEWAY=1)
     target_link_libraries(rios_watch PRIVATE PkgConfig::RIO_CURL OpenSSL::Crypto)
