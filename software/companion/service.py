@@ -158,7 +158,7 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address=False
     def __init__(self,host_port,companion):self.companion=companion;super().__init__(host_port,Handler)
 class Handler(BaseHTTPRequestHandler):
-    server_version="RiOS-Companion/0.2.1"
+    server_version="RiOS-Companion/0.3.0"
     sys_version=""
     def log_message(self,*args):pass
     def setup(self):

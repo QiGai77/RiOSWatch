@@ -2,7 +2,11 @@
 
 All notable changes to RiOS Watch are documented in this file.
 
-## [0.2.1] - Unreleased
+## [0.3.0] - Unreleased
+
+- Finish v2 requests through existing reserved receipts even if SQLite is transiently busy. Bind retries to the archived plan and exact prior outputs.
+- Add offline doctor, demo, and 50-scenario acceptance commands, route and import checks, and virtual ADC/IMU regression on the native panel.
+- Collect checksummed review evidence. This is an unreleased software candidate.
 
 - Track linked program, OTA image, static RAM and UI pack sizes against the 0.2.0 build. Fail the target build on resource regressions beyond the reviewed limits.
 - Include optional heap, stack and UI counters in the existing Waveshare self-test. Physical validation remains pending.

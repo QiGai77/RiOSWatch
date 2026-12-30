@@ -1,2 +1,2 @@
 #pragma once
-#define RIO_VERSION "0.2.1"
+#define RIO_VERSION "0.3.0"

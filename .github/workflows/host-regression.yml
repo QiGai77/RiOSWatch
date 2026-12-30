@@ -52,6 +52,20 @@ jobs:
           python -m pip install -r requirements-v3.txt -r requirements-mcp.txt
       - name: Native, gateway, Pi SDK, connector and web fixture checks
         run: bash scripts/verify-ci.sh
+      - name: Verify offline demo and prepare release evidence
+        run: |
+          python3 rios.py demo
+          python3 rios.py benchmark > tasks50.json
+          python3 scripts/release_evidence.py tasks50.json build-host/waveshare-all/frames.json host-evidence.zip
+          cat tasks50.json build-host/waveshare-all/frames.json
+      - name: Save host evidence and native panel captures
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: host-evidence
+          if-no-files-found: error
+          path: |
+            software/host-evidence.zip
+            software/build-host/waveshare-all/*.png
 
   target-changes:
     # Inspect the checked-out PR merge against its base parent. Docs-only PRs

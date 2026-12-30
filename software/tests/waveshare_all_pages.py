@@ -46,13 +46,27 @@ def main():
     script+=["crown","assert-page HOME","dispatch APPS"]
     for hidden in (12,18,20,21,22,24):
         script += [f"dispatch DETAIL {hidden}","assert-page APPS"]
-    script+=["quit"]
+    script += ["crown", "dispatch DETAIL 8", "assert-app BATTERY",
+               "panel-sample 3890 0 0 1", "assert-panel-sample 3890 1",
+               "snapshot battery-fresh.png", "panel-sample 4401 0 0 1",
+               "assert-panel-sample 0 1", "snapshot battery-invalid.png",
+               "crown", "dispatch DETAIL 11", "assert-app LEVEL",
+               "panel-sample 3900 0.2 0 0.98", "assert-panel-sample 3900 1",
+               "snapshot level-fresh.png", "panel-sample 3900 17 0 0",
+               "assert-panel-sample 3900 0", "panel-sample 3900 0 0 1",
+               "wait 5100", "assert-panel-sample 0 0", "snapshot level-stale.png",
+               "panel-sample 3750 0 0 1", "assert-panel-sample 3750 1",
+               "crown", "assert-page HOME", "quit"]
     path=dest/"all-pages.txt";path.write_text("\n".join(script)+"\n")
     subprocess.run([str(exe),"--panel-pixels","--script",str(path)],cwd=dest,check=True,timeout=90)
-    hashes={check_png(dest/f) for f in files}
+    import json
+    captures = files + ["battery-fresh.png", "battery-invalid.png", "level-fresh.png", "level-stale.png"]
+    fingerprints = {name: check_png(dest/name) for name in captures}
+    (dest/"frames.json").write_text(json.dumps(fingerprints, indent=2))
+    hashes={fingerprints[f] for f in files}
     assert len(hashes)>=20, "Unexpected duplicate or stale page renders"
     corner=dest/"reject-corner.txt";corner.write_text("tap 0 0\nquit\n")
     run=subprocess.run([str(exe),"--panel-pixels","--script",str(corner)],cwd=dest,capture_output=True,text=True,timeout=15)
     assert run.returncode!=0 and "touch outside circular panel" in run.stderr+run.stdout,run
-    print(f"PASS {len(files)} native 412x412 renders; all 22 supported apps, hidden app gates, circular touch rejection")
+    print(f"PASS {len(captures)} native 412x412 renders; all 22 supported apps, hidden app gates, circular touch rejection")
 if __name__=="__main__":main()

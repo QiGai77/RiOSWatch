@@ -218,6 +218,28 @@ int run_line(const std::string& line,bool demo){
   std::string op;if(!(in>>op)||op[0]=='#')return 0;
   if(op=="quit")return 1;
   if(op=="wait"){advance_app(duration(in));}
+  else if(op=="panel-sample"){
+    assert_true(panel_pixels,"virtual sensors require --panel-pixels");
+    const auto mv=arg<int>(in);
+    assert_true(mv>=0 && mv<=65535,"ADC input range");
+    RioLocalSensors sample{};
+    sample.valid=RIO_SENSOR_VOLTAGE | RIO_SENSOR_ACCEL;
+    sample.battery_mv=static_cast<uint16_t>(mv);
+    sample.accel_x_g=arg<float>(in);
+    sample.accel_y_g=arg<float>(in);
+    sample.accel_z_g=arg<float>(in);
+    rio_app_set_local_sensors(&sample);
+    advance_app(100);
+  }
+  else if(op=="assert-panel-sample"){
+    assert_true(panel_pixels,"virtual sensors require --panel-pixels");
+    const auto mv=arg<int>(in);
+    const auto accel=arg<int>(in);
+    const auto &sample=rio_app_model()->local_sensors;
+    assert_true(((sample.valid & RIO_SENSOR_VOLTAGE) ? sample.battery_mv : 0)==mv,"battery voltage");
+    assert_true(bool(sample.valid & RIO_SENSOR_ACCEL)==bool(accel),"local accelerometer");
+    assert_true(!(sample.valid & RIO_SENSOR_BATTERY),"no synthetic percentage");
+  }
   else if(op=="tap"){int x=arg<int>(in),y=arg<int>(in);validate_touch(x,y);tap(input_coord(x),input_coord(y),gateway_tick);advance_app(120);}
   else if(op=="hold"){int x=arg<int>(in),y=arg<int>(in);validate_touch(x,y);hold(input_coord(x),input_coord(y),duration(in),gateway_tick);advance_app(120);}
   else if(op=="swipe"){int x1=arg<int>(in),y1=arg<int>(in),x2=arg<int>(in),y2=arg<int>(in);validate_touch(x1,y1);validate_touch(x2,y2);swipe(input_coord(x1),input_coord(y1),input_coord(x2),input_coord(y2),duration(in),gateway_tick);advance_app(150);}

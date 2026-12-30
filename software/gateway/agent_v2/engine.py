@@ -237,7 +237,9 @@ class Engine:
             return sig,copy.deepcopy(existing[1])
         self.requests[rid]=(sig,None)
         return sig,None
-    def _record(self,rid,sig,value):self.requests[rid]=(sig,copy.deepcopy(value))
+    def _record(self, rid, sig, value):
+        # _begin persisted this identity before any provider or worker dispatch.
+        self.requests.finish_reserved(rid, sig, copy.deepcopy(value))
     def _finish_error(self,rid,sig,e):
         self._record(rid,sig,{"ok":False,"error":e.code,"status":e.status})
     def _public(self,p):
@@ -273,6 +275,9 @@ class Engine:
         pid=secrets.token_hex(12);ends=int(self.wall())+PROPOSAL_TTL_SECONDS
         deadline=self.clock()+PROPOSAL_TTL_SECONDS
         data_flows=[]
+        if retry is not None:
+            previous = self._job(retry)
+            data_flows.append({"resume_job": retry, "prefix_sha256": sha(canonical(previous["results"]))})
         for i,s in enumerate(plan["steps"]):
             if i<start_index:continue
             if s["op"]=="search":data_flows.append({"step":i,"recipient":"Brave Search","sends":s["query"],"max_results":s["count"]})
@@ -368,10 +373,17 @@ class Engine:
                 else:
                     marker=self._retry_marker(p["retry_from"]) if p["retry_from"] is not None else None
                     if marker:
+                        previous = self._job(p["retry_from"])
+                        digest = sha(canonical(previous["results"]))
+                        if (previous["plan"] != p["plan"] or
+                                digest != p["data_flows"][0].get("prefix_sha256")):
+                            err("retry_prefix_changed",409)
                         try:marker.touch(exist_ok=False)
                         except FileExistsError:err("retry_already_proposed",409)
                         except OSError:err("retry_archive_failed",503)
-                    try:tid=self.start_approved(p["plan"],pid,p["retry_from"],p["start_index"])
+                    try:
+                        tid=self.start_approved(p["plan"],pid,p["retry_from"],p["start_index"],
+                                                prior_job=previous if marker else None)
                     except APIError:
                         if marker:marker.unlink(missing_ok=True)
                         raise
@@ -380,7 +392,7 @@ class Engine:
                 self._record(rid,sig,out);return out
             except APIError as e:
                 self._finish_error(rid,sig,e);raise
-    def start_approved(self,plan,proposal_id,resume=None,start_index=0):
+    def start_approved(self,plan,proposal_id,resume=None,start_index=0,*,prior_job=None):
         """Internal only: caller must have committed exact owner approval.
         Shared by v2 and the native v1 short-draft proposal adapter."""
         plan=validate_plan(plan)
@@ -388,7 +400,7 @@ class Engine:
         if any(s["op"]=="compose" for s in plan["steps"][start_index:]) and not self.model.available:err("model_not_configured",503)
         with self.g.cv:
             self.g._make_task_room()
-            old=self._job(resume) if resume is not None else None
+            old=prior_job if prior_job is not None else (self._job(resume) if resume is not None else None)
             results=list(old["results"]) if old is not None else []
             if len(results)!=start_index:err("retry_prefix_mismatch",409)
             tid=checked_id(self.g.next_id);self.g.next_id+=1

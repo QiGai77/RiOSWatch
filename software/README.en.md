@@ -1,4 +1,4 @@
-<h1 align="center">RiOS Watch 0.2.1</h1>
+<h1 align="center">RiOS Watch 0.3.0</h1>
 <p align="center">Your personal agent, within reach.</p>
 <p align="center"><a href="README.md">中文</a> · <a href="#quick-start">Quick start</a> · <a href="#roadmap">Roadmap</a> · <a href="LICENSE">MIT</a></p>
 > **Hardware direction:** RiOS is now a software-first Agent watch for the off-the-shelf Waveshare ESP32-S3-Touch-LCD-1.46 (412 × 412 IPS). Custom PCB work is discontinued; previous designs remain in Git history. Hardware bring-up pending. [Board and build guide](device/boards/waveshare_146/README.md).

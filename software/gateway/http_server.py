@@ -286,7 +286,7 @@ def _handle_task_route(handler, gateway, method, path):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "RiOSGateway/0.2.1"
+    server_version = "RiOSGateway/0.3.0"
     sys_version = ""
 
     def setup(self):

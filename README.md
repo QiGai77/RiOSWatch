@@ -56,6 +56,10 @@
 
 </div>
 
+## 0.3.0 · 本地验收
+
+在 `software` 目录运行 `python rios.py demo`，无需模型密钥或手表。演示使用临时文件，依次验证拒绝、审批、生成与下载。[50 项回归、固件预算与虚拟面板](software/docs/RELIABILITY.md)
+
 ## 开始构建
 
 ```bash
@@ -73,7 +77,7 @@ Linux / WSL 主机预览不需要模型密钥。
 <br>
 
 <p align="center">
-  <a href="software/VERSION"><img src="https://img.shields.io/badge/version-0.2.1-1d1d1f?style=flat-square" alt="Version 0.2.1"></a>
+  <a href="software/VERSION"><img src="https://img.shields.io/badge/version-0.3.0-1d1d1f?style=flat-square" alt="Version 0.3.0"></a>
   <a href="https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml"><img src="https://github.com/QiGai77/RiOSWatch/actions/workflows/host-regression.yml/badge.svg" alt="Host regression"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-1d1d1f?style=flat-square" alt="MIT License"></a>
 </p>
