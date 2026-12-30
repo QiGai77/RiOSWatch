@@ -43,5 +43,5 @@ for key, chars in sorted(table.items()):
     ordered = sorted(chars, key=lambda c: (rank.get(c, len(common)), ord(c)))
     out.append(f' {{"{key}","{"".join(ordered)}"}},')
 out += ["};", "} // namespace rio_pinyin", ""]
-(root.parent / "src/rio_pinyin_dict.h").write_text("\n".join(out), encoding="utf-8")
+(root.parent / "src/ui/rio_pinyin_dict.h").write_text("\n".join(out), encoding="utf-8")
 print(len(table), "syllables,", len(set.union(*table.values())), "distinct glyphs")

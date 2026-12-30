@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
-g++ -std=c++17 -O2 -pthread -Itests/shim -Ifirmware -I../../include ../../src/rio_local_music.cpp firmware/rio_rtos_runtime.cpp firmware/rio_voice.cpp firmware/rio_power.cpp ../../src/rio_fitness.cpp tests/runtime_host.cpp -lcrypto -o "$out/runtime"
+g++ -std=c++17 -O2 -pthread -Itests/shim -Ifirmware -I../../include ../../src/services/rio_local_music.cpp firmware/rio_rtos_runtime.cpp firmware/rio_voice.cpp firmware/rio_power.cpp ../../src/services/rio_fitness.cpp tests/runtime_host.cpp -lcrypto -o "$out/runtime"
 "$out/runtime"
 "$out/runtime" invalid_prefs
 "$out/runtime" ptt_stress

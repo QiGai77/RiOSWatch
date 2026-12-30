@@ -4,7 +4,7 @@ This is a native LVGL 9.4 software port, not a board-specific BSP. It includes n
 
 ## Source set
 
-Compile `device/rio_device_port.cpp` together with `src/rio_app.cpp`, `src/rio_home.cpp`, `src/rio_tasks.cpp`, `src/rio_apps.cpp`, project image data and LVGL v9.4.0 at the pinned commit. Use the project `lv_conf.h` as the initial configuration. **Exclude `src/platform_host.cpp`**, which contains the host simulator entry point. Add `include/`, `src/`, `assets/` to include paths.
+Use the pinned LVGL v9.4.0 and the exact shared list in [src/app-sources.txt](../src/app-sources.txt), plus `device/rio_device_port.cpp` and the target manifest assets. **Exclude `src/platform/platform_host.cpp`**, which contains the host simulator entry point. The CMake and ESP32 staging paths validate the same manifest.
 
 `include/rio_device_port.h` is the C-compatible application entry point. The caller (board BSP) owns the initialized panel, bus, DMA allocation, touch calibration, and UI task. The port creates the LVGL display at **466 × 466, RGB565, partial rendering, two externally supplied draw buffers**. With 20 lines and current alignment, each buffer is approximately 18.2 KiB (use the size API for exact bytes), total approximately 36.4 KiB. This is draw-buffer memory only, not total firmware heap or flash size. ESP32-S3 memory/performance remain to be measured on the actual display.
 
@@ -73,7 +73,7 @@ The hardware input event loop calls `rio_app_input_crown_click()`, `rio_app_inpu
 The single maintained target is the [RTOS compile-only fixture](rtos/README.md).
 Its hardware identity is pinned to [R31 main, R29 PPG, R32 crown](boards/rios_r31/README.md).
 It is not a flashable board BSP. Older `device/esp32s3_compile_only` and
-`device/esp32_gateway` examples are historical source, not alternative build targets.
+`device/legacy/esp32_gateway` examples are historical source, not alternative build targets.
 
 From `software/`:
 

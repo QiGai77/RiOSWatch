@@ -1,7 +1,7 @@
 import json, tempfile, unittest
 from pathlib import Path
 from shutil import copytree
-from target_manifest import verify_board, PROFILE, check_partitions, source_paths
+from target_manifest import verify_board, PROFILE, check_partitions, source_paths, native_app_sources
 from provision_waveshare import validated
 ROOT=Path(__file__).resolve().parents[3]
 class Board(unittest.TestCase):
@@ -13,6 +13,27 @@ class Board(unittest.TestCase):
         self.assertIn("rio_waveshare_146.cpp",active)
         self.assertIn("waveshare_146.ino",active)
         for retired in ("rio_ppg.cpp","rio_r30_wire.cpp","rio_ppg_wire.cpp","rio_sensor_hub.cpp"):self.assertNotIn(retired,active)
+    def test_native_manifest_exact_and_rejects_missing_duplicate(self):
+        actual = native_app_sources(ROOT)
+        self.assertIn(ROOT / "src/app/rio_app.cpp", actual)
+        self.assertIn(ROOT / "src/apps/rio_svg_live_apps.cpp", actual)
+        self.assertNotIn(ROOT / "src/platform/platform_host.cpp", actual)
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            copytree(ROOT / "src", base / "src")
+            manifest = base / "src/app-sources.txt"
+            original = manifest.read_text()
+            rows = [p.relative_to(ROOT).as_posix() for p in actual]
+            manifest.write_text(original + rows[0] + "\n")
+            with self.assertRaisesRegex(ValueError, "manifest mismatch"):
+                native_app_sources(base)
+            manifest.write_text(original.replace(rows[0] + "\n", ""))
+            with self.assertRaisesRegex(ValueError, "manifest mismatch"):
+                native_app_sources(base)
+            manifest.write_text(original)
+            (base / rows[0]).unlink()
+            with self.assertRaisesRegex(ValueError, "manifest mismatch"):
+                native_app_sources(base)
     def test_private_config(self):
         cert="-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----"
         self.assertEqual(validated("wifi","password","https://gateway.example:8443/","abc",cert)["origin"],"https://gateway.example:8443")

@@ -43,5 +43,5 @@ lines += ['};', 'static const uint16_t ranges[] = {'+', '.join(str(ord(c)-start)
  '  lv_font_t f{}; f.get_glyph_dsc=lv_font_get_glyph_dsc_fmt_txt; f.get_glyph_bitmap=lv_font_get_bitmap_fmt_txt;',
  f'  f.line_height={asc+desc}; f.base_line={desc}; f.subpx=LV_FONT_SUBPX_NONE; f.dsc=&dsc; return f;',
  '}();', '} // namespace rio_digits','']
-(root/'src/rio_app_digits.h').write_text('\n'.join(lines),encoding='utf-8')
+(root/'src/apps/rio_app_digits.h').write_text('\n'.join(lines),encoding='utf-8')
 print(f'{len(chars)} glyphs, {len(bitmap)} bitmap bytes')

@@ -50,6 +50,20 @@ def sha(path):
     return digest.hexdigest()
 
 
+def native_app_sources(root):
+    """Use the host's exact explicit manifest; reject omissions and duplicates."""
+    manifest = root / "src/app-sources.txt"
+    entries = [line.strip() for line in manifest.read_text(encoding="utf-8").splitlines()
+               if line.strip() and not line.lstrip().startswith("#")]
+    sources = set(entries)
+    discovered = {relative_key(p, root) for p in (root / "src").rglob("*")
+                  if p.is_file() and p.suffix in {".cpp", ".c", ".h"}}
+    discovered.discard("src/platform/platform_host.cpp")
+    if len(sources) != len(entries) or sources != discovered:
+        raise ValueError("Native app source manifest mismatch")
+    return [root / entry for entry in sorted(sources)]
+
+
 def source_paths(root):
     for name in ("device/rtos/build-rtos.sh", "scripts/build_esp32s3.ps1", PROFILE,
                  "device/rtos/scripts/target_manifest.py",
@@ -58,8 +72,9 @@ def source_paths(root):
                  "lv_conf.h"):
         yield root / name
     yield root / "assets/svg_design/rio_svg_assets.bin"
+    yield root / "src/app-sources.txt"
+    yield from native_app_sources(root)
     for folder, suffixes in (
-        ("src", {".cpp", ".c", ".h"}),
         ("include", {".h"}),
         ("device/rtos/firmware", {".cpp", ".c", ".h"}),
         ("device/boards/waveshare_146/bsp", {".cpp", ".c", ".h"}),
@@ -118,7 +133,7 @@ def stage(root, run, lvgl):
         source = root / rel
         if rel.startswith("device/rtos/waveshare_146/"):
             target = sketch / source.name
-        elif rel == "lv_conf.h":
+        elif rel in ("lv_conf.h", "src/app-sources.txt"):
             continue
         elif source.parent.name == "assets":
             target = assets / source.name
