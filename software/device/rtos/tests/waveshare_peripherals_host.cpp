@@ -22,10 +22,18 @@ int main(){
  std::cout<<"PASS SPD2010 point/report lengths, invalid IDs, explicit lift and non-click gesture\n";
  DiagnosticCommand cmd{};auto feed=[&](const char* input){bool got=false;while(*input)got|=cmd.feed(*input++);return got;};
  assert(!feed("rios-selftest"));assert(feed("\r\n"));assert(!feed("erase\n"));assert(!feed("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"));assert(feed("rios-selftest\n"));assert(!feed("rios-\rselftest\n"));assert(!feed("rios-selftest\r\r\n"));assert(feed("rios-selftest\r\n"));
- Diagnostics d{};char report[768]{};
+ Diagnostics d{};char report[diagnostic_capacity]{};
  assert(diagnostic_json(d,report,sizeof report)&&strstr(report,"\"battery_mv\":null")&&strstr(report,"\"rtc_valid\":false"));
  d.battery_mv=3901;d.runtime_ready=true;d.display_flushes=345;d.sd_mounted_at_boot=true;d.sd_bytes_at_boot=128000000000ULL;
  assert(diagnostic_json(d,report,sizeof report)&&strstr(report,"\"battery_mv\":3901")&&strstr(report,"128000000000"));
+ d.uptime_ms=d.display_flushes=d.display_errors=d.touch_reports=d.sensor_samples=UINT32_MAX;
+ d.ui_overruns=d.dropped_inputs=d.ui_stack=d.voice_stack=d.sensor_stack=UINT32_MAX;
+ d.internal_free=d.internal_min=d.internal_largest=d.psram_free=UINT32_MAX;
+ d.sd_bytes_at_boot=UINT64_MAX;d.wav_tracks=32;
+ assert(diagnostic_json(d,report,sizeof report));
+ assert(strstr(report,"\"perf\":{\"ui_overruns\":4294967295"));
+ assert(strstr(report,"\"psram_free\":4294967295}}"));
+ static_assert(diagnostic_capacity+sizeof("RIO_SELFTEST \r\n")<=1024,"serial frame bound");
  char too_small[32];assert(!diagnostic_json(d,too_small,sizeof too_small));
  PowerKeyWake key{};
  assert(!key.poll(true,0));assert(!key.poll(true,100)); // held at startup

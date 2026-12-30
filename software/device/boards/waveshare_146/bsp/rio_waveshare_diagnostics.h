@@ -21,7 +21,11 @@ struct DiagnosticCommand {
   return false;
  }
 };
+constexpr size_t diagnostic_capacity = 960;
 struct Diagnostics {
+ uint32_t ui_overruns=0,dropped_inputs=0;
+ uint32_t ui_stack=0,voice_stack=0,sensor_stack=0;
+ uint32_t internal_free=0,internal_min=0,internal_largest=0,psram_free=0;
  uint32_t uptime_ms=0,display_flushes=0,display_errors=0,touch_reports=0,sensor_samples=0;
  bool runtime_ready=false,display_fault=false,imu_initialized=false,imu_checked=false,imu_valid=false;
  bool rtc_checked=false,rtc_valid=false,sd_mounted_at_boot=false,audio_configured=false,alert_configured=false;
@@ -40,12 +44,19 @@ inline bool diagnostic_json(const Diagnostics& d,char* out,size_t cap){
   "\"touch_reports\":%lu,\"boot_down\":%s,\"pwr_down\":%s,\"imu_initialized\":%s,\"imu_checked\":%s,\"imu_valid\":%s,"
   "\"rtc_checked\":%s,\"rtc_valid\":%s,\"battery_mv\":%s,\"sensor_samples\":%lu,"
   "\"sd_mounted_at_boot\":%s,\"sd_bytes_at_boot\":%llu,\"wav_tracks\":%u,\"audio_configured\":%s,"
-  "\"alert_configured\":%s,\"gateway_worker_started\":%s,\"voice_configured\":%s}",
+  "\"alert_configured\":%s,\"gateway_worker_started\":%s,\"voice_configured\":%s,"
+  "\"perf\":{\"ui_overruns\":%lu,\"dropped_inputs\":%lu,"
+  "\"ui_stack\":%lu,\"voice_stack\":%lu,\"sensor_stack\":%lu,"
+  "\"internal_free\":%lu,\"internal_min\":%lu,\"internal_largest\":%lu,\"psram_free\":%lu}}",
   (unsigned long)d.uptime_ms,truth(d.runtime_ready),(unsigned long)d.display_flushes,(unsigned long)d.display_errors,truth(d.display_fault),
   (unsigned long)d.touch_reports,truth(d.boot_down),truth(d.pwr_down),truth(d.imu_initialized),truth(d.imu_checked),truth(d.imu_valid),
   truth(d.rtc_checked),truth(d.rtc_valid),volts,(unsigned long)d.sensor_samples,truth(d.sd_mounted_at_boot),
   (unsigned long long)d.sd_bytes_at_boot,unsigned(d.wav_tracks),truth(d.audio_configured),truth(d.alert_configured),
-  truth(d.gateway_worker_started),truth(d.voice_configured));
+  truth(d.gateway_worker_started),truth(d.voice_configured),
+  (unsigned long)d.ui_overruns,(unsigned long)d.dropped_inputs,
+  (unsigned long)d.ui_stack,(unsigned long)d.voice_stack,(unsigned long)d.sensor_stack,
+  (unsigned long)d.internal_free,(unsigned long)d.internal_min,
+  (unsigned long)d.internal_largest,(unsigned long)d.psram_free);
  return n>=0&&size_t(n)<cap;
 }
 }

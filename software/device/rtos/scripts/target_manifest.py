@@ -66,7 +66,7 @@ def native_app_sources(root):
 
 def source_paths(root):
     for name in ("device/rtos/build-rtos.sh", "scripts/build_esp32s3.ps1", PROFILE,
-                 "device/rtos/scripts/target_manifest.py",
+                 "device/rtos/scripts/target_manifest.py", "device/rtos/scripts/firmware_budget.py",
                  "device/rtos/waveshare_146/waveshare_146.ino",
                  "device/rtos/waveshare_146/partitions.csv", "device/rio_device_port.cpp",
                  "lv_conf.h"):
@@ -173,7 +173,11 @@ def certify(root, run, fqbn, cli_version, core_version):
     elf = run / "out/waveshare_146.ino.elf"
     if not 0 < binary.stat().st_size <= OTA_BYTES or elf.stat().st_size <= 0:
         raise ValueError("Missing/invalid executable or image exceeds the 4 MiB OTA slot.")
+    from firmware_budget import enforce
+    resources = enforce(run, binary.stat().st_size,
+                        (root / "assets/svg_design/rio_svg_assets.bin").stat().st_size, OTA_BYTES)
     write_json(run / "target-build-evidence.json", {
+        "resources": resources,
         "scope": "compile-only; NOT flashed or hardware tested",
         "target_id": "esp32s3_rtos_compile_only", "flashable": False,
         "board_id": profile["board_id"], "board_release": profile["release"],
@@ -209,7 +213,7 @@ def build(root, output, lvgl, cli, config, jobs):
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run.", dir=output))
     stage(root, run, lvgl)
-    command += ["compile", "--build-property", f"upload.maximum_size={OTA_BYTES}", "--jobs", str(jobs),
+    command += ["compile", "--no-color", "--build-property", f"upload.maximum_size={OTA_BYTES}", "--jobs", str(jobs),
                 "--libraries", str(run / "libraries"), "--fqbn", FQBN,
                 "--build-path", str(run / "out"), str(run / "waveshare_146")]
     with (run / "compile.log").open("w", encoding="utf-8") as log:

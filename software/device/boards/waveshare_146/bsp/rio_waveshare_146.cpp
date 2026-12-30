@@ -315,7 +315,18 @@ void poll_diagnostics(){
  d.sd_mounted_at_boot=sd_mounted_at_boot;d.sd_bytes_at_boot=sd_bytes_at_boot;d.wav_tracks=uint8_t(track_count);
  d.audio_configured=sound!=nullptr;d.alert_configured=r.alert_available;
  d.gateway_worker_started=r.gateway_started;d.voice_configured=r.voice_available;
- char msg[768];if(diagnostic_json(d,msg,sizeof msg)){Serial.print("RIO_SELFTEST ");Serial.println(msg);}
+ d.ui_overruns=r.ui_overruns;
+ d.dropped_inputs=r.dropped_inputs;
+ d.ui_stack=r.ui_stack_free_bytes;
+ d.voice_stack=r.voice_stack_free_bytes;
+ d.sensor_stack=r.sensor_stack_free_bytes;
+ multi_heap_info_t info{};
+ heap_caps_get_info(&info,MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+ d.internal_free=info.total_free_bytes;
+ d.internal_min=info.minimum_free_bytes;
+ d.internal_largest=info.largest_free_block;
+ d.psram_free=heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+ char msg[diagnostic_capacity];if(diagnostic_json(d,msg,sizeof msg)){Serial.print("RIO_SELFTEST ");Serial.println(msg);}
 }
 }
 bool rio_waveshare_start(){

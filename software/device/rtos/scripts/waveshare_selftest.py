@@ -11,6 +11,9 @@ BOARD = "waveshare-esp32-s3-touch-lcd-1.46"
 BOOL_FIELDS = ("runtime_ready","display_fault","boot_down","pwr_down","imu_initialized","imu_checked","imu_valid","rtc_checked","rtc_valid","sd_mounted_at_boot","audio_configured","alert_configured","gateway_worker_started","voice_configured")
 COUNTERS = ("uptime_ms","display_flushes","display_errors","touch_reports","sensor_samples","sd_bytes_at_boot","wav_tracks")
 
+PERF_FIELDS = ("ui_overruns", "dropped_inputs", "ui_stack", "voice_stack", "sensor_stack",
+               "internal_free", "internal_min", "internal_largest", "psram_free")
+
 def unique_fields(pairs):
     fields={}
     for key,value in pairs:
@@ -41,7 +44,16 @@ def parse_line(line):
     if "battery_mv" not in value or (b is not None and (type(b) is not int or not 2500<=b<=4400)):
         return None
     # Whitelist only expected board diagnostics; never retain unknown fields.
-    return {k:value[k] for k in ("schema","board",*BOOL_FIELDS,*COUNTERS,"battery_mv")}
+    result = {k:value[k] for k in ("schema","board",*BOOL_FIELDS,*COUNTERS,"battery_mv")}
+    if "perf" in value:
+        perf = value["perf"]
+        if not isinstance(perf, dict) or any(
+            type(perf.get(k)) is not int or not 0 <= perf[k] <= 0xffffffff
+            for k in PERF_FIELDS
+        ):
+            return None
+        result["perf"] = {k: perf[k] for k in PERF_FIELDS}
+    return result
 
 def read_response(port,timeout):
     # read_until can return a fragment on its own shorter timeout. Keep a

@@ -71,7 +71,7 @@ jobs:
         run: |
           if ! changed="$(git diff --name-only HEAD^1 HEAD)"; then
             echo "needed=true" >> "$GITHUB_OUTPUT"
-          elif printf '%s\n' "$changed" | grep -Eq '^software/(device/|src/|include/|assets/|scripts/(bootstrap_lvgl\.sh|build_esp32s3\.ps1))|^\.github/workflows/host-regression\.yml$'; then
+          elif printf '%s\n' "$changed" | grep -Eq '^software/(lv_conf\.h$|VERSION$|device/|src/|include/|assets/|scripts/(bootstrap_lvgl\.sh|build_esp32s3\.ps1))|^\.github/workflows/host-regression\.yml$'; then
             echo "needed=true" >> "$GITHUB_OUTPUT"
           else
             echo "needed=false" >> "$GITHUB_OUTPUT"
@@ -99,5 +99,6 @@ jobs:
       - name: Compile current source without flashing
         run: |
           export RIO_LVGL_DIR="$(bash scripts/bootstrap_lvgl.sh)"
+          export LC_ALL=C.UTF-8
           bash device/rtos/build-rtos.sh . build-rtos-ci
           find build-rtos-ci -name target-build-evidence.json -type f -print -exec cat {} \;

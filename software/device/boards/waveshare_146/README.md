@@ -36,6 +36,22 @@ The canonical firmware entry point is device/rtos/waveshare_146/waveshare_146.in
 
 The 16 MB partition table reserves 0x820000 for the original rio_svg_assets.bin; the build evidence records exact size/hash. Provision only on a dedicated board after backing up factory flash, never auto-format existing media. Do not reuse the old custom-PCB OTA or GPIO map. Credentials are read privately from dedicated NVS partition rio_cfg at 0xfe0000. The owner can prepare a private image with device/rtos/scripts/provision_waveshare.py and Espressif nvs_partition_gen.py (SSID/password/token entered locally, CA provided as PEM; pass `--wifi-only` to provision only Wi-Fi credentials for NTP/RTC clock sync without a gateway). Do not commit it; the local config image is not encrypted at rest by default. Physical flashing, calibration and interactive pairing remain pending. No paid model call is needed for host tests.
 
+## Resource evidence
+
+The pinned build uses English Arduino CLI output. Keep the matching compile.log for certification.
+The resources table in target-build-evidence.json compares with [the 0.2.0 build](https://github.com/QiGai77/RiOSWatch/actions/runs/52734575290).
+The linked program and actual OTA image each have 8192 bytes of cumulative growth allowance.
+Static RAM has 2048 bytes. The UI pack must fit its 0x7C0000-byte partition at offset 0x820000.
+Changes to these limits require a new measured baseline and a rationale. Static RAM headroom
+does not predict runtime heap availability.
+
+The optional schema-1 perf object reports byte counts for internal 8-bit heap (internal_free,
+internal_min, internal_largest), free external RAM (psram_free), and last sampled minimum
+unused task stack (ui_stack, voice_stack, sensor_stack). A zero stack value can also mean
+no sample yet. ui_overruns and dropped_inputs are cumulative counters. Compare snapshots
+from the same boot. The collector accepts older frames without perf. These observations
+require a physical board and say nothing about battery life.
+
 ## Product software
 
 Agent-first launcher: Agent, Everyday, Connected and Tools. The board exposes 22 relevant applications, or 23 with supported local WAV media and an initialized audio path. It hides heart rate, health history, workout/GPS, noise meter, unprovisioned local music and unprovisioned mini-apps. BOOT short press returns home, long press talks. On-board ADC reports voltage only. The calendar uses the working native LVGL calendar widget with local date/month even when the gateway agenda is unavailable. Remote music buttons are disabled without a live selected source; local music also has a stop control. The level app only shows valid local accelerometer data on Waveshare, and suppresses tilt while moving; remote phone accelerometer data cannot masquerade as this board's sensor. The original reference profile remains isolated for host regression. Run the actual LVGL host with --waveshare to test the same policy.
