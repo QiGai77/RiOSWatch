@@ -19,6 +19,7 @@ import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
 /** RAM-only opt-in session. All network work bounded; no secrets/content in logs or preferences. */
@@ -59,9 +60,11 @@ final class PhoneSession {
     // Receipt state is owned by the serial worker. An Android action is never
     // repeated from recovery; only its already-observed status can be reported.
     private Receipt receipt;
-    private boolean resultUnconfirmed=false;
+    private volatile boolean resultUnconfirmed=false;
     private volatile boolean active=true,paired=false;
     private volatile PhoneLease lease;
+    private volatile long lastGatewayRttMs=-1;
+    private final AtomicBoolean manualRenewal=new AtomicBoolean();
     private volatile JSONArray commands=new JSONArray();
     private volatile String status="正在安全配对";
     private volatile String bindingStatus="";
@@ -93,6 +96,17 @@ final class PhoneSession {
     boolean allowsPackage(String p){return leaseAlive()&&packages.contains(p);}
     boolean needsListener(){return !packages.isEmpty()||mediaPackage!=null;}
     String status(){return status;}
+    // Presentation reads only actual, session-scoped values. No model or watch telemetry is invented.
+    long remainingMs(){PhoneLease l=lease;return active&&l!=null?l.remaining(SystemClock.elapsedRealtime()):0;}
+    long gatewayRttMs(){return ready()?lastGatewayRttMs:-1;}
+    boolean resultNeedsReview(){return resultUnconfirmed;}
+    int configuredAppCount(){return packages.size();}
+    String configuredMediaPackage(){return mediaPackage;}
+    boolean isRenewable(){PhoneLease l=lease;return l!=null&&l.isRenewable();}
+    boolean canRequestRenewal(){PhoneLease l=lease;return ready()&&l!=null&&l.canRenew(SystemClock.elapsedRealtime())&&!manualRenewal.get();}
+    boolean requestRenewal(){
+        return canRequestRenewal()&&manualRenewal.compareAndSet(false,true);
+    }
     List<NoticeRef> notices(){synchronized(notices){return new ArrayList<>(notices.values());}}
     JSONArray commands(){return commands;}
     void start(){
@@ -204,7 +218,8 @@ final class PhoneSession {
             if(recovering){transport.request("/v1/phone/commands",null);if(!stillLive())return;}
             PhoneLease l=lease;
             long began=SystemClock.elapsedRealtime();
-            if(l!=null&&l.shouldRenew(began)){
+            boolean requested=manualRenewal.getAndSet(false);
+            if(l!=null&&(l.shouldRenew(began)||(!recovering&&requested&&l.canRenew(began)))){
                 JSONObject renewal=transport.request("/v1/phone/renew",new JSONObject());
                 if(!stillLive())return;
                 l.renew(began,renewal.getInt("expires_in"),renewal.getInt("absolute_expires_in"));
@@ -214,11 +229,13 @@ final class PhoneSession {
             if(media!=null){JSONObject m=media.snapshot();String text=m.toString();if(!text.equals(lastMedia)){transport.request("/v1/phone/event",m);if(!stillLive())return;lastMedia=text;}}
             if(noticeSyncNeeded){if(!reconcileNotices()){schedulePoll(1000);return;}if(!stillLive())return;}
             if(receipt!=null&&receipt.needsCheck){reconcileReceipt();if(!stillLive())return;}
+            long pollStarted=SystemClock.elapsedRealtime();
             JSONObject response=transport.request("/v1/phone/commands",null);
+            long pollRtt=SystemClock.elapsedRealtime()-pollStarted;
             if(!stillLive())return;
             synchronized(this){
                 if(!active)return;
-                commands=response.getJSONArray("commands");reconnect.connected();connectedStatus();schedulePoll(2000);
+                commands=response.getJSONArray("commands");lastGatewayRttMs=pollRtt;reconnect.connected();connectedStatus();schedulePoll(2000);
             }
         }catch(Exception e){handleFailure(e);}
     }

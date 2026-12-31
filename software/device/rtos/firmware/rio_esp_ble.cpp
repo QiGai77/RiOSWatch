@@ -1,4 +1,5 @@
 #include "rio_esp_ble.h"
+#include "rio_connect_ble.h"
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
@@ -25,7 +26,7 @@ void clear(){if(display)display(display_ctx,nullptr,nullptr);display=nullptr;dis
 void request_stop(){if(manager&&!stop_requested){stop_requested=true;state=RioBleState::Stopping;network_prov_mgr_stop_provisioning();}}
 }
 bool rio_esp_ble_begin(bool physical_confirm,RioBleDisplay show,void* ctx){
- if(!physical_confirm||!show||manager||state==RioBleState::Active||state==RioBleState::Stopping||WiFi.status()==WL_CONNECTED)return false;
+ if(rio_connect_ble_active()||!physical_confirm||!show||manager||state==RioBleState::Active||state==RioBleState::Stopping||WiFi.status()==WL_CONNECTED)return false;
  ended=false;success=false;failed=false;stop_requested=false;cancelled=false;timed_out=false;
  // IDF provisioning manager Wi-Fi initialization; no app-level logging of POP.
  if(!WiFi.STA.begin(false)){state=RioBleState::Failed;return false;}

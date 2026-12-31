@@ -2,6 +2,6 @@ plugins { id 'com.android.application' }
 android {
     namespace 'org.rios.companion'
     compileSdk 35
-    defaultConfig { applicationId 'org.rios.companion'; minSdk 33; targetSdk 35; versionCode 2; versionName rootProject.file("../../VERSION").text.trim() }
+    defaultConfig { applicationId 'org.rios.companion'; minSdk 33; targetSdk 35; versionCode 2; versionName rootProject.file("../../VERSION").text.trim(); testInstrumentationRunner "org.rios.companion.LocalStoreInstrumentation" }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }

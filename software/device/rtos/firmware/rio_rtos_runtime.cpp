@@ -4,6 +4,7 @@
 #ifdef ARDUINO_ARCH_ESP32
 #include "rio_svg_bridge.h"
 #include "rio_miniapps_esp.h"
+#include "rio_connect_ble.h"
 #endif
 #include "rio_fitness.h"
 #include "freertos/FreeRTOS.h"
@@ -165,6 +166,9 @@ void fitness_ui_poll(){
 void update_outputs(uint32_t now){
  auto m=rio_app_model();if(!m)return;
  bool alert=m->alarm_ringing||m->timer_ringing;
+#ifdef ARDUINO_ARCH_ESP32
+ if(c.companion_clock_set)alert=alert||rio_connect_ringing(now);
+#endif
  bool sound=alert&&!m->muted&&m->volume>0;
  bool active=m->speech_active||m->conversation_active||m->state==RIO_APPROVAL||alert||m->flashlight;
  // A previously authorized generic offline cue should be visible even when
@@ -236,6 +240,9 @@ void ui_main(void*){
  rio_app_set_gps_sources(c.gps_sources);rio_app_fitness_storage_status(fitness_allowed.load()&&!fitness_error.load(),fitness_error.load());
  if(c.enable_power_policy&&!rio_power_init(&power,c.power,ms_tick(xTaskGetTickCount())))c.enable_power_policy=false;
  if(c.enable_gateway)gateway_started.store(rio_esp_gateway_start(c.gateway));
+ #ifdef ARDUINO_ARCH_ESP32
+ if(c.companion_clock_set)rio_connect_ui_begin({c.companion_clock_set,c.shared_speaker_alert});
+ #endif
  TickType_t last=xTaskGetTickCount(),wake=last;user_activity=ms_tick(last);
  while(running.load()){
    const TickType_t now=xTaskGetTickCount();const uint32_t elapsed=ms_tick(now-last);last=now;
@@ -279,7 +286,14 @@ void ui_main(void*){
    // Monotonic elapsed drives local timers even after a long scheduler gap;
    // graphics advancement is bounded and the BSP RTC is reconciled below.
    if(elapsed<=60000)rio_device_poll(elapsed);else rio_device_reconcile_elapsed(elapsed);
-   consume_clock();fitness_ui_poll();update_outputs(ms_tick(now));
+   consume_clock();fitness_ui_poll();
+#ifdef ARDUINO_ARCH_ESP32
+   if(c.companion_clock_set){
+    auto* m=rio_app_model();
+    if(m&&rio_connect_ui_poll(ms_tick(now),(m->local_sensors.valid&RIO_SENSOR_BATTERY)!=0,m->local_sensors.battery_pct,m->civil_time_valid?m->utc_seconds:0,alert_available.load()&&!m->muted&&m->volume>0&&!m->speech_active&&!m->conversation_active))user_activity=ms_tick(now);
+   }
+#endif
+   update_outputs(ms_tick(now));
    ticks.fetch_add(1);ui_free.store(uxTaskGetStackHighWaterMark(nullptr));
    if(ms_tick(xTaskGetTickCount()-now)>UI_PERIOD_MS)overruns.fetch_add(1);
    // Overrun handling explicitly yields; do not spin to catch up with missed frames.
@@ -287,6 +301,9 @@ void ui_main(void*){
    if(xTaskGetTickCount()-wake>=period(cadence))wake=xTaskGetTickCount();
    vTaskDelayUntil(&wake,period(cadence));
  }
+ #ifdef ARDUINO_ARCH_ESP32
+ if(c.companion_clock_set)rio_connect_ui_end();
+ #endif
  stop_voice();gps_command.store(0);rio_aod_update(false,nullptr,0,nullptr,nullptr);
  speaker_alert_requested=false;
  if(c.alert_output)c.alert_output(c.board_ctx,false,false);
