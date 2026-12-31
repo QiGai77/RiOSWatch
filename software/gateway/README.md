@@ -115,12 +115,15 @@ pair configuration to enable bounded renewal. Authenticated
 returns remaining lease and absolute lifetime in seconds. It preserves the
 original package/media/call scopes and requires a fresh heartbeat (25 seconds);
 each renewal extends the lease at most 15 minutes and never beyond 6 hours
-from initial pairing. No automatic action approval or heartbeat-gap recovery.
+from initial pairing. No automatic action approval; short disconnect recovery probes only the still-valid original lease.
 After expiration, revoke or phone-side close, an owner-authenticated
 `POST /v1/phone/watch/pair-code` with current gateway epoch and empty JSON
 can issue a fresh one-time setup token (5 minutes), only when disconnected.
 It invalidates the previous unused setup token; it never returns a phone
 session credential or silently reconnects a device. Keep setup codes private.
+
+Optional owner-confirmed 30-day binding and explicit one-tap resume are documented in
+[Phone link and recovery](../docs/PHONE-LINK.md). It is disabled by default.
 
 ### Optional local Agent status relay
 

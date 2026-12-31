@@ -16,7 +16,8 @@ import org.json.*;
 
 public final class MainActivity extends Activity {
     private EditText endpoint,pin,setup,apps,media,watchName;
-    private CheckBox mediaDetails,calls,callControl,renewable;
+    private CheckBox mediaDetails,calls,callControl,renewable,remember;
+    private Button resumeBinding,removeBinding;private TextView bindingInfo;private static volatile boolean removing=false;
     private TextView state;
     private LinearLayout items;private Button start;
     private final Handler handler=new Handler(Looper.getMainLooper());private volatile boolean resumed=false,focused=false;
@@ -42,6 +43,7 @@ public final class MainActivity extends Activity {
         calls=check(root,"同步真实来电/通话状态（不共享号码或联系人）");
         callControl=check(root,"允许提出接听/挂断请求（需要系统关联、手机逐次确认）");
         renewable=check(root,"允许当前会话自动续期，最多 6 小时（默认关闭；系统可提前结束）");
+        remember=check(root,"记住该网关（需主人确认，最长30天，默认关闭）");
         button(root,"打开 Android 通知访问设置",()->startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
         button(root,"申请通知/已选择的通话状态权限",this::askPermissions);
         text(root,"系统手表关联（可选，仅实际可见的自有设备）",18);
@@ -49,6 +51,9 @@ public final class MainActivity extends Activity {
         button(root,"系统选择器关联实际手表",this::associateWatch);
         button(root,"移除本应用手表关联",this::removeAssociation);
         start=button(root,"开启可见同步会话",this::begin);
+        bindingInfo=text(root,"无可信绑定",15);
+        resumeBinding=button(root,"一键恢复已记住的同步",this::resumeTrusted);
+        removeBinding=button(root,"移除可信绑定",this::removeTrusted);
         button(root,"暂停 / 断开并撤销数据会话",()->{PhoneSession s=PhoneSyncService.session;if(s!=null)s.stop();stopService(new Intent(this,PhoneSyncService.class));});
         state=text(root,"未连接",15);items=new LinearLayout(this);items.setOrientation(LinearLayout.VERTICAL);root.addView(items);
     }
@@ -97,6 +102,7 @@ public final class MainActivity extends Activity {
         }).show();
     }
     private void begin(){
+        if(removing)return;
         if(PhoneSyncService.session!=null&&PhoneSyncService.session.isActive())return;
         try{
             LinkedHashSet<String> list=new LinkedHashSet<>();for(String p:value(apps).split(",")){p=p.trim();if(!p.isEmpty()){
@@ -108,23 +114,61 @@ public final class MainActivity extends Activity {
             if((!list.isEmpty()||player!=null)&&!nm.isNotificationListenerAccessGranted(new ComponentName(this,NoticeListener.class))){message("先在系统中手动授予通知访问。");return;}
             if(calls.isChecked()&&checkSelfPermission(Manifest.permission.READ_PHONE_STATE)!=PackageManager.PERMISSION_GRANTED){message("先授予通话状态权限");return;}
             if(callControl.isChecked()&&(!calls.isChecked()||!WearCallService.permitted(this))){message("通话控制需要真实手表系统关联及系统授权；否则仅启用通话状态。");return;}
-            PhoneSession.Config c=new PhoneSession.Config(value(endpoint),value(pin),value(setup),list,player,mediaDetails.isChecked()&&player!=null,calls.isChecked(),callControl.isChecked(),renewable.isChecked());
-            String summary="通知：" + list.size()+" 个已选应用，仅事件元数据；音乐："+(player==null?"关闭":player)+"；通话："+(calls.isChecked()?"状态开启":"关闭")+"。所有操作都需要本机确认。"+(c.renewable?" 本次可见会话自动续期，最多 6 小时；可随时停止。":" 本次会话最多 15 分钟。");
+            if(remember.isChecked()&&!TrustedDevice.rememberedId(this).isEmpty()){message("已有绑定，请先移除后再记住新设备。");return;}
+            PhoneSession.Config c=new PhoneSession.Config(value(endpoint),value(pin),value(setup),list,player,mediaDetails.isChecked()&&player!=null,calls.isChecked(),callControl.isChecked(),renewable.isChecked(),remember.isChecked(),null);
+            String summary="通知：" + list.size()+" 个已选应用，仅事件元数据；音乐："+(player==null?"关闭":player)+"；通话："+(calls.isChecked()?"状态开启":"关闭")+"。所有操作都需要本机确认。"+(c.remember?" 另向主人申请30天可信绑定。":"")+(c.renewable?" 本次可见会话自动续期，最多 6 小时；可随时停止。":" 本次会话最多 15 分钟。");
             new AlertDialog.Builder(this).setTitle("开启可见同步？").setMessage(summary).setNegativeButton("取消",null).setPositiveButton("开启",(d,w)->{
                 PhoneSyncService.pending=c;setup.setText("");startForegroundService(new Intent(this,PhoneSyncService.class));
             }).show();
         }catch(Exception e){message("请检查包名与数量。");}
     }
+
+    private void resumeTrusted(){
+        if(removing||(PhoneSyncService.session!=null&&PhoneSyncService.session.isActive()))return;
+        TrustedDevice d=TrustedDevice.load(this);if(d==null){message("没有可用绑定，请重新配对。");return;}
+        try{
+            JSONObject scope=d.scope;NotificationManager n=getSystemService(NotificationManager.class);
+            if(n==null||!n.areNotificationsEnabled()){message("必须允许本应用通知。");return;}
+            Set<String> list=new LinkedHashSet<>();String player=null;
+            if(n.isNotificationListenerAccessGranted(new ComponentName(this,NoticeListener.class))){
+                JSONArray a=scope.getJSONArray("packages");for(int i=0;i<a.length();i++)list.add(a.getString(i));
+                if(!scope.isNull("media_package"))player=scope.getString("media_package");
+            }
+            boolean call=scope.getBoolean("call_state")&&checkSelfPermission(Manifest.permission.READ_PHONE_STATE)==PackageManager.PERMISSION_GRANTED;
+            boolean control=call&&scope.getBoolean("call_control")&&WearCallService.permitted(this);
+            PhoneSession.Config c=new PhoneSession.Config(d.endpoint,d.pin,"",list,player,player!=null&&scope.getBoolean("media_details"),call,control,scope.getBoolean("renewable"),false,d);
+            // This explicit button is the opt-in. No service starts automatically.
+            PhoneSyncService.pending=c;startForegroundService(new Intent(this,PhoneSyncService.class));
+        }catch(Exception e){message("绑定信息不可用，请移除并重新配对。");}
+    }
+    private void removeTrusted(){
+        if(removing)return;
+        PhoneSession active=PhoneSyncService.session;if(active!=null&&active.isActive()&&!active.ready())return;
+        TrustedDevice d=TrustedDevice.load(this);
+        if(d==null){boolean cleared=TrustedDevice.clear(this);message(cleared?"本机记录已清除。如有旧绑定，请在 Gateway 主人侧撤销。":"本机清除失败，请在系统中删除应用数据并撤销 Gateway 绑定。");return;}
+        new AlertDialog.Builder(this).setMessage("结束同步、删除本机密钥，并尝试请求 Gateway 撤销？若网络不可用，仍会删除密钥，主人需在网关撤销。")
+            .setNegativeButton("取消",null).setPositiveButton("移除",(dialog,w)->{
+                removing=true;PhoneSession s=PhoneSyncService.session;if(s!=null)s.stop();
+                new Thread(()->{boolean confirmed=d.remove(getApplicationContext());
+                    runOnUiThread(()->{removing=false;if(isFinishing()||isDestroyed())return;message(confirmed?"已删除本机绑定，Gateway 已确认撤销。":"Gateway 撤销或本机清除未确认，请在 Gateway 主人侧撤销并检查本机绑定。");});},"rios-remove-binding").start();
+            }).show();
+    }
     private boolean visible(){return resumed&&focused;}
     private void refresh(){
         if(!resumed)return;PhoneSession s=PhoneSyncService.session;boolean active=s!=null&&s.isActive();
-        start.setEnabled(!active);state.setText(active?s.status():PhoneSyncService.lastStop.display());
-        StringBuilder sig=new StringBuilder(active?"active":"off");
-        if(active)for(PhoneSession.NoticeRef ref:s.notices())sig.append(ref.id);
-        if(active)sig.append(s.commands().toString());
+        String remembered=TrustedDevice.rememberedId(this);
+        start.setEnabled(!active&&!removing);resumeBinding.setEnabled(!active&&!removing&&!remembered.isEmpty());
+        removeBinding.setEnabled(!removing&&(!active||s.ready())&&!remembered.isEmpty());
+        remember.setEnabled(remembered.isEmpty()&&!active&&!removing);
+        bindingInfo.setText(remembered.isEmpty()?"无可信绑定":"已记住 Gateway（主人确认后可恢复） · "+remembered);
+        state.setText(active?s.status():PhoneSyncService.lastStop.display());
+        boolean ready=active&&s.ready();
+        StringBuilder sig=new StringBuilder(ready?"ready":active?"connecting":"off");
+        if(ready)for(PhoneSession.NoticeRef ref:s.notices())sig.append(ref.id);
+        if(ready)sig.append(s.commands().toString());
         if(!rendered.equals(sig.toString())){
             rendered=sig.toString();items.removeAllViews();
-            if(active){
+            if(ready){
                 text(items,"已选通知（仅此次会话）",18);
                 for(PhoneSession.NoticeRef ref:s.notices()){
                     button(items,ref.pkg+" · 选择单条正文",()->{

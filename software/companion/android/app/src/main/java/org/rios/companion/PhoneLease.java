@@ -17,6 +17,7 @@ final class PhoneLease {
         return Math.min(seconds*1000L,cap);
     }
     synchronized boolean active(long now){return now<deadline;}
+    synchronized long remaining(long now){return Math.max(0,deadline-now);}
     synchronized boolean shouldRenew(long now){
         return renewable&&now<deadline&&deadline<absoluteDeadline&&deadline-now<=120_000L;
     }

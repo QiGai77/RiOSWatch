@@ -40,7 +40,7 @@ from gateway.phone_http import (
 class PhoneLink:
     """Single paired session owner; lease and confirmation transitions under its RLock."""
 
-    def __init__(self, pair_token, clock=time.monotonic, wall=time.time):
+    def __init__(self, pair_token, clock=time.monotonic, wall=time.time, devices=None):
         check(
             isinstance(pair_token, str)
             and 32 <= len(pair_token) <= 128
@@ -51,6 +51,8 @@ class PhoneLink:
         self.lock = threading.RLock()
         self.clock = clock
         self.wall = wall
+        self.devices = devices
+        self.pending_binding = None
         self.pair_hash = digest(pair_token)
         self.pair_until = clock() + PAIR_TTL
         self.attempts = 5
@@ -58,6 +60,7 @@ class PhoneLink:
         self.link_state = "not_paired"
         self.media_mode = False
         self.notices = {}
+        self.notice_seen = {}
         self.commands = {}
         self.requests = {}
         self.call = _default_call_state()
@@ -69,6 +72,7 @@ class PhoneLink:
             self.session = None
             self.link_state = reason
             self.notices.clear()
+            self.notice_seen.clear()
             self.commands.clear()
             self.requests.clear()
             self.call = _default_call_state()
@@ -77,7 +81,14 @@ class PhoneLink:
     def fresh(self):
         now = self.clock()
         if self.session:
-            if now >= self.session["expires"]:
+            bound = self.session.get("device_id")
+            try:
+                generation = self.devices.current_generation(bound) if bound and self.devices else None
+            except APIError:
+                generation = None  # fail closed without disrupting ordinary watch state
+            if bound and (generation is None or generation != self.session["device_generation"]):
+                self.revoke("revoked")
+            elif now >= self.session["expires"]:
                 self.revoke("lease_expired")
             elif now - self.session["heartbeat"] > HEARTBEAT_TTL:
                 self.revoke("heartbeat_lost")
@@ -109,36 +120,109 @@ class PhoneLink:
             )
             self.attempts -= 1
             check(hmac.compare_digest(digest(bearer), self.pair_hash), "phone_pair_denied", 403)
-            self.pair_hash = None
-            self.media_mode = media_pkg is not None
-            token = secrets.token_urlsafe(32)
-            sid = secrets.token_hex(16)
-            now = self.clock()
-            absolute = ABSOLUTE_TTL if renewable else SESSION_TTL
-            self.link_state = "connected"
-            self.session = {
-                "id": sid,
-                "hash": digest(token),
-                "expires": now + SESSION_TTL,
-                "absolute_expires": now + absolute,
-                "renewable": renewable,
-                "watch_relay": watch_relay,
-                "heartbeat": now,
-                "packages": set(pkgs),
-                "media_package": media_pkg,
-                "media_details": b["media_details"],
-                "call_state": b["call_state"],
-                "call_control": b["call_control"],
-            }
-            return {
-                "ok": True,
-                "session": sid,
-                "token": token,
-                "expires_in": SESSION_TTL,
-                "absolute_expires_in": absolute,
-                "renewable": renewable,
-                "watch_relay": watch_relay,
-            }
+            return self._issue_session(b, pkgs, media_pkg, renewable, watch_relay)
+
+    def _issue_session(self, b, pkgs, media_pkg, renewable, watch_relay):
+        self.pair_hash = None
+        self.media_mode = media_pkg is not None
+        token = secrets.token_urlsafe(32)
+        sid = secrets.token_hex(16)
+        now = self.clock()
+        absolute = ABSOLUTE_TTL if renewable else SESSION_TTL
+        self.link_state = "connected"
+        self.session = {
+            "id": sid,
+            "hash": digest(token),
+            "expires": now + SESSION_TTL,
+            "absolute_expires": now + absolute,
+            "renewable": renewable,
+            "watch_relay": watch_relay,
+            "heartbeat": now,
+            "packages": set(pkgs),
+            "media_package": media_pkg,
+            "media_details": b["media_details"],
+            "call_state": b["call_state"],
+            "call_control": b["call_control"],
+        }
+        response = {
+            "ok": True,
+            "session": sid,
+            "token": token,
+            "expires_in": SESSION_TTL,
+            "absolute_expires_in": absolute,
+            "renewable": renewable,
+            "watch_relay": watch_relay,
+            "reconnect_version": 1,
+        }
+
+        if self.devices:
+            response.update(binding_version=1, gateway_id=self.devices.gateway_id)
+        return response
+
+    def _binding(self):
+        check(self.devices is not None, "phone_binding_disabled", 404)
+        return self.devices
+
+    def enroll_device(self, token, sid, payload):
+        with self.lock:
+            devices = self._binding()
+            from gateway.phone_devices import session_scope
+            session = self.auth(token, sid)
+            result = devices.enroll(payload, session_scope(session))
+            self.pending_binding = (result["device_id"], sid)
+            return result
+
+    def confirm_device(self, payload):
+        strict(payload, ("device_id", "confirm"))
+        check(payload["confirm"] is True, "phone_binding_denied", 403)
+        with self.lock:
+            devices = self._binding()
+            result = devices.confirm(payload["device_id"])
+            if self.session and self.pending_binding == (payload["device_id"], self.session["id"]):
+                self.session.update(device_id=payload["device_id"], device_generation=devices.current_generation(payload["device_id"]))
+            self.pending_binding = None
+            return result
+
+    def list_devices(self):
+        with self.lock:
+            return self._binding().list()
+
+    def revoke_device(self, payload):
+        strict(payload, ("device_id",))
+        with self.lock:
+            result = self._binding().revoke(payload["device_id"])
+            if self.session and (self.session.get("device_id") == payload["device_id"] or
+                    self.pending_binding == (payload["device_id"], self.session["id"])):
+                self.revoke()
+            self.pending_binding = None
+            return result
+
+    def device_challenge(self, token, payload):
+        strict(payload, ("purpose", "scope"))
+        with self.lock:
+            devices = self._binding()
+            from gateway.phone_devices import scope
+            return devices.challenge(token, scope(payload["scope"]), payload["purpose"])
+
+    def device_proof(self, token, payload, purpose):
+        with self.lock:
+            devices = self._binding()
+            self.fresh()
+            if purpose == "resume":
+                check(not self.session or self.session.get("device_id") == token, "phone_already_connected", 409)
+            effective, generation = devices.prove(token, payload, purpose)
+            if purpose == "remove":
+                if self.session and (self.session.get("device_id") == token or
+                        self.pending_binding == (token, self.session["id"])):
+                    self.revoke()
+                self.pending_binding = None
+                return {"ok": True}
+            self.revoke()
+            pkgs, media, renewable, relay = _validate_pair_payload(effective)
+            response = self._issue_session(effective, pkgs, media, renewable, relay)
+            self.session.update(device_id=token, device_generation=generation)
+            response["scope"] = effective
+            return response
 
     def renew(self, bearer, sid):
         with self.lock:
@@ -202,6 +286,8 @@ class PhoneLink:
                 self._handle_notice_event(session, b)
             elif kind == "notice_remove":
                 self._handle_notice_remove_event(session, b)
+            elif kind == "notice_sync":
+                phone_events.sync_notices(self, session, b)
             elif kind == "call":
                 self._handle_call_event(session, b)
             elif kind == "media":
@@ -312,10 +398,24 @@ class PhoneLink:
         strict(b, ("id", "digest", "status"))
         with self.lock:
             self.auth(bearer, sid)
-            cmd = self._lookup_command_locked(b["id"], b["digest"], "claimed")
             check(b["status"] in ("dispatched", "stale", "unsupported", "failed"))
+            cmd = self.commands.get(b["id"]) if ident(b["id"]) else None
+            check(cmd and isinstance(b["digest"], str) and hmac.compare_digest(cmd["digest"], b["digest"]),
+                  "phone_command_invalid", 409)
+            # A lost result response may be retried as the exact same receipt;
+            # never change a terminal status or grant a second execution.
+            check(cmd["status"] in ("claimed", b["status"]), "phone_command_invalid", 409)
             cmd["status"] = b["status"]
             return {"ok": True}
+
+    def command_status(self, bearer, sid, cmd_id, cmd_digest):
+        with self.lock:
+            session = self.auth(bearer, sid)
+            cmd = self.commands.get(cmd_id) if ident(cmd_id) else None
+            check(cmd and isinstance(cmd_digest, str) and hmac.compare_digest(cmd["digest"], cmd_digest),
+                  "phone_command_invalid", 409)
+            session["heartbeat"] = self.clock()
+            return {"ok": True, "command": self.public(cmd)}
 
     def status(self):
         with self.lock:
@@ -369,10 +469,14 @@ def _route_phone_device(handler, link, method, path, token, sid):
     return phone_http._route_phone_device(handler, link, method, path, token, sid, read_body=body)
 
 
-def install(server, pair_token):
+def install(server, pair_token, trusted_devices=False):
     gateway = server.gateway
     check(not hasattr(gateway, "phone_link") and pair_token != gateway.token, "phone_token_must_be_separate")
-    link = PhoneLink(pair_token)
+    devices = None
+    if trusted_devices:
+        from gateway.phone_devices import PhoneDevices
+        devices = PhoneDevices(gateway.profile_dir)
+    link = PhoneLink(pair_token, devices=devices)
     gateway.phone_link = link
     gateway.watch = PhoneWatch(gateway.watch, link, gateway.personal.reminders)
     previous = server.RequestHandlerClass
@@ -419,6 +523,7 @@ def main():
     parser.add_argument("--tls-bind", required=True)
     parser.add_argument("--tls-cert", required=True)
     parser.add_argument("--tls-key", required=True)
+    parser.add_argument("--trusted-device-binding", action="store_true", help="Opt in to owner-confirmed phone binding")
     args = parser.parse_args()
     token = os.getenv("RIO_GATEWAY_TOKEN", "")
     pair = secrets.token_urlsafe(32)
@@ -431,7 +536,7 @@ def main():
         args.port,
         provider_from_environment(),
     ) as srv:
-        install(srv, pair)
+        install(srv, pair, trusted_devices=args.trusted_device_binding)
         print(f"Private phone endpoint: https://{args.tls_bind}:{srv.server_port}", flush=True)
         show_setup(args.tls_cert, pair)
         del pair

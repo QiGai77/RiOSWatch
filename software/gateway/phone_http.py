@@ -6,6 +6,7 @@ call the single PhoneLink owner. Relay inference never holds the phone lock.
 from __future__ import annotations
 
 import ipaddress
+import re
 import sqlite3
 import ssl
 
@@ -107,6 +108,12 @@ def _require_relay_authorized(link, token, sid):
 
 def _route_phone_watch(handler, gateway, link, method, path, auth, *, read_body):
     check(gateway.auth(auth) and handler.headers.get("X-RIO-Session") == str(gateway.epoch), "unauthorized", 401)
+    if method == "GET" and path == "/v1/phone/watch/devices":
+        return 200, link.list_devices()
+    if method == "POST" and path == "/v1/phone/watch/devices/confirm":
+        return 200, link.confirm_device(read_body(handler))
+    if method == "POST" and path == "/v1/phone/watch/devices/revoke":
+        return 200, link.revoke_device(read_body(handler))
     if method == "GET" and path == "/v1/phone/watch/status":
         return 200, link.status()
     if method == "POST" and path == "/v1/phone/watch/request":
@@ -144,6 +151,12 @@ def _route_phone_relay(handler, gateway, link, method, path, token, sid, *, read
 
 
 def _route_phone_device(handler, link, method, path, token, sid, *, read_body):
+    if method == "POST" and path == "/v1/phone/devices/enroll":
+        return 200, link.enroll_device(token, sid, read_body(handler))
+    if method == "POST" and path == "/v1/phone/devices/challenge":
+        return 200, link.device_challenge(token, read_body(handler))
+    if method == "POST" and path in ("/v1/phone/devices/resume", "/v1/phone/devices/remove"):
+        return 200, link.device_proof(token, read_body(handler), path.rsplit("/", 1)[1])
     if method == "POST" and path == "/v1/phone/pair":
         return 200, link.pair(token, read_body(handler))
     if method == "POST" and path == "/v1/phone/event":
@@ -153,6 +166,10 @@ def _route_phone_device(handler, link, method, path, token, sid, *, read_body):
         return 200, link.renew(token, sid)
     if method == "GET" and path == "/v1/phone/commands":
         return 200, link.pending(token, sid)
+    if method == "GET" and (match := re.fullmatch(r"/v1/phone/commands/([0-9a-f]{24})/status", path)):
+        digests = handler.headers.get_all("X-RIO-Command-Digest", [])
+        check(len(digests) == 1 and re.fullmatch(r"[0-9a-f]{64}", digests[0]), "bad_phone_fields")
+        return 200, link.command_status(token, sid, match[1], digests[0])
     if method == "POST" and path == "/v1/phone/claim":
         return 200, link.claim(token, sid, read_body(handler))
     if method == "POST" and path == "/v1/phone/result":
