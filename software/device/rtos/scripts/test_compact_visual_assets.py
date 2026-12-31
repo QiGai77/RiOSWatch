@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import zlib
 
-from compact_visual_assets import Arena, MAX_ARENA, compact
+from compact_visual_assets import Arena, MAX_ARENA, compact, delta_transform, glyph_bytes
 from check_firmware_budget import SLOT_BYTES, MAX_PERCENT, check
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -23,6 +23,14 @@ class VisualPack(unittest.TestCase):
         with self.assertRaises(ValueError): a.take('const uint8_t a[]={256};','a','bad')
         with self.assertRaises(ValueError): a.take('const uint8_t b[]={1};','a','missing')
         with self.assertRaises(ValueError): a.take('const uint8_t a[]={1};\nconst uint8_t a[]={2};','a','duplicate')
+
+    def test_delta_transform_and_glyph_abi(self):
+        raw=bytes([5,250,1,4,20,0,255,4,3,2])
+        entries=[dict(name='a',offset=1,bytes=6,delta_stride=2)]
+        encoded=delta_transform(raw,entries)
+        self.assertEqual(encoded,bytes([5,250,1,10,19,252,235,4,3,2]))
+        self.assertEqual(delta_transform(encoded,entries,True),raw)
+        self.assertEqual(glyph_bytes('{.bitmap_index=74565,.adv_w=1656,.box_w=154,.box_h=188,.ofs_x=-2,.ofs_y=3}'),bytes.fromhex('452381679abcfe03'))
 
     def test_budget_boundary_and_evidence_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -52,13 +60,14 @@ class VisualPack(unittest.TestCase):
             info=compact(app,assets,fonts,root)
             result=(app/'rio_compact_visual.cpp').read_text()
             packed=bytes(map(int,re.search(r'static const uint8_t packed\[\]=\{\n(.*?)\n\};',result,re.S)[1].replace('\n','').strip(',').split(',')))
-            raw=zlib.decompress(packed)
+            raw=delta_transform(zlib.decompress(packed),info["entries"],True)
             self.assertLessEqual(len(raw),MAX_ARENA)
             self.assertEqual(len(raw),info['raw_bytes'])
             self.assertEqual(len(packed),info['compressed_bytes'])
             self.assertEqual(hashlib.sha256(raw).hexdigest(),info['raw_sha256'])
             self.assertEqual(hashlib.sha256(packed).hexdigest(),info['compressed_sha256'])
-            self.assertEqual(len(info['entries']),60)
+            self.assertEqual(sum('font_member' not in e for e in info['entries']),60)
+            self.assertGreater(sum('font_member' in e for e in info['entries']),18)
             end=0
             for entry in info['entries']:
                 start=entry['offset']; stop=start+entry['bytes']

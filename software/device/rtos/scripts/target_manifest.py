@@ -68,7 +68,7 @@ def native_app_sources(root):
 def source_paths(root):
     for name in ("device/rtos/build-rtos.sh", "scripts/build_esp32s3.ps1", PROFILE,
                  "device/rtos/scripts/target_manifest.py", "device/rtos/scripts/firmware_budget.py",
-                 "device/rtos/scripts/compact_visual_assets.py",
+                 "device/rtos/scripts/compact_visual_assets.py", "requirements-target.txt",
                  "device/rtos/waveshare_146/waveshare_146.ino",
                  "device/rtos/waveshare_146/partitions.csv", "device/rio_device_port.cpp",
                  "lv_conf.h"):
