@@ -111,6 +111,7 @@ export RIO_VOICE_PREWARM=1
 Linux/WSL 需要 CMake、GCC/G++、Make、libcurl 和 OpenSSL 开发包；文档转换需 LibreOffice 等本地依赖。
 
 ```bash
+python -m pip install -r requirements-target.txt
 bash scripts/verify-ci.sh
 ./build-host/rios_watch --output build-host/offline.png
 

@@ -18,8 +18,10 @@ final class PhoneLease {
     }
     synchronized boolean active(long now){return now<deadline;}
     synchronized long remaining(long now){return Math.max(0,deadline-now);}
+    synchronized boolean isRenewable(){return renewable;}
+    synchronized boolean canRenew(long now){return renewable&&now<deadline&&deadline<absoluteDeadline;}
     synchronized boolean shouldRenew(long now){
-        return renewable&&now<deadline&&deadline<absoluteDeadline&&deadline-now<=120_000L;
+        return canRenew(now)&&deadline-now<=120_000L;
     }
     synchronized void renew(long requestedAt,int expiresSeconds,int absoluteSeconds){
         if(!renewable||requestedAt>=deadline)throw new SecurityException("Session cannot renew");

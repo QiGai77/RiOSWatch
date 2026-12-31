@@ -17,6 +17,15 @@ public final class NoticeListener extends NotificationListenerService {
     @Override public void onListenerDisconnected(){endCurrentListener();}
     @Override public void onDestroy(){endCurrentListener();super.onDestroy();}
     @Override public void onNotificationPosted(StatusBarNotification sbn){
+        if(sbn!=null&&LocalWatchPolicy.ownsRoute(this,sbn.getPackageName())){
+            // Explicit BLE route has priority, including during disconnect/revocation. Never fall back to HTTPS.
+            Notification n=sbn.getNotification();
+            BleCompanionService local=BleCompanionService.current;
+            if(local!=null&&Process.myUserHandle().equals(sbn.getUser())&&n!=null&&n.visibility!=Notification.VISIBILITY_SECRET
+                    &&!Notification.CATEGORY_CALL.equals(n.category)&&!Notification.CATEGORY_SYSTEM.equals(n.category))
+                local.notice(sbn.getPackageName(),sbn.getKey());
+            return;
+        }
         PhoneSession s=PhoneSyncService.session;if(s!=null&&allowed(sbn,s))s.postNotice(sbn.getKey(),sbn.getPackageName());
     }
     @Override public void onNotificationRemoved(StatusBarNotification sbn){

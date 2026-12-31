@@ -18,3 +18,5 @@ CI 对 Android 源码变更执行实际 Gradle debug APK 构建和签名校验�
 可信绑定默认关闭。Gateway 启用 `--trusted-device-binding` 后，首次配对时勾选“记住该网关”，主人在电脑核验设备指纹并确认。完整启动、确认、恢复与撤销说明见[手机连接](../../docs/PHONE-LINK.md)。
 
 Android 系统后台回收、实际 OPPO 配对、来电控制及通知延迟仍须真机验证；本地 APK 编译和租约测试不是实机验收。
+
+Native concept design: [LIQUID-GLASS-DESIGN.md](LIQUID-GLASS-DESIGN.md).

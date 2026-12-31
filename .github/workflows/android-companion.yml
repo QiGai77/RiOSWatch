@@ -52,8 +52,11 @@ jobs:
         run: |
           set -euo pipefail
           bash test-lease.sh
-          gradle --no-daemon --console=plain assembleDebug
+          gradle --no-daemon --console=plain assembleDebug assembleDebugAndroidTest
           apk=app/build/outputs/apk/debug/app-debug.apk
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$apk"
           sha256sum "$apk"
+          test_apk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$test_apk"
+          sha256sum "$test_apk"
           echo 'Debug build only; no physical Android device, deployment, or release signing.'

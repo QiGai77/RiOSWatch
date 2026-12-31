@@ -1,7 +1,7 @@
 """Losslessly pack immutable UI bitmaps for the ESP32-S3 build.
 
 Only the staged compiler inputs are rewritten. Original fonts/artwork, geometry,
-font descriptors and the provisioned SVG image partition remain unchanged. The
+font metrics, rendering behavior and the provisioned SVG image partition remain unchanged. The
 board decompresses one checked arena to PSRAM before LVGL is initialized; the
 arena is then immutable for the lifetime of all LVGL descriptors.
 """
@@ -31,12 +31,16 @@ class Arena:
         self.entries = []
         self.binders = []
 
-    def put(self, name, data):
+    def put(self, name, data, delta_stride=0, font_member=None):
         self.raw.extend(b'\0' * (-len(self.raw) % 4))
         offset = len(self.raw)
         self.raw.extend(data)
         self.entries.append(dict(name=name, offset=offset, bytes=len(data),
                                  sha256=hashlib.sha256(data).hexdigest()))
+        if delta_stride:
+            self.entries[-1]["delta_stride"] = delta_stride
+        if font_member:
+            self.entries[-1]["font_member"] = font_member
         return offset
 
     def take(self, source, name, key):
@@ -61,23 +65,103 @@ class Arena:
         self.binders.append(name)
 
 
+def remove_numeric_array(source, typ, name):
+    pattern = rf"static const {typ}\s+{name}\s*\[\s*\]\s*=\s*\{{(.*?)\}};"
+    matches=list(re.finditer(pattern, source, re.S))
+    if len(matches)!=1: raise ValueError(f"Unexpected font array {name}")
+    m=matches[0]
+    body=re.sub(r'/\*.*?\*/|//[^\n]*', '', m[1], flags=re.S)
+    return source[:m.start()]+source[m.end():],body
+
+
+def glyph_bytes(body):
+    # LVGL's pinned small descriptor ABI: 20-bit index, 12-bit advance,
+    # then four 8-bit geometry fields. Runtime checks this exact layout.
+    fields=('bitmap_index','adv_w','box_w','box_h','ofs_x','ofs_y')
+    out=bytearray()
+    for item in re.findall(r'\{([^{}]*)\}',body):
+        if item.strip()=='0': vals=[0]*6
+        else:
+            pairs=re.findall(r'\.(\w+)\s*=\s*(-?\d+)',item)
+            if tuple(k for k,_ in pairs)!=fields: raise ValueError('Unknown glyph descriptor layout')
+            vals=[int(v) for _,v in pairs]
+        i,adv,w,h,x,y=vals
+        if not (0<=i<1<<20 and 0<=adv<1<<12): raise ValueError('Glyph bitfield overflow')
+        out.extend(struct.pack('<IBBbb',i|(adv<<20),w,h,x,y))
+    if not out or re.sub(r'\{[^{}]*\}|[,\s]', '', body): raise ValueError('Unexpected glyph table')
+    return bytes(out)
+
+
 def bind_font(arena, path, symbol, array, desc, before_endif=False):
     s, off, _ = arena.take(path.read_text(), array, symbol)
     s = expect_replace(s, 'static const lv_font_fmt_txt_dsc_t '+desc, 'static lv_font_fmt_txt_dsc_t '+desc)
-    # Both LVGL’s pinned font files and RiOS fonts use a designated initializer.
     s, n = re.subn(r'(\.glyph_bitmap\s*=\s*)'+re.escape(array)+r'\b', r'\g<1>NULL', s)
-    if n != 1:
-        raise ValueError(f"Unexpected font descriptor {symbol}")
-    binder = 'rio_bind_'+symbol
-    code = f'\nvoid {binder}(const uint8_t *base) {{ {desc}.glyph_bitmap = base + {off}u; }}\n'
+    if n != 1: raise ValueError(f"Unexpected font descriptor {symbol}")
+    assigns=[f'{desc}.glyph_bitmap = base + {off}u;']
+    glyph_name='glyphs' if symbol=='rio_cjk' else 'glyph_dsc'
+    s,body=remove_numeric_array(s,'lv_font_fmt_txt_glyph_dsc_t',glyph_name)
+    off=arena.put(symbol+'.metrics',glyph_bytes(body),8,'glyph_dsc')
+    s,n=re.subn(r'(\.glyph_dsc\s*=\s*)'+glyph_name+r'\b',r'\g<1>NULL',s)
+    if n!=1:raise ValueError('Unexpected glyph reference')
+    assigns.append(f'{desc}.glyph_dsc = (const lv_font_fmt_txt_glyph_dsc_t*)(base + {off}u);')
+    # Preserve all char maps and kerning table values; only the backing arrays
+    # move to PSRAM. The handful of pointer-bearing descriptors become mutable.
+    cmap_name='cmap' if symbol=='rio_cjk' else 'cmaps'
+    cmap_match=re.search(rf'static const lv_font_fmt_txt_cmap_t {cmap_name}(?:\[\])?\s*=\s*',s)
+    if not cmap_match:raise ValueError('Missing cmap')
+    cmap_end=s.index(';',cmap_match.end())
+    cmap_body=s[cmap_match.end():cmap_end]
+    if symbol=='rio_cjk': rows=[cmap_body]
+    else: rows=re.findall(r'\{([^{}]*)\}',cmap_body)
+    s=expect_replace(s,'static const lv_font_fmt_txt_cmap_t '+cmap_name,'static lv_font_fmt_txt_cmap_t '+cmap_name)
+    numeric={'uint8_t':'B','int8_t':'b','uint16_t':'H'}
+    arrays=list(re.findall(r'static const (uint8_t|int8_t|uint16_t)\s+(unicodes|unicode_list_\d+|glyph_id_ofs_list_\d+|kern_\w+)\s*\[\s*\]\s*=',s))
+    for typ,name in arrays:
+        s,body=remove_numeric_array(s,typ,name)
+        vals=[int(v.strip(),0) for v in body.split(',') if v.strip()]
+        data=struct.pack('<'+numeric[typ]*len(vals),*vals)
+        target=None; member=None; key=None
+        for index,row in enumerate(rows):
+            for field in ('unicode_list','glyph_id_ofs_list'):
+                if re.search(r'\.'+field+r'\s*=\s*'+name+r'\b',row):
+                    if target is not None:raise ValueError('Duplicate cmap reference')
+                    target=f'{cmap_name}.{field}' if symbol=='rio_cjk' else f'{cmap_name}[{index}].{field}'
+                    member=f'cmaps[{index}].{field}';key=field
+        if name.startswith('kern_'):
+            key={'kern_class_values':'class_pair_values','kern_left_class_mapping':'left_class_mapping','kern_right_class_mapping':'right_class_mapping'}[name]
+            target='kern_classes.'+key;member='kern.'+key
+        if target is None:raise ValueError(f'Unbound font array {name}')
+        off=arena.put(symbol+'.'+name,data,struct.calcsize(numeric[typ]),member)
+        s,n=re.subn(r'(\.'+key+r'\s*=\s*)'+name+r'\b',r'\g<1>NULL',s)
+        if n!=1:raise ValueError('Unexpected metadata pointer')
+        assigns.append(f'{target} = (const {typ}*)(base + {off}u);')
+    if any(name.startswith('kern_') for _,name in arrays):
+        s=expect_replace(s,'static const lv_font_fmt_txt_kern_classes_t kern_classes','static lv_font_fmt_txt_kern_classes_t kern_classes')
+    binder='rio_bind_'+symbol
+    code=f'\nvoid {binder}(const uint8_t *base) {{ '+ ' '.join(assigns)+' }\n'
     if before_endif:
-        i = s.rfind('#endif')
-        if i < 0: raise ValueError('font include guard missing')
-        s = s[:i]+code+s[i:]
-    else:
-        s += code
-    path.write_text(s)
-    arena.bind(binder)
+        i=s.rfind('#endif')
+        if i<0:raise ValueError('font include guard missing')
+        s=s[:i]+code+s[i:]
+    else:s+=code
+    path.write_text(s);arena.bind(binder)
+
+
+def delta_stride(entry):
+    name=entry['name']
+    if 'delta_stride' in entry:return entry['delta_stride']
+    return 872 if name=='home.seed' else 16 if name.startswith('ring_spans.') else 352 if name=='frost.seed_px' else 460 if name=='frost.controls_px' else 1 if name.startswith('liquid.') else 0
+
+
+def delta_transform(raw, entries, inverse=False):
+    data=bytearray(raw)
+    for e in entries:
+        start,size,step=e['offset'],e['bytes'],delta_stride(e)
+        if not step or step>=size:continue
+        # Forward encoding goes backward, decoding goes forward; no scratch buffer.
+        indices=range(start+step,start+size) if inverse else range(start+size-1,start+step-1,-1)
+        for i in indices:data[i]=(data[i]+data[i-step] if inverse else data[i]-data[i-step])&255
+    return bytes(data)
 
 
 def bind_images(arena, path, group, namespace, specs):
@@ -177,8 +261,13 @@ static const void * compact_svg_bitmap(lv_font_glyph_dsc_t * glyph, lv_draw_buf_
     groups.append(bind_images(a,staged_assets/'rio_frost_assets.h','frost','rio_frost',[('seed_px','seed',88,88,4),('controls_px','controls',115,52,4)]))
     groups.append(bind_images(a,staged_assets/'rio_liquid_lens.h','liquid','rio_liquid',[('lens_px','lens',340,310,1),('pill_px','pill',236,48,1)]))
     if not 0 < len(a.raw)<=MAX_ARENA: raise ValueError('Visual arena too large')
-    packed=zlib.compress(a.raw,9)
-    assert zlib.decompress(packed)==a.raw
+    filtered=delta_transform(a.raw,a.entries)
+    # Zopfli emits the same RFC1950 DEFLATE format as the existing ROM miniz
+    # decoder; no new decoder, flash partition or runtime allocation is needed.
+    try: import zopfli.zlib
+    except ImportError as exc: raise RuntimeError('Install the pinned target compression dependency: pip install zopfli==0.4.3') from exc
+    packed=zopfli.zlib.compress(filtered,numiterations=15)
+    if delta_transform(zlib.decompress(packed),a.entries,True)!=a.raw:raise ValueError('Visual roundtrip mismatch')
     digest=hashlib.sha256(a.raw).digest()
     def cbytes(data):
         return '\n'.join(','.join(str(x) for x in data[i:i+24])+',' for i in range(0,len(data),24))
@@ -186,16 +275,21 @@ static const void * compact_svg_bitmap(lv_font_glyph_dsc_t * glyph, lv_draw_buf_
     for header in ['rio_halo_ring_data.h','rio_halo_icons.h','rio_island_icons.h','rio_frost_assets.h','rio_liquid_lens.h']:
         lines.append(f'#include "../assets/{header}"')
     lines.extend(['static_assert(sizeof(rio_halo::RingSpan)==8 && alignof(rio_halo::RingSpan)==4 && offsetof(rio_halo::RingSpan,count)==4);', 'static_assert(std::is_trivially_copyable<rio_halo::RingSpan>::value && __BYTE_ORDER__==__ORDER_LITTLE_ENDIAN__);'])
+    lines.extend(['static_assert(LV_FONT_FMT_TXT_LARGE==0 && sizeof(lv_font_fmt_txt_glyph_dsc_t)==8 && alignof(lv_font_fmt_txt_glyph_dsc_t)==4);',
+        'static bool glyph_layout_ok(){const lv_font_fmt_txt_glyph_dsc_t probe={0x12345,0x678,0x9a,0xbc,-2,3};const uint8_t expected[]={0x45,0x23,0x81,0x67,0x9a,0xbc,0xfe,3};return std::memcmp(&probe,expected,8)==0;}',
+        'static void undo_delta(uint8_t* p,size_t size,size_t step){for(size_t i=step;i<size;++i)p[i]=uint8_t(p[i]+p[i-step]);}'])
     lines.extend(f'extern "C" void {binder}(const uint8_t*);' for binder in a.binders)
     lines.extend([f'alignas(4) static const uint8_t packed[]={{\n{cbytes(packed)}\n}};',f'static constexpr size_t raw_size={len(a.raw)}u;',f'static const uint8_t expected_sha[]={{\n{cbytes(digest)}\n}};','static uint8_t* arena=nullptr;',
-        'extern "C" bool rio_compact_visual_init(void) {', ' if(arena)return true;',
+        'extern "C" bool rio_compact_visual_init(void) {', ' if(arena)return true;', ' if(!glyph_layout_ok())return false;',
         ' auto* base=static_cast<uint8_t*>(heap_caps_malloc(raw_size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));',
         ' auto* dec=static_cast<tinfl_decompressor*>(heap_caps_malloc(sizeof(tinfl_decompressor),MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));',
         ' if(!base||!dec){heap_caps_free(base);heap_caps_free(dec);return false;}',
         ' tinfl_init(dec);size_t input_size=sizeof(packed),output_size=raw_size;',
         ' auto status=tinfl_decompress(dec,packed,&input_size,base,base,&output_size,TINFL_FLAG_PARSE_ZLIB_HEADER|TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);',
         ' heap_caps_free(dec);uint8_t digest[32];',
-        ' if(status!=TINFL_STATUS_DONE||input_size!=sizeof(packed)||output_size!=raw_size||mbedtls_sha256(base,raw_size,digest,0)!=0||std::memcmp(digest,expected_sha,32)){heap_caps_free(base);return false;}',
+        ' if(status!=TINFL_STATUS_DONE||input_size!=sizeof(packed)||output_size!=raw_size){heap_caps_free(base);return false;}'])
+    lines += [f' undo_delta(base+{e["offset"]}u,{e["bytes"]}u,{delta_stride(e)}u);' for e in a.entries if 0<delta_stride(e)<e['bytes']]
+    lines.extend([' if(mbedtls_sha256(base,raw_size,digest,0)!=0||std::memcmp(digest,expected_sha,32)){heap_caps_free(base);return false;}',
         ' // Publish ONLY after total length, checksum and SHA-256 validation. Lifetime = firmware boot.',
         ' arena=base;'])
     lines += [f' {binder}(base);' for binder in a.binders]

@@ -10,3 +10,6 @@ java="${JAVA_HOME:+$JAVA_HOME/bin/}java"
 "$java" -cp "$out" org.rios.companion.WatchRelayPolicyTest
 
 "$java" -cp "$out" org.rios.companion.ReconnectPolicyTest
+
+"$javac" -d "$out" "$here/app/src/main/java/org/rios/companion/BleFrames.java" "$here/tests/BleFramesTest.java"
+"$java" -cp "$out" org.rios.companion.BleFramesTest

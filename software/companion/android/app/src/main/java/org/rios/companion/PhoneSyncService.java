@@ -20,7 +20,7 @@ public final class PhoneSyncService extends Service {
         NotificationManager manager=getSystemService(NotificationManager.class);
         if(manager==null||!manager.areNotificationsEnabled()){lastStop=PhoneStopReason.PERMISSION;stopSelf();return START_NOT_STICKY;}
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"RiOS 可见同步",NotificationManager.IMPORTANCE_LOW));
-        PendingIntent open=PendingIntent.getActivity(this,1,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent open=PendingIntent.getActivity(this,1,new Intent(this,GatewayActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent stop=PendingIntent.getService(this,2,new Intent(this,PhoneSyncService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         Notification n=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync)
           .setContentTitle("RiOS 正在同步已选功能").setContentText(cfg.renewable?"自动续期，最多 6 小时；点此查看或停止":"最多 15 分钟；点此查看或停止").setOngoing(true).setVisibility(Notification.VISIBILITY_PUBLIC)

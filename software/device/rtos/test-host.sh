@@ -17,6 +17,8 @@ g++ -std=c++17 -O2 -pthread -Itests/shim -Ifirmware -I../../include ../../src/se
 "$out/runtime" prefs_permanent_failure
 "$out/runtime" fitness_retry
 "$out/runtime" fitness_permanent_failure
+g++ -std=c++17 -O2 -Ifirmware tests/connect_host.cpp -o "$out/connect"
+"$out/connect"
 g++ -std=c++17 -O2 -Ifirmware tests/voice_http_host.cpp -o "$out/voice_http"
 "$out/voice_http"
 g++ -std=c++17 -O2 -Ifirmware firmware/rio_board_bsp.cpp tests/board_host.cpp -o "$out/board"

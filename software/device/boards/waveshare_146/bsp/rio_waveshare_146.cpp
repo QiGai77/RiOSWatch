@@ -52,6 +52,7 @@ bool sd_mounted_at_boot=false;uint64_t sd_bytes_at_boot=0;
 DiagnosticCommand diag_command{};
 uint32_t last_diagnostic=0;bool diagnostic_sent=false;
 RtcSyncRequest rtc_sync_pending{};
+std::atomic<int16_t> phone_offset{480};
 constexpr size_t max_tracks=32;
 RioLocalTrack tracks[max_tracks]{};
 char track_paths[max_tracks][112]{},track_titles[max_tracks][81]{};
@@ -120,6 +121,14 @@ bool write_rtc_locked(int64_t seconds){
  if(!i2c_write(rtc,mark,sizeof mark))return false;
  return rtc_read_locked(true,got)&&got>=seconds&&got-seconds<=2;
 }
+bool set_companion_clock(int64_t utc,int16_t offset){
+ BusLock lock;
+ if(!lock.held||!write_rtc_locked(utc))return false;
+ timeval tv{time_t(utc),0};if(settimeofday(&tv,nullptr)!=0)return false;
+ phone_offset=offset;
+ Preferences p;if(!p.begin("rio_connect",false,"rio_cfg"))return false;
+ bool ok=p.putShort("clock_offset",offset)==sizeof(int16_t);p.end();return ok;
+}
 bool read_clock(void* ctx,RioUtcSample* s){
  uint32_t now=millis();
  if(rtc_sync_pending.begin(now)){
@@ -128,7 +137,7 @@ bool read_clock(void* ctx,RioUtcSample* s){
   rtc_sync_pending.complete(ok);
   if(ok)Serial.println("RiOS: board RTC synchronized to NTP");
  }
- return rio_esp_clock_read(ctx,s);
+ bool ok=rio_esp_clock_read(ctx,s);if(ok)s->offset_minutes=phone_offset.load();return ok;
 }
 void mount_music(){
  // Schematic: TF CLK=14, CMD=17, D0=16, D3 via expander P2 already high.
@@ -343,12 +352,13 @@ bool rio_waveshare_start(){
  if(!reset_devices()||!init_display())return false;
  imu_available=init_imu();
  restore_rtc();
+ {Preferences p;if(p.begin("rio_connect",true,"rio_cfg")){int16_t offset=p.getShort("clock_offset",480);if(offset>=-720&&offset<=840)phone_offset=offset;p.end();}}
  mount_music();
  RioBoardInputConfig input{};input.shake_wake=imu_available;input.raise_wake=false; // raise-axis orientation still requires a physical calibration
  if(!rio_board_conditioner_init(&keys,input))return false;
  RioRtosConfig c{};c.device.draw_a=draw_a;c.device.draw_b=draw_b;c.device.draw_bytes_each=sizeof draw_a;
  c.device.flush=flush;c.device.touch=pointer;c.device.volume=volume;c.device.demo=false;c.device.profile=RIO_PROFILE_WAVESHARE_146;c.device.rounder=round_area;
- c.read_sensor=read_sensor;c.read_clock=read_clock;c.board_ctx=&clock_cfg;
+ c.read_sensor=read_sensor;c.read_clock=read_clock;c.board_ctx=&clock_cfg;c.companion_clock_set=set_companion_clock;
  c.idle_timeout_ms=30000; // fallback blanking, not ESP deep sleep
  // Use the existing runtime power policy so an idle LCD is not polled
  // at the active 10 ms UI cadence. IPS backlight off, no fake AOD or deep sleep.

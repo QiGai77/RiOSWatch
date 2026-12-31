@@ -40,8 +40,15 @@ inline int mbedtls_sha256(const unsigned char* p,size_t n,unsigned char* d,int){
 }
 
 
-def reference(name):
-    group, _, asset = name.partition('.')
+def reference(entry):
+    name=entry['name'];group, _, asset=name.partition('.')
+    member=entry.get('font_member')
+    if member:
+        font={'source_han_16':'lv_font_source_han_sans_sc_16_cjk','rio_cjk':'rio_font_cjk'}.get(group,group)
+        if member.startswith('kern.'):
+            expr=f'static_cast<const lv_font_fmt_txt_kern_classes_t*>(font_desc(&{font})->kern_dsc)->{member[5:]}'
+        else:expr=f'font_desc(&{font})->{member}'
+        return f'reinterpret_cast<const uint8_t*>({expr})'
     if group.startswith('lv_font_montserrat_'):
         return f'font_data(&{group})'
     if group == 'source_han_16': return 'font_data(&lv_font_source_han_sans_sc_16_cjk)'
@@ -71,8 +78,9 @@ def verify(run, host):
             'bool fail_alloc=false,corrupt_decode=false;',
             'extern "C" const lv_image_dsc_t* rio_seed_image_src(void);',
             'extern "C" const uint8_t* rio_compact_svg_glyph_data();',
-            *[f'LV_FONT_DECLARE({e["name"]})' for e in entries if e['name'].startswith(('rio_google_sans_','rio_halo_cjk_','rio_roboto_'))],
-            'static const uint8_t* font_data(const lv_font_t* f){return static_cast<const lv_font_fmt_txt_dsc_t*>(f->dsc)->glyph_bitmap;}',
+            *[f'LV_FONT_DECLARE({e["name"]})' for e in entries if '.' not in e['name'] and e['name'].startswith(('rio_google_sans_','rio_halo_cjk_','rio_roboto_'))],
+            'static const lv_font_fmt_txt_dsc_t* font_desc(const lv_font_t* f){return static_cast<const lv_font_fmt_txt_dsc_t*>(f->dsc);}',
+            'static const uint8_t* font_data(const lv_font_t* f){return font_desc(f)->glyph_bitmap;}',
             '''static void check(const char* name,const uint8_t* p,size_t n,const char* expected){
                 if(!p){fprintf(stderr,"null %s\\n",name);exit(1);}unsigned char d[32];SHA256(p,n,d);char hex[65]{};
                 for(int i=0;i<32;i++)snprintf(hex+i*2,3,"%02x",d[i]);
@@ -81,7 +89,7 @@ def verify(run, host):
             'corrupt_decode=true;if(rio_compact_visual_init())return 3;corrupt_decode=false;',
             'if(!rio_compact_visual_init()||!rio_compact_visual_init())return 4;']
         for e in entries:
-            body.append(f'check("{e["name"]}",{reference(e["name"])},{e["bytes"]}u,"{e["sha256"]}");')
+            body.append(f'check("{e["name"]}",{reference(e)},{e["bytes"]}u,"{e["sha256"]}");')
         body += ['lv_init();',r'''for(unsigned i=0;i<417u;i++){
             const lv_font_t* f=rio_svg_native::fonts[i];
             auto* d=static_cast<const lv_font_fmt_txt_dsc_t*>(f->dsc);
@@ -107,9 +115,9 @@ def verify(run, host):
         main=root/'main.cpp';main.write_text('\n'.join(body)+'\n')
         inc=['-I'+str(p) for p in (shim,stage/'app',stage/'assets',lv,lv/'src',host)]+['-DLV_CONF_INCLUDE_SIMPLE','-DLV_LVGL_H_INCLUDE_SIMPLE']
         flags=['-O1','-ffunction-sections','-fdata-sections']+inc
-        fonts=[lv/'src/font'/f'{e["name"]}.c' for e in entries if e['name'].startswith('lv_font_montserrat_')]
+        fonts=[lv/'src/font'/f'{e["name"]}.c' for e in entries if '.' not in e['name'] and e['name'].startswith('lv_font_montserrat_')]
         fonts += [lv/'src/font/lv_font_source_han_sans_sc_16_cjk.c', stage/'assets/rio_font_cjk.c']
-        fonts += [stage/'assets'/f'{e["name"]}.c' for e in entries if e['name'].startswith(('rio_google_sans_','rio_halo_cjk_','rio_roboto_'))]
+        fonts += [stage/'assets'/f'{e["name"]}.c' for e in entries if '.' not in e['name'] and e['name'].startswith(('rio_google_sans_','rio_halo_cjk_','rio_roboto_'))]
         cpp=[stage/'app/rio_compact_visual.cpp',stage/'app/rio_home.cpp',stage/'assets/rio_svg_generated.cpp',main]
         objs=[]
         for src in fonts+cpp:

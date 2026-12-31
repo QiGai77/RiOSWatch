@@ -44,9 +44,10 @@ bash test-host.sh
 
 实际 C++ runtime 编译并运行，主机 std::thread/队列 shim 模拟 API；调用真实 RioVoice core 和注入的 ASR/plan fixture。断言唯一 UI owner、拥堵输入队列下安全取消、PTT 收尾、语音网络阻塞期间 UI 继续刷新、传感器 mailbox、合作退出后 drained。**这是 host 调度合同测试，不是 FreeRTOS kernel 模拟器，不是 ESP32 目标编译或真机测量。**
 
-唯一维护的编译目标为 **ESP32-S3 compile-only**。安装 Arduino CLI、ESP32 Arduino core 3.3.11、Python 3、Git，将 LVGL 固定 checkout 放至 `software/third_party/lvgl`，从软件目录运行：
+唯一维护的编译目标为 **ESP32-S3 compile-only**。安装 Arduino CLI、ESP32 Arduino core 3.3.11、Python 3、Git，将 LVGL 固定 checkout 放至 `software/third_party/lvgl`，从软件目录运行（先安装构建期压缩依赖，不改变固件解码器）：
 
 ```bash
+python -m pip install -r requirements-target.txt
 bash device/rtos/build-rtos.sh . build-rtos
 ```
 

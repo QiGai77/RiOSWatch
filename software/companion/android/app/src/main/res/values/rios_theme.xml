@@ -1,0 +1,19 @@
+<resources>
+    <style name="RiOSGlass" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#080A10</item>
+        <item name="android:colorAccent">#A8C7FA</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:alertDialogTheme">@style/RiOSGlassDialog</item>
+        <item name="android:fontFamily">@font/google_sans_flex</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <style name="RiOSGlassDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/glass_dialog</item>
+        <item name="android:colorBackgroundFloating">#222633</item>
+        <item name="android:textColorPrimary">#F1F2F9</item>
+        <item name="android:textColorSecondary">#A2A9BA</item>
+        <item name="android:colorAccent">#B7CFFA</item>
+        <item name="android:fontFamily">@font/google_sans_flex</item>
+    </style>
+</resources>
